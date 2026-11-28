@@ -78,10 +78,12 @@ class LirNodeTest(unittest.TestCase):
         # THROW..THROWVAL(36..41)（闭包与异常，号段只增不重编）
         # 【M4 】45 = FIELD_GET/FIELD_SET/CALL_OMETHOD(42..44)
         #（对象字段与方法分派，号段只增不重编）
-        self.assertEqual(len(ops), 45,
-                         'LIR 节点数应为 33(v1) + 1(GUARD_NUM) + 2(ARENA) + 6(F1/F2) + 3(M4)')
+        # 【G4】46 = GUARD_TYPE(45)（PROMAX 类型不变量版本化；发射侧
+        # lir_native/lir_cgen 均已注册，serialize 走既有 varint 路径）
+        self.assertEqual(len(ops), 46,
+                         'LIR 节点数应为 33(v1) + 1(GUARD_NUM) + 2(ARENA) + 6(F1/F2) + 3(M4) + 1(GUARD_TYPE)')
         for op in ops:
-            self.assertTrue(0 <= op <= 44, '指令号应落在冻结号段 0..44: %s' % op)
+            self.assertTrue(0 <= op <= 45, '指令号应落在冻结号段 0..45: %s' % op)
 
     def test_const_f64(self):
         (r,) = self._roundtrip([LirInstr(lir.CONST_F64, dst=1, imm=3.25)])
@@ -245,8 +247,10 @@ class LirLowerTest(unittest.TestCase):
         # 【 M5 尾】p22_prim_bit（位运算 6 条）→ 75。
         # 【 GOD-SELF】gs1_proto（G1 协议绑定）、gs2_macro（G2 编译期
         #   官方+用户宏）、gs3_emergent（涌现验收）→ 78（前端挂点后全部可降级）。
+        # 【S1-BITOPS】bitops_ops（位运算运算符）→ 79。
+        # 【S2-FWD】forward_ref（前向声明 + 去 hoist）→ 80。
         # 新增用例须同步本锚点
-        self.assertEqual(lowered, 78, 'native 用例应全部可降级（新增用例须同步本锚点）')
+        self.assertEqual(lowered, 80, 'native 用例应全部可降级（新增用例须同步本锚点）')
 
     def test_arena_no_instrument_std_text(self):
         """P0-POOL-1 回归钉（编译期半）：std_text 程序 arena 插桩必须为 0。
@@ -262,16 +266,19 @@ class LirLowerTest(unittest.TestCase):
                          'std_text 程序不允许有任何 arena 插桩（P0-POOL-1）')
 
     def test_arena_still_instrument_b3a(self):
-        """P0-POOL-1 回归钉（另一半）：b3a 形态必须仍然插桩。
+        """P0-POOL-1 回归钉（另一半）：b3a 形态的插桩面（S3 起为 0）。
 
-        否决收紧不许把优化杀成摆设 —— b3a（轮内短命对象、容器同轮生灭）
-        是 arena 回收的存在理由，插桩数必须 > 0。
+        S3 之后 `+` 累加器循环一律不插桩（`acc = acc + x` 的 op1 可能是
+        字符串拼接，跨轮回滚会让字符串悬空 —— empty_string_pricing 实测
+        出「1 字节内容 + len=3」的损坏串）。b3a 的计数器就是累加器形态，
+        因此它的回收随之关闭 —— 这是**已知性能债**（登记在任务书 S3 未收尾
+        清单），钉改为「必须为 0」以防有人无意中把它打开。
         """
         import lir_opt as _lo
         prog = self._lower_path(os.path.join(TESTING, 'bench',
                                              'b3a_short_lived.qot'))
-        self.assertGreater(_lo.arena_loops(prog), 0,
-                           'b3a 形态必须仍然插桩（arena 回收不许被否决收紧杀死）')
+        self.assertEqual(_lo.arena_loops(prog), 0,
+                         'S3 起累加器 + 循环不插桩（字符串悬空防护）')
 
     def _lower_case(self, name):
         return self._lower_path(os.path.join(TESTING, 'cases', 'native', name))

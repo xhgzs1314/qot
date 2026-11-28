@@ -50,7 +50,13 @@ enum QotType : uint8_t
     VT_ERR = 8,
     VT_ENV = 9,
     //最小对象模型的实例（QObj：固定布局 + 类型 id）
-    VT_OBJ = 10
+    VT_OBJ = 10,
+    //【S3】i64 整数（追加在尾部：既有编号与 ABI 一位不动）。
+    //  语义 = 「整数值的数」：与 VT_NUM 在语言层同属 number（type() 同为
+    //  "number"），区别只在表示与精度。产生侧见 lir_cgen 的常量发射：
+    //  字面量无小数点且落在 i64 → VT_INT；int ⊕ int 走 i64（溢出提升 NUM）。
+    //  sizeof(V16) 不变（u.i 与 u.d 共用 8 字节）。
+    VT_INT = 11
 };
 
 // F2 拷贝控制的字节化通道：volatile 成员的地址要先经 cv-void* 两段式
@@ -59,6 +65,16 @@ enum QotType : uint8_t
     (reinterpret_cast<char *>(const_cast<void *>( \
          static_cast<const volatile void *>(&(v).u))))
 
+// 【S3】「数值」判定的唯一出口：凡是语言层把 VT_INT 当数字看的地方都走它。
+// **不要**在 f 域（GUARD_NUM / LOAD_F64 / STORE_F64 / CMP_F）里用它 ——
+// 那里的 VT_NUM 判定是「裸 double」的结构性保证。
+static inline bool qotrt_is_num_tag(int t) { return t == VT_NUM || t == VT_INT; }
+
+// 精确双精度边界：|v| 一旦达到 2^53，double 不再能表示每个整数。
+// 集成整数超出它就失去精确性 → 由调用点决定「降级为 VT_NUM」（= S3 的
+// 溢出提升规则，与 int⊕int 溢出同一立场）。
+#define QOTRT_I53 9007199254740992.0
+
 struct V16
 {
     uint8_t t;
@@ -66,6 +82,7 @@ struct V16
     union
     {
         double d;
+        long long i;
         void *p;
     } u;
 
@@ -207,6 +224,93 @@ static V16 qotrt_num(double d)
     v.u.d = d;
     return v;
 }
+// 【S3】i64 装箱：整数字面量 / 整数运算结果 / 整数内建返回值的唯一入口。
+static V16 qotrt_int(long long i)
+{
+    V16 v;
+    v.t = VT_INT;
+    v.u.i = i;
+    return v;
+}
+// 【S3】i64 有/无符号溢出检测（+ - *）：溢出 = "提升为 VT_NUM"，不是错误。
+// g++/clang 用内建（编译成 add/jo 一条），其它编译器走保守的边界判定
+// （只在本仓的非 GCC 工具链上生效，正确性与内建一致）。
+#if defined(__GNUC__) || defined(__clang__)
+static inline bool qotrt_ovf_add(long long a, long long b, long long *r)
+{
+    return __builtin_add_overflow(a, b, r);
+}
+static inline bool qotrt_ovf_sub(long long a, long long b, long long *r)
+{
+    return __builtin_sub_overflow(a, b, r);
+}
+static inline bool qotrt_ovf_mul(long long a, long long b, long long *r)
+{
+    return __builtin_mul_overflow(a, b, r);
+}
+#else
+#define QOTRT_I64_MAX 9223372036854775807LL
+#define QOTRT_I64_MIN (-QOTRT_I64_MAX - 1LL)
+static inline bool qotrt_ovf_add(long long a, long long b, long long *r)
+{
+    if ((b > 0 && a > QOTRT_I64_MAX - b) || (b < 0 && a < QOTRT_I64_MIN - b))
+        return true;
+    *r = a + b;
+    return false;
+}
+static inline bool qotrt_ovf_sub(long long a, long long b, long long *r)
+{
+    if ((b < 0 && a > QOTRT_I64_MAX + b) || (b > 0 && a < QOTRT_I64_MIN + b))
+        return true;
+    *r = a - b;
+    return false;
+}
+static inline bool qotrt_ovf_mul(long long a, long long b, long long *r)
+{
+    if (a == 0 || b == 0)
+    {
+        *r = 0;
+        return false;
+    }
+    if ((a == -1 && b == QOTRT_I64_MIN) || (b == -1 && a == QOTRT_I64_MIN))
+        return true;
+    if (a > 0)
+    {
+        if (b > 0 ? a > QOTRT_I64_MAX / b : b < QOTRT_I64_MIN / a)
+            return true;
+    }
+    else
+    {
+        if (b > 0 ? a < QOTRT_I64_MIN / b : a < QOTRT_I64_MAX / b)
+            return true;
+    }
+    *r = a * b;
+    return false;
+}
+#endif
+// 【S3】「取数值为 double」的唯一出口（混合运算 / 打印 / 比较 / 内建入参）。
+// 注意 f 域不用它：那里只认 VT_NUM（结构性保证裸 double）。
+static inline double qotrt_to_d(const V16 *v)
+{
+    return v->t == VT_INT ? (double)v->u.i : v->u.d;
+}
+
+// 【S3】下标 / 长度 / 句柄位的整数值取用：超出 i64 域或 NaN → false
+// （调用方按「越界」定价给 null —— 与旧的 `(int)double` 越界行为一致，
+//  但不再有 C 的越界转换 UB）。
+static inline bool qotrt_idx_of(const V16 *v, long long *out)
+{
+    if (v->t == VT_INT)
+    {
+        *out = v->u.i;
+        return true;
+    }
+    double d = v->u.d;
+    if (!(d >= -9.2e18 && d <= 9.2e18))
+        return false;
+    *out = (long long)d;
+    return true;
+}
 static V16 qotrt_bool(bool b)
 {
     V16 v;
@@ -222,6 +326,10 @@ static V16 qotrt_bool(bool b)
 //   * 大块：直通 malloc/free（Windows 对大块走 VirtualAlloc，free 直还 OS）——
 //     数组/字典扩容的旧块因此能真实还给系统，压低扩容期提交峰值；
 //   * 单线程假设：qotrt 运行期是单线程执行模型（与现状一致），不加锁。
+// QOTNative：hex 查找表提升到文件作用域（原为函数内 static，宏翻转安全化）
+static const char *qotrt_hexd_lower = "0123456789abcdef";
+static const char *qotrt_hexd_upper = "0123456789ABCDEF";
+
 static const int QSC_N = 18;
 static const size_t QSC_SIZE[QSC_N] = {
     16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144
@@ -596,29 +704,32 @@ static QEnv *qotrt_env_new(int32_t n, QEnv *parent)
 }
 
 
+// QOTNative：函数内 static 提升为文件作用域（qotrt_lib.cpp 的
+// #define static extern "C" 宏翻转要求 static 只出现在文件作用域；
+// 单线程语义不变 —— 缓存/单例用途与函数内 static 等价）。
+static QEnv *qotrt_env_link0_cp = nullptr; // 上一父环境
+static QEnv *qotrt_env_link0_cl = nullptr; // 其链节
 static QEnv *qotrt_env_link0(QEnv *parent)
 {
-    static QEnv *cp = nullptr; // 上一父环境
-    static QEnv *cl = nullptr; // 其链节
-    if (cl != nullptr && cp == parent)
-        return cl;
+    if (qotrt_env_link0_cl != nullptr && qotrt_env_link0_cp == parent)
+        return qotrt_env_link0_cl;
     QEnv *e = qotrt_env_new(0, parent);
-    cp = parent;
-    cl = e;
+    qotrt_env_link0_cp = parent;
+    qotrt_env_link0_cl = e;
     return e;
 }
 
 // 读/写捕获槽的唯一入口：返回槽指针（cgen 以 (*qotrt_env_at(env,i)) 形式
 // 内联到读写表达式里；env 空或越界返回兜底槽而非 UB —— 上游编译器保证
 // 不发生，这里防御的是手写/反序列化产物）。
+static V16 qotrt_env_at_none_cell; // QOTNative：同上提升（VT_NONE 兜底槽单例）
 static V16 *qotrt_env_at(QEnv *e, int32_t i)
 {
-    static V16 none_cell;
     if (e == nullptr)
     {
-        none_cell.t = VT_NONE;
-        none_cell.u.p = nullptr;
-        return &none_cell;
+        qotrt_env_at_none_cell.t = VT_NONE;
+        qotrt_env_at_none_cell.u.p = nullptr;
+        return &qotrt_env_at_none_cell;
     }
     if (i < 0)
         i = 0;
@@ -746,9 +857,10 @@ static inline V16 qotrt_obj_v(QObj *o)
 
 static V16 qotrt_obj_new(V16 *args, int argc)
 {
-    if (argc < 1 || args[0].t != VT_NUM)
+    long long tidv = 0;
+    if (argc < 1 || !qotrt_is_num_tag(args[0].t) || !qotrt_idx_of(&args[0], &tidv))
         return qotrt_null_v();
-    int tid = (int)args[0].u.d;
+    int tid = (int)tidv;
     if (tid < 0 || tid >= qotrt_ntypes)
         return qotrt_null_v();
     const QTypeDesc *td = &qotrt_types[tid];
@@ -816,7 +928,10 @@ struct QrtJmpBuf
 {
     void *rip, *rsp, *rbp, *rbx, *r12, *r13, *r14, *r15;
 };
-static __attribute__((returns_twice, noinline)) int qot_sjmp(QrtJmpBuf *j)
+// 【R0-O0】optimize("O2")：dev 档全 TU 走 -O0 时，这两函数仍按 O2 编——
+// -O0 强制帧指针（RBP 为帧基），与 asm 内改写 RSP/RBP 的恢复语义冲突
+// （实测 "bp cannot be used in 'asm' here"）；函数级钉死优化级后 -O0 可用。
+static __attribute__((returns_twice, noinline, optimize("O2"))) int qot_sjmp(QrtJmpBuf *j)
 {
     // SysV 与 Win64 的差别只在参数寄存器；%0 由编译器分配（任何 GP 寄存器皆可）。
     __asm__ __volatile__(
@@ -835,7 +950,7 @@ static __attribute__((returns_twice, noinline)) int qot_sjmp(QrtJmpBuf *j)
         : "rax", "memory");
     return 0; // 直接路径返回 0；恢复路径由 qot_ljmp 代返回 1
 }
-static __attribute__((noreturn, noinline)) void qot_ljmp(QrtJmpBuf *j, int v)
+static __attribute__((noreturn, noinline, optimize("O2"))) void qot_ljmp(QrtJmpBuf *j, int v)
 {
     __asm__ __volatile__(
         "movq 8(%0), %%rsp\n\t"  // 恢复调用者栈
@@ -1348,6 +1463,7 @@ static void qbuf_need(QBuf *b, size_t n)
 // 前置声明（ipappend/采纳路径用；实现在下方原位）
 static void qbuf_append(QBuf *b, const char *s, size_t n);
 static void qbuf_num_concat(QBuf *b, double num);
+static void qbuf_int_concat(QBuf *b, long long i); // 【S3】
 static void qotrt_tostring(V16 *v, QBuf *b);
 
 // QBuf → QStr 的零拷贝采纳：缓冲所有权直接移交（免一次全量 strdup+拷贝）。
@@ -1415,9 +1531,26 @@ static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
 {
     // op1 的第一分支：双数字 = 纯算术加（不是拼接）——资格分析没有类型信息，
     // 数字累加槽（如 t = t + a[i]）也可能落到本入口，必须先分派数字语义。
-    if (acc->t == VT_NUM && rhs->t == VT_NUM)
+    if (qotrt_is_num_tag(acc->t) && qotrt_is_num_tag(rhs->t))
     {
-        acc->u.d = acc->u.d + rhs->u.d;
+        // 【S3】数字累加器也含整数：int⊕int 走 i64（溢出提升 NUM），
+        // 其余组合按 double 加 —— 与 qotrt_arith(1, …) 逐位一致。
+        if (acc->t == VT_INT && rhs->t == VT_INT)
+        {
+            long long r2;
+            if (!qotrt_ovf_add(acc->u.i, rhs->u.i, &r2))
+            {
+                acc->u.i = r2;
+                return;
+            }
+            double s2 = (double)acc->u.i + (double)rhs->u.i;
+            acc->t = VT_NUM;
+            acc->u.d = s2;
+            return;
+        }
+        double s2 = qotrt_to_d(acc) + qotrt_to_d(rhs);
+        acc->t = VT_NUM;
+        acc->u.d = s2;
         return;
     }
     // 右侧字节化（与 op1 拼接格式逐字节一致）
@@ -1441,6 +1574,12 @@ static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
             rn = static_cast<int32_t>(tb.len);
             rhs_heap = true;
         }
+    }
+    else if (rhs->t == VT_INT)
+    {
+        int k = std::snprintf(tmp, sizeof(tmp), "%lld", rhs->u.i);
+        rp = tmp;
+        rn = k > 0 ? static_cast<int32_t>(k) : 0;
     }
     else if (rhs->t == VT_STR)
     {
@@ -1492,6 +1631,8 @@ static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
     QBuf bo = {nullptr, 0, 0};
     if (acc->t == VT_NUM)
         qbuf_num_concat(&bo, acc->u.d);
+    else if (acc->t == VT_INT)
+        qbuf_int_concat(&bo, acc->u.i);
     else if (acc->t == VT_STR)
     {
         QStr *qa = static_cast<QStr *>(acc->u.p);
@@ -1528,6 +1669,18 @@ static void qbuf_num_concat(QBuf *b, double num)
     qbuf_append(b, tmp, n);
 }
 
+// 【S3】整数的两种文本形态（tostring 与 "+" 拼接）：一律十进制、无小数点。
+// 与 double 的两个格式函数（%f / concat 专用）互不干扰。
+static void qbuf_int(QBuf *b, long long i)
+{
+    char tmp[32];
+    int n = std::snprintf(tmp, sizeof(tmp), "%lld", i);
+    if (n > 0)
+        qbuf_append(b, tmp, static_cast<size_t>(n));
+}
+
+static void qbuf_int_concat(QBuf *b, long long i) { qbuf_int(b, i); }
+
 // Value::toString 的复刻（vm_types.h:749）：数组/字典是【字面】"[...]"/"{...}"，
 // number 走 std::to_string（%f），NONE→"<none>"。strings() 与 + 拼接用这一份。
 static void qotrt_tostring(V16 *v, QBuf *b)
@@ -1545,6 +1698,9 @@ static void qotrt_tostring(V16 *v, QBuf *b)
         break;
     case VT_NUM:
         qbuf_num(b, v->u.d);
+        break;
+    case VT_INT:
+        qbuf_int(b, v->u.i);
         break;
     case VT_STR:
     {
@@ -1640,6 +1796,9 @@ static void qotrt_to_str_value(V16 *v, QBuf *b)
     case VT_NUM:
         qbuf_num(b, v->u.d);
         break;
+    case VT_INT:
+        qbuf_int(b, v->u.i);
+        break;
     case VT_STR:
     {
         QStr *q = static_cast<QStr *>(v->u.p);
@@ -1703,7 +1862,7 @@ static V16 qotrt_err(V16 *args, int argc)
     return qotrt_err_make(args[0]);
 }
 
-static V16 qotrt_is_err(V16 *args, int argc)
+static V16 qotrt_bi_is_err(V16 *args, int argc)
 {
     if (argc < 1)
         return qotrt_bool(false);
@@ -1729,6 +1888,8 @@ static const char *qotrt_truthy_str(V16 *v)
         return v->u.d != 0 ? (const char *)1 : nullptr;
     case VT_NUM:
         return v->u.d != 0 ? (const char *)1 : nullptr;
+    case VT_INT:
+        return v->u.i != 0 ? (const char *)1 : nullptr;
     case VT_STR:
     {
         QStr *q = static_cast<QStr *>(v->u.p);
@@ -1816,9 +1977,76 @@ static inline double qotrt_fmod_ci(double a, int c)
 
 static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
 {
-    if (l->t == VT_NUM && r->t == VT_NUM)
+    if (qotrt_is_num_tag(l->t) && qotrt_is_num_tag(r->t))
     {
-        double a = l->u.d, b = r->u.d;
+        // 【S3】int ⊕ int 的 i64 快路径。它必须排在 double 路径**之前**：
+        //   * + - * 溢出 → 落回下面的 double 路径（"提升为 VT_NUM"，不报错）；
+        //   * % 走 i64（与 C 的向零截断一致 = 与 fmod 的值语义对齐）；
+        //   * / 与 ** 恒 double（规范：'/' 恒 VT_NUM）；
+        //   * 关系/相等比较走 i64（精确，不受 2^53 影响）。
+        // 混合（INT vs NUM）直接落 double 路径，用 qotrt_to_d 取值。
+        if (l->t == VT_INT && r->t == VT_INT)
+        {
+            long long a = l->u.i, b = r->u.i, res;
+            switch (op)
+            {
+            case 1:
+                if (!qotrt_ovf_add(a, b, &res))
+                {
+                    *out = qotrt_int(res);
+                    return;
+                }
+                break;
+            case 2:
+                if (!qotrt_ovf_sub(a, b, &res))
+                {
+                    *out = qotrt_int(res);
+                    return;
+                }
+                break;
+            case 3:
+                if (!qotrt_ovf_mul(a, b, &res))
+                {
+                    *out = qotrt_int(res);
+                    return;
+                }
+                break;
+            case 5:
+                if (b == 0)
+                {
+                    *out = qotrt_num(0.0); // 除零得 0（与 double 定价逐位一致）
+                    return;
+                }
+                if (b == -1)
+                {
+                    *out = qotrt_int(0); // 避开 LLONG_MIN % -1 的 idiv 溢出
+                    return;
+                }
+                *out = qotrt_int(a % b);
+                return;
+            case 7:
+                *out = qotrt_bool(a > b);
+                return;
+            case 8:
+                *out = qotrt_bool(a < b);
+                return;
+            case 9:
+                *out = qotrt_bool(a >= b);
+                return;
+            case 10:
+                *out = qotrt_bool(a <= b);
+                return;
+            case 11:
+                *out = qotrt_bool(a == b);
+                return;
+            case 12:
+                *out = qotrt_bool(a != b);
+                return;
+            default:
+                break; // 4（除法）/ 6（幂）→ double 路径
+            }
+        }
+        double a = qotrt_to_d(l), b = qotrt_to_d(r);
         switch (op)
         {
         case 1:
@@ -1869,10 +2097,10 @@ static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
         bool ln = (l->t == VT_NULL || l->t == VT_NONE);
         bool rn = (r->t == VT_NULL || r->t == VT_NONE);
         bool res = false;
-        if (l->t == VT_NUM && r->t == VT_BOOL)
-            res = (l->u.d != 0) == (r->u.d != 0);
-        else if (l->t == VT_BOOL && r->t == VT_NUM)
-            res = (l->u.d != 0) == (r->u.d != 0);
+        if (qotrt_is_num_tag(l->t) && r->t == VT_BOOL)
+            res = (qotrt_to_d(l) != 0) == (r->u.d != 0);
+        else if (l->t == VT_BOOL && qotrt_is_num_tag(r->t))
+            res = (l->u.d != 0) == (qotrt_to_d(r) != 0);
         else if (l->t == VT_BOOL && r->t == VT_BOOL)
             res = (l->u.d != 0) == (r->u.d != 0); // 【P0.2 轮修复】BOOL/BOOL 曾恒 false
         else if (l->t == VT_STR && r->t == VT_STR)
@@ -1904,10 +2132,10 @@ static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
             QStr *b = static_cast<QStr *>(r->u.p);
             res = !(a->len == b->len && std::memcmp(a->s, b->s, static_cast<size_t>(a->len)) == 0);
         }
-        else if (l->t == VT_BOOL && r->t == VT_NUM)
-            res = (l->u.d != 0) != (r->u.d != 0);
-        else if (l->t == VT_NUM && r->t == VT_BOOL)
-            res = (l->u.d != 0) != (r->u.d != 0);
+        else if (l->t == VT_BOOL && qotrt_is_num_tag(r->t))
+            res = (l->u.d != 0) != (qotrt_to_d(r) != 0);
+        else if (qotrt_is_num_tag(l->t) && r->t == VT_BOOL)
+            res = (qotrt_to_d(l) != 0) != (r->u.d != 0);
         else if (l->t == VT_BOOL && r->t == VT_BOOL)
             res = (l->u.d != 0) != (r->u.d != 0); // 【P0.2 轮修复】BOOL/BOOL 曾恒 true
         else if (l->t == VT_OBJ && r->t == VT_OBJ)
@@ -1939,6 +2167,10 @@ static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
         {
             qbuf_num_concat(&bo, l->u.d);
         }
+        else if (l->t == VT_INT)
+        {
+            qbuf_int_concat(&bo, l->u.i);
+        }
         else if (l->t != VT_NULL)
         {
             qotrt_tostring(l, &bo);
@@ -1946,6 +2178,10 @@ static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
         if (r->t == VT_NUM)
         {
             qbuf_num_concat(&bo, r->u.d);
+        }
+        else if (r->t == VT_INT)
+        {
+            qbuf_int_concat(&bo, r->u.i);
         }
         else if (r->t != VT_NULL)
         {
@@ -1962,9 +2198,22 @@ static void qotrt_unary(int op, V16 *a, V16 *out)
     if (op == 1)
     {
         if (a->t == VT_NUM)
+        {
             *out = qotrt_num(-a->u.d);
+        }
+        else if (a->t == VT_INT)
+        {
+            // 【S3】取负走 i64；LLONG_MIN 取负溢出 → 提升为 VT_NUM（同 ⊕ 规则）
+            long long res;
+            if (!qotrt_ovf_sub(0, a->u.i, &res))
+                *out = qotrt_int(res);
+            else
+                *out = qotrt_num(-(double)a->u.i);
+        }
         else
+        {
             *out = qotrt_null_v();
+        }
     }
     else if (op == 2)
     {
@@ -1979,12 +2228,12 @@ static void qotrt_unary(int op, V16 *a, V16 *out)
 // ---------------------------------------------------------------- 下标（复刻 case 42/43）
 static void qotrt_index_get(V16 *c, V16 *idx, V16 *out)
 {
-    if (c->t == VT_ARR && idx->t == VT_NUM)
+    if (c->t == VT_ARR && qotrt_is_num_tag(idx->t))
     {
         QArr *a = static_cast<QArr *>(c->u.p);
-        int i = static_cast<int>(idx->u.d);
-        if (i >= 0 && i < a->len)
-            *out = a->a[i];
+        long long li = 0;
+        if (qotrt_idx_of(idx, &li) && li >= 0 && li < a->len)
+            *out = a->a[li];
         else
             *out = qotrt_null_v(); // 越界得 null（VM 定价行为）
     }
@@ -1995,12 +2244,12 @@ static void qotrt_index_get(V16 *c, V16 *idx, V16 *out)
         V16 *hit = qotrt_dict_find(d, k->s, k->len, qotrt_vhash(idx));
         *out = hit ? *hit : qotrt_null_v(); // 缺键得 null
     }
-    else if (c->t == VT_STR && idx->t == VT_NUM)
+    else if (c->t == VT_STR && qotrt_is_num_tag(idx->t))
     {
         QStr *q = static_cast<QStr *>(c->u.p);
-        int i = static_cast<int>(idx->u.d);
-        if (i >= 0 && i < q->len)
-            *out = qotrt_str(q->s + i, 1);
+        long long li = 0;
+        if (qotrt_idx_of(idx, &li) && li >= 0 && li < q->len)
+            *out = qotrt_str(q->s + li, 1);
         else
             *out = qotrt_null_v();
     }
@@ -2012,12 +2261,12 @@ static void qotrt_index_get(V16 *c, V16 *idx, V16 *out)
 
 static void qotrt_index_set(V16 *c, V16 *idx, V16 *val)
 {
-    if (c->t == VT_ARR && idx->t == VT_NUM)
+    if (c->t == VT_ARR && qotrt_is_num_tag(idx->t))
     {
         QArr *a = static_cast<QArr *>(c->u.p);
-        int i = static_cast<int>(idx->u.d);
-        if (i >= 0 && i < a->len)
-            a->a[i] = *val; // 越界写忽略（VM 定价行为）
+        long long li = 0;
+        if (qotrt_idx_of(idx, &li) && li >= 0 && li < a->len)
+            a->a[li] = *val; // 越界写忽略（VM 定价行为）
     }
     else if (c->t == VT_DICT && idx->t == VT_STR)
     {
@@ -2095,13 +2344,14 @@ static V16 qotrt_glen(V16 *args, int argc)
     if (argc < 1)
         return qotrt_num(0.0);
     V16 *a = &args[0];
+    // 【S3】长度是整数（i64），与 iter_len / arr_len 同口径。
     if (a->t == VT_STR)
-        return qotrt_num(static_cast<double>(static_cast<QStr *>(a->u.p)->len));
+        return qotrt_int(static_cast<QStr *>(a->u.p)->len);
     if (a->t == VT_ARR)
-        return qotrt_num(static_cast<double>(static_cast<QArr *>(a->u.p)->len));
+        return qotrt_int(static_cast<QArr *>(a->u.p)->len);
     if (a->t == VT_DICT)
-        return qotrt_num(static_cast<double>(static_cast<QDict *>(a->u.p)->size));
-    return qotrt_num(0.0);
+        return qotrt_int(static_cast<QDict *>(a->u.p)->size);
+    return qotrt_int(0);
 }
 
 static V16 qotrt_dict_set(V16 *args, int argc)
@@ -2203,6 +2453,7 @@ static V16 qotrt_type(V16 *args, int argc)
     case VT_BOOL:
         return qotrt_str("bool", 4);
     case VT_NUM:
+    case VT_INT: // 【S3】type() 对整数/浮点统一返回 "number"（口径见 deviations D-S3）
         return qotrt_str("number", 6);
     case VT_STR:
         return qotrt_str("string", 6);
@@ -2232,6 +2483,7 @@ static V16 qotrt_gtypes(V16 *args, int argc)
     case VT_ARR:
         return qotrt_str("array", 5);
     case VT_NUM:
+    case VT_INT:
         return qotrt_str("number", 6);
     case VT_BOOL:
         return qotrt_str("boolean", 7);
@@ -2263,6 +2515,12 @@ static V16 qotrt_strings(V16 *args, int argc)
         size_t n = qotrt_num_to_buf(args[0].u.d, tmp, sizeof(tmp));
         return qotrt_str(tmp, static_cast<int32_t>(n));
     }
+    if (args[0].t == VT_INT)
+    {
+        char tmp[32];
+        int n = std::snprintf(tmp, sizeof(tmp), "%lld", args[0].u.i);
+        return qotrt_str(tmp, n > 0 ? static_cast<int32_t>(n) : 0);
+    }
     QBuf b = {nullptr, 0, 0};
     qotrt_tostring(&args[0], &b);
     return qotrt_str_from_qbuf(&b);
@@ -2286,24 +2544,28 @@ static V16 qotrt_is_number(V16 *args, int argc)
 {
     if (argc < 1)
         return qotrt_bool(false);
-    return qotrt_bool(args[0].t == VT_NUM);
+    return qotrt_bool(qotrt_is_num_tag(args[0].t));
 }
 
 static V16 qotrt_iter_len(V16 *args, int argc)
 {
     if (argc < 1)
-        return qotrt_num(0.0);
+        return qotrt_int(0);
     V16 *a = &args[0];
+    if (a->t == VT_INT)
+        return qotrt_int(a->u.i < 0 ? 0 : a->u.i);
     if (a->t == VT_NUM)
     {
         double n = a->u.d;
         return qotrt_num(n < 0 ? 0 : n);
     }
+    // 【S3】长度天然是整数：arr/str 的迭代上界（以及 `for i in n`）一律 VT_INT，
+    // 循环变量因此整型闭环（i = i + 1 走 i64，无 2^53 边界）。
     if (a->t == VT_ARR)
-        return qotrt_num(static_cast<double>(static_cast<QArr *>(a->u.p)->len));
+        return qotrt_int(static_cast<QArr *>(a->u.p)->len);
     if (a->t == VT_STR)
-        return qotrt_num(static_cast<double>(static_cast<QStr *>(a->u.p)->len));
-    return qotrt_num(0.0);
+        return qotrt_int(static_cast<QStr *>(a->u.p)->len);
+    return qotrt_int(0);
 }
 
 // 【M3 0】for-in 脱糖内部元语：dict → 键数组物化（槽序，与
@@ -2352,6 +2614,16 @@ static void qotrt_output1(V16 *a)
         char tmp[64];
         size_t n = qotrt_num_to_buf(a->u.d, tmp, sizeof(tmp));
         std::fwrite(tmp, 1, n, stdout);
+        std::fputc('\n', stdout);
+        return;
+    }
+    if (a->t == VT_INT)
+    {
+        // 【S3】整数输出 = 十进制、无小数点（S3 唯一允许的格式变更）。
+        char tmp[32];
+        int n = std::snprintf(tmp, sizeof(tmp), "%lld", a->u.i);
+        if (n > 0)
+            std::fwrite(tmp, 1, static_cast<size_t>(n), stdout);
         std::fputc('\n', stdout);
         return;
     }
@@ -2497,6 +2769,8 @@ static double qotrt_prim_num(V16 *v)
 {
     if (v->t == VT_NUM)
         return v->u.d;
+    if (v->t == VT_INT)
+        return (double)v->u.i;
     if (v->t == VT_BOOL)
         return v->u.d;
     QBuf b = {nullptr, 0, 0};
@@ -2510,6 +2784,13 @@ static double qotrt_prim_num(V16 *v)
 // int64 化（向零截断）。超域/NaN → ok=false，调用方按各自失败哨兵返回。
 static int64_t qotrt_prim_i64(V16 *v, bool *ok)
 {
+    if (v->t == VT_INT)
+    {
+        // 【S3】整数直取：不过 double（|v| >= 2^53 的位运算实参也精确）
+        if (ok)
+            *ok = true;
+        return v->u.i;
+    }
     double d = qotrt_prim_num(v);
     if (!(d >= -9.2e18 && d <= 9.2e18))
     {
@@ -2571,12 +2852,15 @@ static bool qotrt_veq(V16 *a, V16 *b)
         return x->len == y->len &&
                (x->len == 0 || std::memcmp(x->s, y->s, static_cast<size_t>(x->len)) == 0);
     }
-    bool anum = (a->t == VT_NUM);
-    bool bnum = (b->t == VT_NUM);
+    bool anum = qotrt_is_num_tag(a->t);
+    bool bnum = qotrt_is_num_tag(b->t);
+    if (a->t == VT_INT && b->t == VT_INT)
+        return a->u.i == b->u.i; // 【S3】int/int 精确相等
     if (anum && bnum)
-        return a->u.d == b->u.d;
+        return qotrt_to_d(a) == qotrt_to_d(b);
     if ((anum || a->t == VT_BOOL) && (bnum || b->t == VT_BOOL))
-        return (a->u.d != 0) == (b->u.d != 0);
+        return (a->t == VT_BOOL ? a->u.d != 0 : qotrt_to_d(a) != 0) ==
+               (b->t == VT_BOOL ? b->u.d != 0 : qotrt_to_d(b) != 0);
     // M4：对象相等 = 引用同一性（同一实例）。interp 的 QotObject 默认
     // __eq__ 也是同一性 —— 两侧同律；值语义相等（逐字段）留给后续决策。
     if (a->t == VT_OBJ && b->t == VT_OBJ)
@@ -4105,12 +4389,12 @@ static V16 qrt_str_v(QStr *q)
 static V16 qotrt_str_len(V16 *args, int argc)
 {
     if (argc < 1)
-        return qotrt_num(0.0);
+        return qotrt_int(0);
     QrtBytes b;
     qotrt_prim_bytes(&args[0], &b);
-    double n = static_cast<double>(b.len);
+    int32_t n = b.len;
     qotrt_prim_bytes_free(&b);
-    return qotrt_num(n);
+    return qotrt_int(n); // 【S3】长度 = i64
 }
 
 static V16 qotrt_str_empty(V16 *args, int argc)
@@ -4844,12 +5128,12 @@ static V16 qotrt_str_format(V16 *args, int argc)
 static V16 qotrt_char_len(V16 *args, int argc)
 {
     if (argc < 1)
-        return qotrt_num(0.0);
+        return qotrt_int(0);
     QrtBytes b;
     qotrt_prim_bytes(&args[0], &b);
-    double n = static_cast<double>(qrt_char_count(b.p, static_cast<size_t>(b.len)));
+    int n = qrt_char_count(b.p, static_cast<size_t>(b.len));
     qotrt_prim_bytes_free(&b);
-    return qotrt_num(n);
+    return qotrt_int(n); // 【S3】字符数 = i64
 }
 
 static V16 qotrt_char_slice(V16 *args, int argc)
@@ -5142,7 +5426,9 @@ static V16 qotrt_str_to_int(V16 *args, int argc)
     if (heap)
         qotrt_xfree(heap, static_cast<size_t>(n) + 1);
     qotrt_prim_bytes_free(&b);
-    return qotrt_num(good ? static_cast<double>(v) : -1.0);
+    // 【S3】整数语义：解析结果直接落 i64（不再过 double，2^53 以上也精确）；
+    // 失败哨兵保持 -1（整数形态，与 int_div/int_mod 的哨兵同型）。
+    return qotrt_int(good ? static_cast<long long>(v) : -1LL);
 }
 
 static V16 qotrt_int_div(V16 *args, int argc)
@@ -5154,7 +5440,7 @@ static V16 qotrt_int_div(V16 *args, int argc)
     int64_t b = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok || b == 0 || (a == (-9223372036854775807LL - 1) && b == -1))
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a / b));
+    return qotrt_int(a / b);
 }
 
 // ---- P0-D 补：位运算（int64 域，失败哨兵 -1 与 int_div 同族定价）----
@@ -5173,7 +5459,7 @@ static V16 qotrt_bit_and(V16 *args, int argc)
     int64_t b = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok)
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a & b));
+    return qotrt_int(a & b);
 }
 
 static V16 qotrt_bit_or(V16 *args, int argc)
@@ -5185,7 +5471,7 @@ static V16 qotrt_bit_or(V16 *args, int argc)
     int64_t b = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok)
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a | b));
+    return qotrt_int(a | b);
 }
 
 static V16 qotrt_bit_xor(V16 *args, int argc)
@@ -5197,7 +5483,7 @@ static V16 qotrt_bit_xor(V16 *args, int argc)
     int64_t b = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok)
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a ^ b));
+    return qotrt_int(a ^ b);
 }
 
 static V16 qotrt_bit_not(V16 *args, int argc)
@@ -5208,7 +5494,7 @@ static V16 qotrt_bit_not(V16 *args, int argc)
     int64_t a = qotrt_prim_i64(&args[0], &ok);
     if (!ok)
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(~a));
+    return qotrt_int(~a);
 }
 
 static V16 qotrt_bit_shl(V16 *args, int argc)
@@ -5221,7 +5507,7 @@ static V16 qotrt_bit_shl(V16 *args, int argc)
     if (!ok || s < 0 || s > 63)
         return qotrt_num(-1.0);
     uint64_t u = static_cast<uint64_t>(a) << static_cast<unsigned>(s);
-    return qotrt_num(static_cast<double>(static_cast<int64_t>(u)));
+    return qotrt_int(static_cast<int64_t>(u));
 }
 
 static V16 qotrt_bit_shr(V16 *args, int argc)
@@ -5233,7 +5519,7 @@ static V16 qotrt_bit_shr(V16 *args, int argc)
     int64_t s = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok || s < 0 || s > 63)
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a >> static_cast<unsigned>(s)));
+    return qotrt_int(a >> static_cast<unsigned>(s));
 }
 
 static V16 qotrt_int_mod(V16 *args, int argc)
@@ -5245,7 +5531,7 @@ static V16 qotrt_int_mod(V16 *args, int argc)
     int64_t b = ok ? qotrt_prim_i64(&args[1], &ok) : 0;
     if (!ok || b == 0 || (a == (-9223372036854775807LL - 1) && b == -1))
         return qotrt_num(-1.0);
-    return qotrt_num(static_cast<double>(a % b)); // C %：符号随被除数
+    return qotrt_int(a % b); // C %：符号随被除数
 }
 
 static V16 qotrt_int_floor_div(V16 *args, int argc)
@@ -5261,7 +5547,7 @@ static V16 qotrt_int_floor_div(V16 *args, int argc)
     int64_t r = a % b;
     if (r != 0 && ((r < 0) != (b < 0)))
         q--; // Python // 语义：商向 -∞ 取整
-    return qotrt_num(static_cast<double>(q));
+    return qotrt_int(q);
 }
 
 static V16 qotrt_num_abs(V16 *args, int argc)
@@ -5531,7 +5817,7 @@ static QArr *qotrt_arr_of(V16 *v)
     return (v->t == VT_ARR) ? static_cast<QArr *>(v->u.p) : nullptr;
 }
 
-static V16 qotrt_arr_new(V16 *args, int argc)
+static V16 qotrt_bi_arr_new(V16 *args, int argc)
 {
     (void)args;
     (void)argc;
@@ -5568,7 +5854,7 @@ static V16 qotrt_arr_from(V16 *args, int argc)
 static V16 qotrt_arr_len(V16 *args, int argc)
 {
     QArr *a = (argc >= 1) ? qotrt_arr_of(&args[0]) : nullptr;
-    return qotrt_num(a ? static_cast<double>(a->len) : 0.0);
+    return qotrt_int(a ? a->len : 0); // 【S3】长度 = i64
 }
 
 static V16 qotrt_arr_get(V16 *args, int argc)
@@ -5602,7 +5888,7 @@ static V16 qotrt_arr_set(V16 *args, int argc)
     return qotrt_bool(true);
 }
 
-static V16 qotrt_arr_push(V16 *args, int argc)
+static V16 qotrt_bi_arr_push(V16 *args, int argc)
 {
     if (argc < 2)
         return qotrt_num(-1.0);
@@ -5610,7 +5896,7 @@ static V16 qotrt_arr_push(V16 *args, int argc)
     if (!a)
         return qotrt_num(-1.0);
     qotrt_arr_push(a, args[1]);
-    return qotrt_num(static_cast<double>(a->len));
+    return qotrt_int(a->len); // 【S3】push 返回新长度（i64）
 }
 
 static V16 qotrt_arr_pop(V16 *args, int argc)
@@ -5638,7 +5924,7 @@ static V16 qotrt_arr_insert(V16 *args, int argc)
     for (int64_t k = a->len - 1; k > i; k--)
         a->a[static_cast<size_t>(k)] = a->a[static_cast<size_t>(k - 1)];
     a->a[static_cast<size_t>(i)] = args[2];
-    return qotrt_num(static_cast<double>(a->len));
+    return qotrt_int(a->len); // 【S3】insert 返回新长度（i64）
 }
 
 static V16 qotrt_arr_remove_at(V16 *args, int argc)
@@ -5789,7 +6075,7 @@ static V16 qotrt_arr_reverse(V16 *args, int argc)
 // ---- 稳定排序（数字 < 字符串 < 其它；同 rank2 保持原相对序；并列稳定）----
 static int qrt_rank_of(const V16 *v)
 {
-    if (v->t == VT_NUM || v->t == VT_BOOL)
+    if (qotrt_is_num_tag(v->t) || v->t == VT_BOOL) // 【S3】INT 与 NUM 同级
         return 0;
     if (v->t == VT_STR)
         return 1;
@@ -5803,8 +6089,10 @@ static bool qrt_val_less(const V16 *a, const V16 *b)
         return ra < rb;
     if (ra == 0)
     {
-        double x = a->u.d; // bool 已按 1.0/0.0 装箱
-        double y = b->u.d;
+        if (a->t == VT_INT && b->t == VT_INT)
+            return a->u.i < b->u.i; // int/int 精确比较
+        double x = a->t == VT_BOOL ? a->u.d : qotrt_to_d(a); // bool 已按 1.0/0.0 装箱
+        double y = b->t == VT_BOOL ? b->u.d : qotrt_to_d(b);
         return x < y;
     }
     if (ra == 1)
@@ -5985,6 +6273,8 @@ static bool qrt_truthy_of(const V16 *v)
         return v->u.d != 0;
     if (v->t == VT_NUM)
         return v->u.d != 0;
+    if (v->t == VT_INT)
+        return v->u.i != 0;
     if (v->t == VT_NULL || v->t == VT_NONE)
         return false;
     if (v->t == VT_STR)
@@ -6111,7 +6401,7 @@ static char *qrt_slot_key(QDictSlot *sl, char kbuf[9])
     return sl->k.ext;
 }
 
-static V16 qotrt_dict_new(V16 *args, int argc)
+static V16 qotrt_bi_dict_new(V16 *args, int argc)
 {
     (void)args;
     (void)argc;
@@ -6149,7 +6439,7 @@ static V16 qotrt_dict_from(V16 *args, int argc)
 static V16 qotrt_dict_len(V16 *args, int argc)
 {
     QDict *d = (argc >= 1) ? qotrt_dict_of(&args[0]) : nullptr;
-    return qotrt_num(d ? static_cast<double>(d->size) : 0.0);
+    return qotrt_int(d ? d->size : 0); // 【S3】长度 = i64
 }
 
 static V16 qotrt_dict_get_or(V16 *args, int argc)
@@ -6336,7 +6626,7 @@ static V16 qotrt_dict_update(V16 *args, int argc)
             *qotrt_dict_at(a, kp, b->slots[i].klen, b->slots[i].h) = b->slots[i].v;
         }
     }
-    return qotrt_num(static_cast<double>(a->size));
+    return qotrt_int(a->size); // 【S3】长度 = i64
 }
 
 static V16 qotrt_dict_invert(V16 *args, int argc)
@@ -6525,6 +6815,15 @@ static void qotrt_json_write(V16 v, QBuf *b, int indent, int depth, bool esc_asc
     if (v.t == VT_NUM)
     {
         qotrt_json_num(b, v.u.d);
+        return;
+    }
+    if (v.t == VT_INT)
+    {
+        // 【S3】整数在 JSON 里是整数（不能退化成 12345.0）
+        char tmp[32];
+        int k = std::snprintf(tmp, sizeof(tmp), "%lld", v.u.i);
+        if (k > 0)
+            qbuf_append(b, tmp, static_cast<size_t>(k));
         return;
     }
     if (v.t == VT_STR)
@@ -7233,12 +7532,11 @@ static V16 qotrt_bytes_to_hex(V16 *args, int argc)
         return qotrt_str("", 0);
     QrtBytes b;
     qotrt_prim_bytes(&args[0], &b);
-    static const char *HEXD = "0123456789abcdef";
     QBuf o = {nullptr, 0, 0};
     for (int32_t i = 0; i < b.len; i++)
     {
-        char t[2] = {HEXD[static_cast<unsigned char>(b.p[i]) >> 4],
-                     HEXD[static_cast<unsigned char>(b.p[i]) & 0x0F]};
+        char t[2] = {qotrt_hexd_lower[static_cast<unsigned char>(b.p[i]) >> 4],
+                     qotrt_hexd_lower[static_cast<unsigned char>(b.p[i]) & 0x0F]};
         qbuf_append(&o, t, 2);
     }
     qotrt_prim_bytes_free(&b);
@@ -7433,7 +7731,6 @@ static V16 qotrt_url_encode(V16 *args, int argc)
         return qotrt_str("", 0);
     QrtBytes b;
     qotrt_prim_bytes(&args[0], &b);
-    static const char *HEXD = "0123456789ABCDEF";
     QBuf o = {nullptr, 0, 0};
     for (int32_t i = 0; i < b.len; i++)
     {
@@ -7445,7 +7742,7 @@ static V16 qotrt_url_encode(V16 *args, int argc)
         }
         else
         {
-            char t[3] = {'%', HEXD[c >> 4], HEXD[c & 0x0F]};
+            char t[3] = {'%', qotrt_hexd_upper[c >> 4], qotrt_hexd_upper[c & 0x0F]};
             qbuf_append(&o, t, 3);
         }
     }
@@ -7797,25 +8094,30 @@ static void qotrt_init_args(int argc, char **argv)
     qotrt_os_argv = argv;
 }
 
+// QOTNative：懒探测缓存提升到文件作用域（原为函数内 static，宏翻转安全化）
+#if defined(_WIN32)
+typedef LPWSTR *(WINAPI *CmdLineToArgvWFn)(LPCWSTR, int *);
+static CmdLineToArgvWFn qotrt_cmdline_fn = nullptr;
+static bool qotrt_cmdline_probed = false;
+#endif
+
 static V16 qotrt_args_get(V16 *args, int argc)
 {
     (void)args;
     (void)argc;
 #if defined(_WIN32)
     // W 系命令行：Unicode 参数不经过 ANSI 撕裂。shell32 动态加载（不加链接依赖）。
-    typedef LPWSTR *(WINAPI *CmdLineToArgvWFn)(LPCWSTR, int *);
-    static CmdLineToArgvWFn fn = nullptr;
-    static bool probed = false;
-    if (!probed)
+    if (!qotrt_cmdline_probed)
     {
-        probed = true;
+        qotrt_cmdline_probed = true;
         HMODULE sh = LoadLibraryA("shell32.dll");
         if (sh)
         {
-            fn = reinterpret_cast<CmdLineToArgvWFn>(
+            qotrt_cmdline_fn = reinterpret_cast<CmdLineToArgvWFn>(
                 reinterpret_cast<void *>(GetProcAddress(sh, "CommandLineToArgvW")));
         }
     }
+    CmdLineToArgvWFn fn = qotrt_cmdline_fn;
     if (fn)
     {
         LPWSTR *w = fn(GetCommandLineW(), &qotrt_os_wargc);
@@ -8823,23 +9125,28 @@ static V16 qotrt_hostname(V16 *args, int argc)
 #endif
 }
 
+// QOTNative：懒探测缓存提升到文件作用域（原为函数内 static，宏翻转安全化）
+#if defined(_WIN32)
+typedef BOOL(WINAPI * GetUserNameWFn)(LPWSTR, LPDWORD);
+static GetUserNameWFn qotrt_username_fn = nullptr;
+static bool qotrt_username_probed = false;
+#endif
+
 static V16 qotrt_username(V16 *args, int argc)
 {
     (void)args;
     (void)argc;
 #if defined(_WIN32)
     // advapi32 动态加载（不加链接依赖）；失败回落 %USERNAME%
-    typedef BOOL(WINAPI * GetUserNameWFn)(LPWSTR, LPDWORD);
-    static GetUserNameWFn fn = nullptr;
-    static bool probed = false;
-    if (!probed)
+    if (!qotrt_username_probed)
     {
-        probed = true;
+        qotrt_username_probed = true;
         HMODULE h = LoadLibraryA("advapi32.dll");
         if (h)
-            fn = reinterpret_cast<GetUserNameWFn>(
+            qotrt_username_fn = reinterpret_cast<GetUserNameWFn>(
                 reinterpret_cast<void *>(GetProcAddress(h, "GetUserNameW")));
     }
+    GetUserNameWFn fn = qotrt_username_fn;
     if (fn)
     {
         wchar_t w[257];
@@ -8961,6 +9268,7 @@ static const char *qotrt_type_name(V16 *v)
     switch (v->t)
     {
     case VT_NUM:
+    case VT_INT:
         return "number";
     case VT_STR:
         return "string";
@@ -9054,6 +9362,8 @@ static V16 qotrt_to_num(V16 *args, int argc)
         return qotrt_num(-1.0);
     if (args[0].t == VT_NUM)
         return args[0];
+    if (args[0].t == VT_INT)
+        return qotrt_num((double)args[0].u.i); // to_num 的结果口径恒为 NUM
     if (args[0].t == VT_BOOL)
         return qotrt_num(args[0].u.d);
     QBuf b = {nullptr, 0, 0};
@@ -9454,6 +9764,11 @@ static int qrt_ffi_family(const char *t)
     return -1;
 }
 
+// QOTNative：码表载体提升文件作用域（原为 qrt_ffi_types 内 static）
+static const char *qrt_ffi_types_buf[9]; // [0]=返回码 [1..]=实参码
+// QOTNative：ffi_call_impl 缓存命中时的 tbuf 载体提升文件作用域（指向 sym->tc_codes）
+static const char *qotrt_ffi_cache_buf[9];
+
 // types 数组（QOT 字符串数组）→ C 侧码表；返回参数个数（不含返回码），
 // ret 家族经 out；失败 nullptr。
 static const char **qrt_ffi_types(V16 *tv, int32_t *out_n, char (*codes)[16],
@@ -9465,7 +9780,7 @@ static const char **qrt_ffi_types(V16 *tv, int32_t *out_n, char (*codes)[16],
     int32_t n = a ? a->len : 0;
     if (n < 1 || n > max_n + 1)
         return nullptr;
-    static const char *buf[9]; // [0]=返回码 [1..]=实参码
+    const char **buf = qrt_ffi_types_buf; // QOTNative：文件作用域提升（宏翻转安全化）
     for (int32_t i = 0; i < n; i++)
     {
         QrtBytes tb;
@@ -9487,6 +9802,11 @@ static const char **qrt_ffi_types(V16 *tv, int32_t *out_n, char (*codes)[16],
 // 调用后统一释放）。失败（非数值/数组越界）返回 false。
 static bool qrt_ffi_int_arg(V16 *v, int64_t *out, char **temps, int32_t ti)
 {
+    if (v->t == VT_INT)
+    {
+        *out = static_cast<int64_t>(v->u.i); // 【S3】整数实参直取（精确）
+        return true;
+    }
     if (v->t == VT_NUM)
     {
         double d = v->u.d;
@@ -9532,6 +9852,14 @@ static bool qrt_ffi_int_arg(V16 *v, int64_t *out, char **temps, int32_t ti)
 // 整数比较，FFI 调用本身 µs 级，成本可忽略）。模板形态用部分特化递归
 // （Live=false 为编译期递归底），不依赖 C++17 if-constexpr，MSVC 回退管线同源。
 #include <type_traits>
+
+// QOTNative：FFI 模板区在 qotrt_lib.cpp（QOT_RT_LIB_EXPORT）下暂时还原
+// 字面 static —— extern "C" 链接性不能修饰模板/模板成员；模板实例化
+// 本就是 COMDAT/weak 符号，静态库可解析，无需 extern 化。普通 TU 无感。
+#ifdef QOT_RT_LIB_EXPORT
+#pragma push_macro("static")
+#undef static
+#endif
 
 template <int M, int I>
 struct QrtFfiArgT
@@ -9616,6 +9944,10 @@ struct QrtFfiDisp<M, true>
     }
 };
 
+#ifdef QOT_RT_LIB_EXPORT
+#pragma pop_macro("static")
+#endif
+
 static V16 qotrt_ffi_call_impl(V16 *args, int argc, bool typed)
 {
     qotrt_ffi_clearerr();
@@ -9634,7 +9966,7 @@ static V16 qotrt_ffi_call_impl(V16 *args, int argc, bool typed)
     int arg_n = 0;
     char codes[9][16];
     const char **tbuf = nullptr;
-    static const char *cache_buf[9]; // 缓存命中时的 tbuf 载体（指向 sym->tc_codes）
+    const char **cache_buf = qotrt_ffi_cache_buf; // QOTNative：文件作用域提升（宏翻转安全化）
     if (typed)
     {
         // 【PROMAX-F1】缓存命中：类型数组对象 + 元素 QStr 指针串全等
@@ -9765,28 +10097,28 @@ static V16 qotrt_ffi_call_impl(V16 *args, int argc, bool typed)
             }
             else
             {
-                if (aa->a[i].t != VT_NUM)
+                if (!qotrt_is_num_tag(aa->a[i].t))
                 {
                     qotrt_ffi_seterr(
                         "ffi_call_v: argument does not match its type code");
                     ok = false;
                     break;
                 }
-                dvals[i] = aa->a[i].u.d;
+                dvals[i] = qotrt_to_d(&aa->a[i]);
                 mask |= (1 << i);
             }
         }
         else
         {
             // 推断版：全数字 → f64；出现字符串/其他 → 明确报错
-            if (aa->a[i].t != VT_NUM)
+            if (!qotrt_is_num_tag(aa->a[i].t))
             {
                 qotrt_ffi_seterr("ffi_call: numeric args only "
                                  "(strings/pointers use ffi_call_v)");
                 ok = false;
                 break;
             }
-            dvals[i] = aa->a[i].u.d;
+            dvals[i] = qotrt_to_d(&aa->a[i]);
             mask |= (1 << i);
         }
     }
@@ -10707,16 +11039,18 @@ typedef int qrt_net_sock_t;
 typedef socklen_t qrt_net_socklen_t;
 #endif
 
+// QOTNative：WSAStartup 懒初始化标志提升文件作用域（原为函数内 static，宏翻转安全化）
+static bool qotrt_net_init_done = false;
+
 static bool qotrt_net_init()
 {
 #if defined(_WIN32)
-    static bool done = false;
-    if (!done)
+    if (!qotrt_net_init_done)
     {
         WSADATA w;
         if (WSAStartup(MAKEWORD(2, 2), &w) != 0)
             return false;
-        done = true;
+        qotrt_net_init_done = true;
     }
 #endif
     return true;
@@ -11070,7 +11404,7 @@ static V16 qotrt_socket_send_all(V16 *args, int argc)
         off += n;
     }
     qotrt_prim_bytes_free(&b);
-    return qotrt_num(static_cast<double>(b.len));
+    return qotrt_int(b.len); // 【S3】字节数 = i64
 }
 
 static V16 qotrt_socket_recv(V16 *args, int argc)

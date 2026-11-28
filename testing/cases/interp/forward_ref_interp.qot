@@ -1,0 +1,30 @@
+
+require "../../modules/fwd_ref_lib.qot";
+
+// 调用点先于定义 / 相互递归
+number_t func even(n) {
+    if (n == 0) {
+        return 1;
+    }
+    return odd(n - 1);
+}
+
+number_t func odd(n) {
+    if (n == 0) {
+        return 0;
+    }
+    return even(n - 1);
+}
+
+// 顶层 var 的初始化器调用"后面才定义"的函数
+var WARM = warmup();
+
+number_t func warmup() {
+    return 20 + 20;
+}
+
+output("forward=" + num_to_str_int(fwd_ref_lib##quad(6)));
+output("mutual=" + num_to_str_int(even(10)) + "/" + num_to_str_int(odd(10)));
+output("modvar=" + num_to_str_int(fwd_ref_lib##bump(2)));
+output("modfwd=" + num_to_str_int(fwd_ref_lib##triple(5)));
+output("init=" + num_to_str_int(WARM));

@@ -6,13 +6,13 @@
   "exit": 0,
   "stderr_empty": true,
   "stdout": [
-   "30.000000",
+   "30",
    "7.500000",
    "1.500000",
    "0.500000",
    "99.500000",
    "pos",
-   "1024.000000"
+   "1024"
   ]
  },
  "tags": ["expression", "compound-assign", "G-03", "grammar"],

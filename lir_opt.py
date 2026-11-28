@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""LIR 优化 pass ——  7.4 机器码 P4/P5。
+"""LIR 优化 pass
 
-两个与特性无关的 pass（§6.3/§6.5）：
+两个与特性无关的 pass：
   1. inline_calls（T-43 消间接调用）：把小用户函数体复制进调用点。
      【当前默认禁用】——多遍展开的跳转坐标重定位存在未决 bug（详见
      inline_calls_with_tables 文档注释）。QOT_ENABLE_INLINE=1 可显式开启
@@ -30,6 +30,16 @@ from lir import (
     THROW, TRY_PUSH, TRY_POP, ENV_NEW, MAKE_CLOSURE, THROWVAL, UPVAL_BIT,
     FIELD_GET, FIELD_SET, CALL_OMETHOD, GUARD_TYPE,
 )
+
+# 【S3】QOT_NUM_LEGACY=1 → 关闭整数产生：整数常量照旧进 F64 集（S3 前的口径）。
+# 与 lir_cgen._num_legacy 同源（同一环境变量，语义"非空且不等于 '0'"）。
+_NUM_LEGACY = []
+
+
+def _num_legacy():
+    if not _NUM_LEGACY:
+        _NUM_LEGACY.append(os.environ.get('QOT_NUM_LEGACY', '') not in ('', '0'))
+    return _NUM_LEGACY[0]
 
 # F1/F2 闭包与异常的 LIR 特征。含这些特征的函数（闭包函数/含 try 的函数）
 # 一律不进窥孔/SSA/内联/arena 等槽级改写 pass：upval 槽与 env 槽是跨激活
@@ -516,7 +526,14 @@ def infer_f64(prog):
         if pool is None or idx < 0 or idx >= len(pool):
             return False
         v = pool[idx]
-        return isinstance(v, (int, float)) and not isinstance(v, bool)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        # 【S3】整数常量不得把槽拖进 F64 集：否则 `2 + 3` / `i = i + 1` 会被
+        # 特化成裸 double（结果变 VT_NUM，2^53 以上失精），整数语义被吃掉。
+        # 关闭开关（QOT_NUM_LEGACY=1）时整数本就按 double 产，恢复旧行为。
+        if isinstance(v, int) and not _num_legacy():
+            return False
+        return True
 
     def key_of(slot, fi):
         # 槽号 < 0 是未用/哨兵操作数（Python 负数按位与陷阱）→ 独立键，不进全局集
@@ -2053,6 +2070,15 @@ def _arena_loops_one(f):
         #  P0-POOL-1：calls_back 内置（map/filter/reduce/sort_by）按 CALL_USER
         #  同类否决 —— 回调体在 arena 区内执行任意 QOT 代码。）
         bad = False
+        # 【S3】体内写出的槽「跨轮存活」的近似集合：体后仍被读取的槽。
+        # 累加器 `+`（dst == a/b）只有在这个槽（或其 MOV 目标）跨轮存活时
+        # 才否决 —— 否则 `i = i + 1` 这类计数器会把 b3a 的回收钉一起杀掉。
+        after_use = set()
+        jmax = max(body)
+        for pc in range(jmax + 1, len(instrs)):
+            for s in (slot_ops(instrs[pc])[1] or ()):
+                if s is not None and s >= 0:
+                    after_use.add(s)
         for pc in body:
             i = instrs[pc]
             # M4：CALL_OMETHOD 按 CALL_USER 同类否决（方法体可把 arena 块
@@ -2064,6 +2090,15 @@ def _arena_loops_one(f):
                 bad = True
                 break
             if i.op == CALL_BUILTIN and _nm(i) in CALLBACK_BUILTINS:
+                bad = True
+                break
+            # 【S3】累加器 `+`（`acc = acc + x`）一律不插桩：op1 可能是字符串
+            # 拼接，该形态逃得过下面的出口染色（写者在体内、被 MOV 掩盖时判
+            # 不出「跨轮回滚 → 悬空」，实测 acc 变成「1 字节内容 + len=3」的
+            # 损坏串）。S3 前它恰好因 F64 提升而不被插桩（+ → ADD_F →
+            # writeKind=0）。代价：这类循环的 arena 回收关闭（性能债，已登记）。
+            if i.op == ARITH_GEN and i.pred == 1 and \
+                    (i.dst == i.a or i.dst == i.b):
                 bad = True
                 break
         if bad:

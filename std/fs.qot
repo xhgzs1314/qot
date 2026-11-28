@@ -48,7 +48,6 @@ boolean_t func append_lines(path, lines) {
 }
 
 // 私有：递归体（out 就地追加；prefix = "" 或 "sub/dir"）
-// 顺序纪律：QOT sema 要求先声明后用 —— 私有实现一律前置。
 any_t func _sfs_walk(dir, prefix, out) {
     var names = dir_list(dir);
     if (is_null(names)) { return null; }

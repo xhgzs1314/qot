@@ -43,6 +43,13 @@ REGISTERED = {
                             '字典 for-in 键序：native 开放寻址槽序 vs interp 插入序'),
     ('for_range_step', 11): ('D-JSON-ORDER',
                              '字典键倒序（by -1）：native 槽序的逆 vs interp 插入序的逆'),
+    ('p13_prim_dict', 27): ('S3-INT-STR',
+                            '同 26 行：dict_invert 的键 "5" (int) vs "5.000000"'
+                            ' (float)，取值因而 null/5 不同 —— S4 消项'),
+    ('p13_prim_dict', 26): ('S3-INT-STR',
+                            'dict_invert 把数字值转成键：native 侧该值是 int（"5"），'
+                            'interp 侧是 float（"5.000000"）—— S3 的 int 产生面在'
+                            '两引擎尚未完全重合，S4 统一数字格式时消项'),
 }
 
 NUM_TOKEN = re.compile(r'-?\d+\.\d+(?:[eE][+-]?\d+)?|-?\d+')

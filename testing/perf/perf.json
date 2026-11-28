@@ -1,86 +1,101 @@
 {
  "p01_loop_100k": {
-  "vm_min_s": 0.037244,
-  "vm_median_s": 0.043052,
-  "interp_min_s": 1.020895,
+  "vm_min_s": 0.044100,
+  "vm_median_s": 0.048000,
+  "interp_min_s": 1.709312,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603,
+   "note": "S3 VT_INT 定价：整数循环不再特化为裸 double；tagged i64 多一次 tag 判与 2 次槽读写，新基线 0.044/0.048。S3.5 已内联 + - *，剩余为值模型固有成本。"
   }
  },
  "p02_loop_1m": {
-  "vm_min_s": 0.364968,
-  "vm_median_s": 0.413732,
-  "interp_min_s": 8.857749,
+  "vm_min_s": 0.319673,
+  "vm_median_s": 0.415784,
+  "interp_min_s": 11.127864,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
   }
  },
  "p03_arith_mix": {
-  "vm_min_s": 0.118684,
-  "vm_median_s": 0.150127,
-  "interp_min_s": 6.640998,
+  "vm_min_s": 0.084573,
+  "vm_median_s": 0.094822,
+  "interp_min_s": 7.875346,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
   }
  },
  "p04_fib_recursive": {
-  "vm_min_s": 0.038429,
-  "vm_median_s": 0.064257,
-  "interp_min_s": 1.58425,
+  "vm_min_s": 0.030749,
+  "vm_median_s": 0.031421,
+  "interp_min_s": 2.476207,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
   }
  },
  "p05_func_calls": {
-  "vm_min_s": 0.18309,
-  "vm_median_s": 0.215632,
-  "interp_min_s": 4.86,
+  "vm_min_s": 0.12193,
+  "vm_median_s": 0.133589,
+  "interp_min_s": 9.086037,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
   }
  },
  "p06_array_rw": {
-  "vm_min_s": 0.085663,
-  "vm_median_s": 0.096225,
-  "interp_min_s": 3.264597,
+  "vm_min_s": 0.078823,
+  "vm_median_s": 0.100556,
+  "interp_min_s": 4.425569,
   "repeat": 5,
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "860d9fc",
-   "date": " 03:33:22",
-   "startup_noise_s": 0.2231
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
+  }
+ },
+ "p07_dict_rw": {
+  "vm_min_s": 0.391086,
+  "vm_median_s": 0.442569,
+  "interp_min_s": 14.461567,
+  "repeat": 5,
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "9dfa1ab",
+   "date": "2026-11-28 00:19:47",
+   "startup_noise_s": 0.1603
   }
  }
 }

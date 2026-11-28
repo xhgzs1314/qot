@@ -1,3 +1,4 @@
+import _frontend_ext_guard 
 import base64
 import shutil
 import sys
@@ -98,6 +99,22 @@ class ReturnException(Exception):
 # 闭包与异常的解释器侧原语。语义真相源 = 本文件（native 侧 qot_aot_runtime.h
 # 是逐位镜像）；两侧一致性由 testing/unit/test_closure_try.py 差分裁判钉住。
 
+# 【S3】数值模型对齐工具（解释器侧）。
+# AOT 的整数是 i64：算术溢出 → 提升为 VT_NUM(double)（不报错、不 UB）。
+# 解释器用 Python 任意精度 int，若不做同样的「溢出即变 float」，
+# `i64::MAX + 1` 两端就会分歧（interp 精确 / AOT 变 double）。此处是唯一的
+# 提升点，判据与 qotrt_ovf_add/sub/mul 一致。
+_QOT_I64_MAX = 9223372036854775807
+_QOT_I64_MIN = -9223372036854775808
+
+
+def qot_i64_promote(v):
+    """整数运算结果越出 i64 → 返回 float(v)（= VT_NUM）；其余原样返回。"""
+    if type(v) is int and (v > _QOT_I64_MAX or v < _QOT_I64_MIN):
+        return float(v)
+    return v
+
+
 class QotThrowException(Exception):
     """throw 语句的求值期载体。只被最近的 try/catch 捕获（与 Loop/Return
     异常互不吞食）；逃逸到顶层 = 确定性契约：stderr [2001] + exit 124。"""
@@ -173,6 +190,8 @@ class Evaluator:
         self.line_map = {}
         # ---- F1/F2 状态 ----
         self._func_depth = 0        # 嵌套判定：>0 时 func_declaration = 闭包
+        # 【S2 · 前向声明】已由签名表预登记的顶层函数声明节点身份
+        self._prereg_ids = set()
         self._captured_stack = []   # 每层激活的捕获名集合（声明语义用）
         self._cap_memo = {}         # id(函数/lambda 节点) -> (captured, free)
         # 【CP-N3/S-10】递归深度上限：与 native（qotrt_max_depth）同律 ——
@@ -573,6 +592,7 @@ class Evaluator:
         # 而函数体互调的解析走 self.variables（'function' 条目）+ self.functions
         # （原始 fdef），wrapper 两张表都没装对 → 模块内互调 [3001] 未定义。
         new_vars = {}
+        env_vars = {}     # 函数体内解析面：名字 → 变量表条目（kind, value）
         for name, entry in self.variables.items():
             if name in old_vars:
                 continue
@@ -580,6 +600,11 @@ class Evaluator:
             if typ == 'function':
                 continue  # 函数走 func_defs/module_funcs，不混进变量表
             new_vars[name] = entry[1] if isinstance(entry, tuple) and len(entry) > 1 else entry
+            # 【S2】变量表条目必须是 (kind, value) 二元组：包装器此前直接把
+            # 裸值 update 进 self.variables，模块函数一读模块 var 就
+            # `'int' object is not subscriptable`（_get_var_fast 取 [1]）。
+            env_vars[name] = (entry if isinstance(entry, tuple)
+                              else ('var', entry))
         func_defs = {}
         for name, fdef in self.functions.items():
             if name not in old_funcs:
@@ -587,7 +612,7 @@ class Evaluator:
         new_funcs = {}
         for name, fdef in func_defs.items():
             new_funcs[name] = self._make_script_function_wrapper(
-                name, new_vars, func_defs, fdef)
+                name, env_vars, func_defs, fdef)
         self.variables = old_vars
         self.functions = old_funcs
         self.modules = old_modules
@@ -800,7 +825,36 @@ class Evaluator:
     def evaluate(self, ast):
         if not ast:
             return None
+        self._preregister_toplevel_funcs(ast)
         return self.visit(ast)
+
+    def _preregister_toplevel_funcs(self, ast):
+        """【S2 · 前向声明】解释器侧签名表（与 sema / AOT 符号绑定同律）。
+
+        顶层函数在整个单元内可见：调用点可在定义之前，相互递归亦然。
+        只登记名字/签名，**不移动任何语句** —— 顶层 var 的初始化顺序仍是
+        书写顺序（函数体读"尚未初始化"的全局仍得 null，与既有全局槽语义
+        一致，不新增错误路径）。
+        QOT_FWD_DECL=0 关闭（退回"先定义后使用"）。
+        """
+        if os.environ.get('QOT_FWD_DECL') == '0':
+            return
+        if self._func_depth > 0:
+            return   # 嵌在函数体里的 require：交给模块装载自己的两遍制
+        stmts = None
+        if isinstance(ast, tuple) and ast and ast[0] == 'start':
+            stmts = ast[1]
+        elif isinstance(ast, list):
+            stmts = ast
+        for stmt in (stmts or []):
+            if not (isinstance(stmt, tuple) and stmt
+                    and stmt[0] == 'func_declaration' and len(stmt) >= 5):
+                continue
+            if stmt[2] in self.variables:
+                # 与内置/已占用名字冲突 → 交给声明点的既有判据报错
+                continue
+            self._register_top_function(stmt)
+            self._prereg_ids.add(id(stmt))
 
     def visit_return_statement(self, node):
         _, expr,line = node
@@ -816,6 +870,10 @@ class Evaluator:
             return value
         # 【S-14 终审 0】字符串字面量保持字符串（与 bytecode 编译器
         # 同步废除编译期数字转换；显式转换 = str_to_num/str_to_int/to_num）。
+        # 【S3】越出 i64 的整数字面量 = double（AOT 常量池同判据：
+        # `-(2^63) <= v <= 2^63-1` 才有 qotrt_int，否则 qotrt_num）。
+        if type(value) is int and (value > _QOT_I64_MAX or value < _QOT_I64_MIN):
+            return float(value)
         return value
 
     def visit_dict(self, node):
@@ -1146,10 +1204,23 @@ class Evaluator:
                 b = Box(clo)
                 clo.env[func_name] = b
             return None
+        if id(node) in self._prereg_ids:
+            # 【S2 · 前向声明】该声明已由 _preregister_toplevel_funcs 登记
+            # （名字/签名在单元开头即已可见）→ 声明点不再重复注册。
+            # 判据用节点身份：同名二次声明的节点不在集合里，仍走下面的
+            # "已存在"分支（重复定义照样报错）。
+            self._prereg_ids.discard(id(node))
+            return None
         if func_name in self.variables:
             existing_type, _ = self.variables[func_name]
             if existing_type in ('builtin', 'function', 'closure'):
                 self._raise_error(ErrorCode.ERR_FUNCTION_NOT_ISIN, f"函数 '{func_name}' 已存在，无法重复注册", node)
+        self._register_top_function(node)
+        return None
+
+    def _register_top_function(self, node):
+        """【S2】顶层函数注册（声明点与签名表预登记共用同一条路径）。"""
+        _, return_type, func_name, params, body, line = node
         self.functions[func_name] = {
             'params': params,
             'body': body,
@@ -1165,7 +1236,6 @@ class Evaluator:
             custom_func_wrapper,
             (len(params), ['any'] * len(params), return_type)
         )
-        return None
 
     def _call_user_function(self, func_name, params, body, captured, args):
         """用户函数调用：形参绑定 + 捕获名装箱（激活环境）+ 恢复。"""
@@ -1593,15 +1663,15 @@ class Evaluator:
                 rs = isinstance(right_val, str)
                 if ls or rs:
                     return self._to_concat_str(left_val) + self._to_concat_str(right_val)
-                return left_val + right_val
+                return qot_i64_promote(left_val + right_val)
             elif op == '-':
-                return left_val - right_val
+                return qot_i64_promote(left_val - right_val)
             elif op == '*':
-                return left_val * right_val
+                return qot_i64_promote(left_val * right_val)
             elif op == '/':
                 return left_val / right_val
             elif op == '%':
-                return left_val % right_val
+                return qot_i64_promote(left_val % right_val)
             elif op == '^':                   
                 return left_val ** right_val
             elif op in ('>', '<', '>=', '<='):
@@ -1635,6 +1705,9 @@ class Evaluator:
         if isinstance(value, bytes):
             return value
         # 【S-14 终审 0】同上：字面量保持字符串。
+        # 【S3】越出 i64 的整数字面量 = double（与 AOT 常量池同判据）。
+        if type(value) is int and (value > _QOT_I64_MAX or value < _QOT_I64_MIN):
+            return float(value)
         return value
 
     def visit_identifier(self, node):
@@ -1913,7 +1986,100 @@ def _write_qtc(code, output_file: str, aggressive: bool = False, lir_blob: bytes
         f.write(bytes(body))
 
 
+def _find_qotc():
+    """C++ 前端可执行（qotc/qotc.exe）。不存在返回 None（自动回落 Python）。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'qotc', 'qotc.exe')
+    return p if os.path.exists(p) else None
+
+
+def _qotc_emit(emit: str, compile_src: str, out_path: str, enable_opt: bool,
+               dll: bool = False, srcname: str = None,
+               module_map: dict = None):
+    """【P6 生产口径】qotc 子进程统一发射（cpp/asm/cppsplit 共用）。
+
+    返回 (rc, gui)。gui 仅 emit='asm' 有效：qotc 在 stderr 打
+    `[qotc-gui] 0|1` 标记（口径 = Python 的 name_table 'vg_' 前缀扫描），
+    本函数剥离标记行后把其余 stderr（sema 软警告等）原样转发。
+    module_map：split TU 的函数→模块归属表（落临时侧车文件走
+    --module-map=；增量粒度 = 每模块一个 TU 的根基，CP-C5 同口径）。
+    失败不回落 Python：语法/编译错误按 Python 的 record_exception
+    （print + exit 1）口径由调用方收尾，避免把错误吞成另一种产物。
+    """
+    import subprocess
+    qotc = _find_qotc()
+    cmd = [qotc, '--in=' + compile_src, '--emit=' + emit,
+           '--out=' + out_path, '--no-color']
+    if enable_opt:
+        cmd.append('--opt')
+    if dll:
+        cmd.append('--dll')
+    if srcname and os.path.abspath(srcname) != os.path.abspath(compile_src):
+        cmd.append('--srcname=' + srcname)
+    mm_path = None
+    if module_map:
+        import tempfile as _tfm
+        fd, mm_path = _tfm.mkstemp(suffix='.mmap', prefix='qotc_mm_')
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            for fn, mod in sorted(module_map.items()):
+                f.write('%s %s\n' % (fn, mod))
+        cmd.append('--module-map=' + mm_path)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace')
+    except OSError as e:
+        sys.stderr.write('[qotc] 启动失败: %s\n' % e)
+        return 1, False
+    finally:
+        if mm_path:
+            try:
+                os.remove(mm_path)
+            except OSError:
+                pass
+    gui = False
+    if proc.stderr:
+        keep = []
+        for ln in proc.stderr.splitlines():
+            if ln.startswith('[qotc-gui] '):
+                gui = ln.split()[1] == '1'
+            else:
+                keep.append(ln)
+        tail = '\n'.join(keep)
+        if tail.strip():
+            sys.stderr.write(tail + '\n')
+            sys.stderr.flush()
+    return proc.returncode, gui
+
+
+def _cpp_frontend_active() -> bool:
+    """P6：生产编译器是否为 qotc（QOT_COMPILER=py 或缺二进制 → False）。"""
+    return os.environ.get('QOT_COMPILER', 'cpp') != 'py' and _find_qotc() is not None
+
+
 def _compile_to_qtc(source_file: str, output_file: str,enable_opt:bool):
+    # 【刀2-P2】.qtc 生产路径优先走 C++ 前端（qotc --emit=qtc）。产物与
+    # Python 实现逐字节一致（qotc/tools/cmp_qtc.py 180/180；--opt 168/168，
+    # 另 3 例是 Python astcomopt 自身崩溃，qotc 容错编译成功 —— deviations D-A2）。
+    # 开关：QOT_COMPILER=py 强制回退。
+    if os.environ.get('QOT_COMPILER', 'cpp') != 'py':
+        import subprocess
+        qotc = _find_qotc()
+        if qotc:
+            cmd = [qotc, '--in=' + source_file, '--emit=qtc',
+                   '--out=' + output_file, '--no-color']
+            if enable_opt:
+                cmd.append('--opt')
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True,
+                                      encoding='utf-8', errors='replace')
+            except OSError:
+                proc = None
+            if proc is not None and proc.stderr:
+                # sema 的软警告必须原样转发（调用方/用例按 stderr 断言）
+                sys.stderr.write(proc.stderr)
+            if proc is not None and proc.returncode == 0 and os.path.exists(output_file):
+                return
+            # 失败：不回落（否则会把语法错误吞成 Python 的部分产物），
+            # 与 Python 的 exit 1 对齐由调用方统一处理。
     from bytecode import Compiler
     from error_system import get_error_handler
     handler = get_error_handler()
@@ -2196,27 +2362,60 @@ def _find_cl_direct():
             'include': inc, 'lib': lib}
 
 
+def _qotc_orch_once(source_file: str, out_exe: str, enable_opt: bool,
+                    split_tu, dll_out, keep_c, emit_c, jobs=None):
+    """【P6.7】AOT 编排全形态交给 qotc build（独立编排 + 内容寻址缓存）。
+
+    覆盖：单 TU / split TU（`--split -j`）/ dll（`--dll`）/ `--emit-c` /
+    `--keep-c`。**编译面零 Python 依赖**——Python 只剩 watch/explain/stats
+    这些守护与诊断形态。QOT_ORCH=py 强制回退既有 Python 链。
+    返回 csrc 路径（供 CLI 打"C 源"消息）；未接管返回 None。
+    失败**不回落**（与 P6 编译器接线同纪律）：qotc 报错即终止。
+    """
+    if os.environ.get('QOT_ORCH', 'cpp') == 'py':
+        return None
+    qotc = _find_qotc()
+    if not qotc:
+        return None
+    target = dll_out or out_exe
+    cmd = [qotc, 'build', source_file, '-o', target]
+    if dll_out:
+        cmd.append('--dll')
+    if split_tu:
+        cmd.append('--split')
+    if jobs:
+        cmd.extend(['-j', str(jobs)])
+    if enable_opt:
+        cmd.append('--opt')
+    if (os.environ.get('QOT_AOT_BACKEND', '') or '').lower() == 'native':
+        cmd.append('--native')
+    if os.environ.get('QOT_AOT_DEV') == '1':
+        cmd.append('--dev')
+    if os.environ.get('QOT_CACHE', '') == 'off':
+        cmd.append('--no-cache')
+    if keep_c:
+        cmd.append('--keep-c')
+    if emit_c:
+        cmd.append('--emit-c=' + emit_c)
+    import subprocess
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    if proc.returncode != 0 or not os.path.exists(target):
+        sys.exit(1)
+    stem = os.path.splitext(os.path.basename(target))[0]
+    build_dir = os.path.dirname(os.path.abspath(target)) or '.'
+    if split_tu:
+        return emit_c or os.path.join(build_dir, stem + '_parts.h')
+    return emit_c or os.path.join(build_dir, stem + '_gen.cpp')
+
+
 def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
                  keep_c: bool = False, emit_c: str = None,
                  split_tu: bool = None, jobs: int = None,
                  dll_out: str = None) -> str:
-    """后端 A：.qot → LIR →（内联 + F64 特化）→ C 源码 → g++ -O2 → exe。返回 C 源路径。
-
-    F0（S-15 根治，0）：native 支持 require —— 编译期把被 require
-    的 .qot 模块【内联】进主程序（require_inliner，与解释器的 .qot 模块语义
-    同源：模块顶层名 = 全量导出，`mod##fn` 调用点改写为直呼）。循环依赖在
-    内联期显式报错；.dll require 不适用 native（保持编译期明确报错）。
-
-    【QOT-CI · CP-C1/C2/C3】编译管线 CI 线接入（ §9）：
-      * L2 前端缓存（qot_build.frontend_bundle）：合并源+开关+管线指纹 →
-        C 文本（纯文本 JSON，禁 pickle）；命中跳过 parse/LIR/优化/cgen 全链。
-      * split_tu（--split-tu / QOT_SPLIT_TU）：L1 切分 TU —— 同一份全程序
-        LIR（G1：与单 TU 同一条语义管线），generate_split 发射共享头+主 TU+
-        模块 TU；对象/链接走 qot_cache 的 CAS（qot_build.build_split）。
-      * 工具链缓存（qot_cache.compile_exe）：C → exe 内容寻址；PCH 由内容
-        hash 管理；QOT_CACHE=off 一键全冷（K5）。gcc 主线之外的 MSVC 兜底
-        保持既有 bat 路径（无缓存 —— 回退形态，主线是 MinGW g++）。
-    """
+   
     import tempfile
     from error_system import get_error_handler
     handler = get_error_handler()
@@ -2236,18 +2435,21 @@ def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
     temp_src = None
     merged_text = None
     module_of = {}
+   
+    _native_backend = (os.environ.get('QOT_AOT_BACKEND', '') or ''
+                       ).strip().lower() == 'native'
+    _native_prog_holder = {}
+    if _native_backend and (dll_out or split_tu):
+        _native_backend = False
+    # 【P6】生产编译器口径：QOT_COMPILER != 'py' 且 qotc.exe 在场 →
+    # 前端+中端+发射整链在 qotc（cpp/asm/cppsplit）；=py 走既有 Python 链。
+    _cpp_front = _cpp_frontend_active()
     try:
         with open(source_file, 'r', encoding='utf-8') as _f:
             merged_text = _f.read()
         _has_require = 'require ' in merged_text
         if _has_require:
-            # 【P1030-4】合并单元写系统临时目录 —— 此前写在源文件同目录，
-            # 编译中断（Ctrl+C/异常）时残留 aot_req_*.qot 在 cases/ 里，
-            # 套件 discover_cases 会因缺 .json 元数据而中断。
-            # require 的相对解析基于 source_file 原路径（inliner 的
-            # current_file），与合并单元落点无关。
-            # 【QOT-CI】改用 RequireInliner 实例直调（被动登记模块 DAG，
-            # split TU 的归属数据源；合并文本与 inline_requires 逐字节一致）。
+          
             from require_inliner import RequireInliner
             fd, temp_src = tempfile.mkstemp(suffix='.qot', prefix='aot_req_',
                                             text=True)
@@ -2299,21 +2501,11 @@ def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
             _snaps = snapshot_user_funcs(prog)   # N-04：内联后/推断前快照
             infer_f64(prog)
             if split_tu:
-                # QOT-CI · CP-C5：stage-1（全局分析：内联/F64 解/全局槽提升）
-                # 到此为止；stage-2（窥孔/SSA/arena/cgen，均为逐函数 pass）由
-                # qot_build.tu_bundle 按 TU 记忆化 —— 改一个模块只付该模块
-                # 的 stage-2 与 g++。单 TU 路径保持全程序顺序（产物不变）。
+                
                 return _qcb.tu_bundle(prog, source_file, _snaps, module_of,
                                       enable_opt)
             _opt_stats = optimize_f64(prog)      # 窥孔 + unbox + f 域合并
-            # N-03：SSA + 槽合并（v 域）。放在【全部槽级分析之后】——infer_f64
-            # 与 unbox 的约束求解都是槽级的，槽共享发生在它们之前会互相毒化
-            # （三轮实测：null 临时毒化数值证明 18.5 ns；const 临时毒化 A2 →
-            # 快循环全灭 203/337 ns）。放在它们之后是安全的：
-            #   * 候选槽 V16 在快循环内本就陈旧、出边回写覆盖 —— dead 临时
-            #     写入无害（写写之间无读）；
-            #   * 其余 V16 的读取由干涉图保护（活区间点精确）；
-            #   * 组指令不被值级死定义删除触碰（STORE/LOAD/CMP ∉ 纯集合）。
+          
             import lir_ssa
             _ssa_stats = lir_ssa.ssa_regalloc(prog)
             # M-PERF 收尾二：循环 arena 回收插桩（b3a 形态；QOT_NO_ARENA 关）。
@@ -2321,6 +2513,14 @@ def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
             # 快体不含 ARENA op；此后无人再改写指令流，插桩坐标稳定。
             from lir_opt import arena_loops
             _arena_stats = arena_loops(prog)
+            if _native_backend:
+                # QOTNative：LIR → x64（GAS）COFF 直链 qotrt.lib ——
+                # prog 移交外层发射/链接（不经 C 文本与 frontend 文本缓存）。
+                # 快照随行（N-04 快入口规划输入；快拍点=内联后/推断前，
+                # 与 cpp 后端同一来源 —— 两后端快体语义单一真相源）。
+                _native_prog_holder['prog'] = prog
+                _native_prog_holder['snaps'] = _snaps
+                return None
             if split_tu:
                 return generate_split(prog, source_file, fast_snaps=_snaps,
                                       module_of=module_of)
@@ -2331,8 +2531,136 @@ def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
         except Exception as e:
             record_exception(ErrorCode.ERR_COMPILE_QTC_FAILED, f"AOT 编译异常: {e}")
 
+    def _compute_frontend_cpp():
+        """【P6】qotc 全链前端：源 → C 文本（单 TU / dll）或 split bundle。
+
+        与 Python 链逐字节一致（cmp_cpp/cmp_asm 214/214；require 场景经
+        --srcname= 让产物按原始路径记录，注释口径同 Python）。缓存层不变：
+        L2 frontend_bundle 仍按 (merged_text, 管线指纹, opt) 内容寻址——
+        管线指纹在 cpp 口径下 = C++ 源码树 + qotc.exe 二进制 hash。
+        """
+        import tempfile as _tfd
+        import shutil as _rmtree
+        if split_tu:
+            _d = _tfd.mkdtemp(prefix='qotc_split_', dir=_qcc.store_root())
+            try:
+                _rc, _ = _qotc_emit('cppsplit', compile_src, _d, enable_opt,
+                                    srcname=source_file,
+                                    module_map=module_of)
+                if _rc != 0:
+                    record_exception(ErrorCode.ERR_COMPILE_QTC_FAILED,
+                                     "AOT 编译失败（qotc --emit=cppsplit）")
+                bundle = {'header': '', 'main': '', 'tus': []}
+                _hdr = os.path.join(_d, 'qot_parts.h')
+                if os.path.exists(_hdr):
+                    with open(_hdr, 'r', encoding='utf-8') as _f:
+                        bundle['header'] = _f.read()
+                with open(os.path.join(_d, 'main_gen.cpp'), 'r',
+                          encoding='utf-8') as _f:
+                    bundle['main'] = _f.read()
+                for _fn in sorted(os.listdir(_d)):
+                    if _fn.endswith('_gen.cpp') and _fn != 'main_gen.cpp':
+                        with open(os.path.join(_d, _fn), 'r',
+                                  encoding='utf-8') as _f:
+                            bundle['tus'].append([_fn[:-8], _f.read()])
+                return bundle
+            finally:
+                _rmtree.rmtree(_d, ignore_errors=True)
+        _fd, _c = _tfd.mkstemp(suffix='.cpp', prefix='qotc_gen_')
+        os.close(_fd)
+        try:
+            _rc, _ = _qotc_emit('cpp', compile_src, _c, enable_opt,
+                                dll=bool(dll_out), srcname=source_file)
+            if _rc != 0 or not os.path.exists(_c):
+                record_exception(ErrorCode.ERR_COMPILE_QTC_FAILED,
+                                 "AOT 编译失败（qotc --emit=cpp）")
+            with open(_c, 'r', encoding='utf-8') as _f:
+                return _f.read()
+        finally:
+            try:
+                os.remove(_c)
+            except OSError:
+                pass
+
     try:
-        if dll_out:
+        if _native_backend and _cpp_front:
+            # 【P6 生产口径】native = qotc 全链（源→asm 一次子进程，cmp_asm
+            # 214/214 已证与 Python lir_native 逐字节一致）。缓存仍走内容
+            # 寻址：obj CAS（asm 文本 hash）+ exe CAS（obj+qotrt.lib hash）
+            # —— warm 重编同源 → asm 相同 → 双命中。prog CAS（pickle LIR
+            # 对象）是 Python 链专属，cpp 链无 LIR 对象可存。
+            build_dir = os.path.dirname(os.path.abspath(out_exe)) or '.'
+            os.makedirs(build_dir, exist_ok=True)
+            import tempfile as _tfn
+            _fd, _asm_path = _tfn.mkstemp(suffix='.s', prefix='qotc_nat_',
+                                          dir=build_dir)
+            os.close(_fd)
+            try:
+                _rc, _gui = _qotc_emit('asm', compile_src, _asm_path,
+                                       enable_opt, srcname=source_file)
+                if _rc != 0 or not os.path.exists(_asm_path):
+                    record_exception(ErrorCode.ERR_COMPILE_QTC_FAILED,
+                                     "AOT 编译失败（qotc --emit=asm）")
+                with open(_asm_path, 'r', encoding='utf-8') as _f:
+                    _asm = _f.read()
+            finally:
+                try:
+                    os.remove(_asm_path)
+                except OSError:
+                    pass
+            obj_path = os.path.join(
+                build_dir,
+                os.path.splitext(os.path.basename(out_exe))[0] + '_native.o')
+            _qcc.native_assemble_cached(_asm, obj_path)
+            _qcc.link_native(obj_path, out_exe,
+                             netlibs=(['-lws2_32'] if os.name == 'nt' else []),
+                             gui=_gui)
+            _qcc.flush_stats()
+            return obj_path
+        if _native_backend:
+
+            _warm = _qcc.native_prog_get(merged_text)
+            if _warm is not None:
+                _prog, _snaps = _warm
+                _native_prog_holder['prog'] = _prog
+                _native_prog_holder['snaps'] = _snaps
+            else:
+                _compute_frontend()
+                _prog = _native_prog_holder.get('prog')
+                _snaps = _native_prog_holder.get('snaps')
+                if _prog is not None:
+                    _qcc.native_prog_store(merged_text, _prog, _snaps)
+            if _prog is None:
+                record_exception(ErrorCode.ERR_COMPILE_QTC_FAILED,
+                                 "native 后端未捕获 LIR（前端管线异常）")
+            build_dir = os.path.dirname(os.path.abspath(out_exe)) or '.'
+            os.makedirs(build_dir, exist_ok=True)
+            _netlibs = ['-lws2_32'] if os.name == 'nt' else []
+            import lir_native as _ln
+            obj_path = os.path.join(
+                build_dir,
+                os.path.splitext(os.path.basename(out_exe))[0] + '_native.o')
+            _asm = _ln.generate_asm(_prog, _native_prog_holder.get('snaps'))
+            _qcc.native_assemble_cached(_asm, obj_path)
+            _gui = False
+            for _f in _prog.all_funcs():
+                _nt = getattr(_f, 'name_table', None) or []
+                if any(str(n).startswith('vg_') for n in _nt):
+                    _gui = True
+                    break
+            _qcc.link_native(obj_path, out_exe, netlibs=_netlibs, gui=_gui)
+            _qcc.flush_stats()
+            return obj_path
+        if _cpp_front:
+            # 【P6】qotc 全链：dll 绕开 L2（同 Python 口径防毒化）；其余走
+            # frontend_bundle（缓存的是同一条 C 文本/split bundle）。
+            if dll_out:
+                payload = _compute_frontend_cpp()
+            else:
+                payload, _fe_hit = _qcb.frontend_bundle(merged_text, source_file,
+                                                        split_tu, enable_opt,
+                                                        _compute_frontend_cpp)
+        elif dll_out:
             # dll 形态的 C 文本含导出桥（与 exe 产物不同）：绕开 L2 前端缓存，
             # 防止同源 exe/dll 先后编译时命中对方的 C 文本（缓存毒化）。
             payload = _compute_frontend()
@@ -2613,11 +2941,14 @@ def main() -> int:
         if len(sys.argv) < 4:
             print("用法: aot <input.qot> <output.exe> [--opt] [--keep-c] "
                   "[--emit-c <file.cpp>] [--unsafe-index] [--split-tu] "
-                  "[-j N] [--cache-stats] [--explain] [--determinism] [--gc-cache]")
+                  "[-j N] [--cache-stats] [--explain] [--determinism] [--gc-cache] "
+                  "[--dev]")
             print("  把 QOT 程序定形编译为独立原生程序（后端 A：LIR → C → g++）")
             print("  --unsafe-index  上帝法则配置：移除下标边界检查（越界=UB，")
             print("                  性能取舍由开发者自担；默认关闭=越界得 null）")
             print("  --split-tu      切分 TU 增量编译（模块对象缓存 + 增量链接）")
+            print("  --dev           R0 dev 档：-O1 + 默认动态链接（编译速度优先，")
+            print("                  运行性能让步；QOT_AOT_DEV=1 同）")
             print("  --cache-stats   打印编译缓存命中率（工具链/PCH/前端/对象/链接）")
             print("  --determinism   确定性自测：同输入连编两次比产物 hash（K3）")
             print("  --static/--no-static  链接形态（默认静态 = 无 DLL 依赖；")
@@ -2646,6 +2977,11 @@ def main() -> int:
             os.environ['QOT_STATIC'] = '0'
         elif '--static' in sys.argv:
             os.environ['QOT_STATIC'] = '1'
+        # R0 · dev 档（QOT_AOT_DEV）：-O1 + 默认动态链接的本地迭代形态。
+        # 运行性能让步是档位语义（release 默认维持 -O2 -static）。
+        # 开关进 flags 与指纹 → 进 key（K2），两形态缓存互不串味。
+        if '--dev' in sys.argv:
+            os.environ['QOT_AOT_DEV'] = '1'
         aot_emit_c = None
         aot_jobs = None
         aot_dll = None
@@ -2673,12 +3009,22 @@ def main() -> int:
             record_exception(ErrorCode.ERR_COMPILE_GENERAL, "错误: 源文件必须是.qot后缀")
             sys.exit(1)
         try:
-            csrc = _aot_compile(input_file, output_file, aot_opt,
-                                keep_c=aot_keep_c, emit_c=aot_emit_c,
-                                split_tu=aot_split, jobs=aot_jobs,
-                                dll_out=aot_dll)
+            # 【P6.7】编排下沉：AOT 全形态交给 qotc build（独立编排 + 内容
+            # 寻址缓存）。QOT_ORCH=py 强制走既有 Python 链（回退链）。
+            csrc = _qotc_orch_once(input_file, output_file, aot_opt, aot_split,
+                                  aot_dll, aot_keep_c, aot_emit_c, aot_jobs)
+            if csrc is None:
+                csrc = _aot_compile(input_file, output_file, aot_opt,
+                                    keep_c=aot_keep_c, emit_c=aot_emit_c,
+                                    split_tu=aot_split, jobs=aot_jobs,
+                                    dll_out=aot_dll)
+            _is_native = (os.environ.get('QOT_AOT_BACKEND', '') or '').lower() == 'native'
             if aot_dll:
                 print(f"AOT 编译成功: {aot_dll} (C 源: {csrc})")
+            elif _is_native:
+                print(f"AOT 编译成功: {output_file}（QOTNative）")
+            elif str(csrc).endswith('_native.o'):
+                print(f"AOT 编译成功: {output_file} (QOTNative obj: {csrc})")
             else:
                 print(f"AOT 编译成功: {output_file} (C 源: {csrc})")
             if aot_determinism:

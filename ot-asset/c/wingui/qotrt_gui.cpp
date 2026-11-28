@@ -20,14 +20,16 @@
 namespace {
 
 double qg_as_num(const V16 &v, double dflt = 0.0) {
-    if (v.t == VT_NUM) return v.u.d;
+    // 【S3】i64 字面量（VT_INT）也是数字：以前只认 VT_NUM，坐标/尺寸/颜色
+    // 参数全部落到默认值（例如 x=40→50、y=152→50），GUI 组件堆在一起。
+    if (qotrt_is_num_tag(v.t)) return qotrt_to_d(&v);
     if (v.t == VT_BOOL) return v.u.d != 0.0 ? 1.0 : 0.0;
     return dflt;
 }
 
 bool qg_as_bool(const V16 &v) {
     if (v.t == VT_BOOL) return v.u.d != 0.0;
-    if (v.t == VT_NUM) return v.u.d != 0.0;
+    if (qotrt_is_num_tag(v.t)) return qotrt_to_d(&v) != 0.0;
     return false;
 }
 
