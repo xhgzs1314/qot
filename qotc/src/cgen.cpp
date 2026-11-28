@@ -1,0 +1,1352 @@
+// QOT C 后端核心（lir_cgen.py 的逐条复刻）：槽引用 / 常量池 / 函数体 / 全部 op。
+#include "qotc/cgen.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "qotc/builtins.h"
+
+namespace qotc {
+
+namespace {
+
+std::string vfmtQotc(const char* f, va_list ap) {
+    char buf[4096];
+    va_list copy;
+    va_copy(copy, ap);
+    const int n = std::vsnprintf(buf, sizeof(buf), f, copy);
+    va_end(copy);
+    if (n < 0) return std::string();
+    if ((size_t)n < sizeof(buf)) return std::string(buf, (size_t)n);
+    std::string big((size_t)n + 1, '\0');
+    std::vsnprintf(&big[0], big.size(), f, ap);
+    big.resize((size_t)n);
+    return big;
+}
+
+std::string fmt(const char* f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    std::string r = vfmtQotc(f, ap);
+    va_end(ap);
+    return r;
+}
+
+bool envIsOne(const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && std::strcmp(v, "1") == 0;
+}
+
+}  // namespace
+
+std::string fmtQotc(const char* f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    std::string r = vfmtQotc(f, ap);
+    va_end(ap);
+    return r;
+}
+
+// ---------------------------------------------------------------- 基础工具
+
+std::string cLiteralDouble(double v) {
+    // 为什么不能直接 %.17g：整数值的 %.17g 不带小数点（2147483648.0 →
+    // "2147483648"）。落在 (2^31, 2^32) 的整数字面量在 C 里不是 double，
+    // MSVC 按经典规则解析为 unsigned long（mod_semantics_edge 的既有 AOT
+    // 语义缺陷）。这里保证无小数点/无指数时补 ".0"。
+    if (std::isnan(v)) return "(double)NAN";
+    if (std::isinf(v)) return v > 0 ? "HUGE_VAL" : "(-HUGE_VAL)";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17g", v);
+    std::string s(buf);
+    if (s.find_first_of(".eE") == std::string::npos) s += ".0";
+    return s;
+}
+
+namespace {
+
+// UTF-8 下一个码点的字节数（非法字节按 1 处理，保证不会越界）。
+size_t utf8SeqLen(const std::string& s, size_t at) {
+    const unsigned char c = (unsigned char)s[at];
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return at + 1 < s.size() ? 2 : 1;
+    if ((c & 0xF0) == 0xE0) return at + 2 < s.size() ? 3 : 1;
+    if ((c & 0xF8) == 0xF0) return at + 3 < s.size() ? 4 : 1;
+    return 1;
+}
+
+}  // namespace
+
+std::string cSanitizeName(const std::string& name) {
+    const std::string& src = name.empty() ? std::string("fn") : name;
+    std::string s;
+    size_t k = 0;
+    while (k < src.size()) {
+        const unsigned char c = (unsigned char)src[k];
+        const bool asciiSafe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                               (c >= '0' && c <= '9') || c == '_';
+        const size_t len = utf8SeqLen(src, k);
+        if (asciiSafe && len == 1) {
+            s.push_back((char)c);
+            k += 1;
+        } else {
+            s.push_back('_');
+            k += len;
+        }
+    }
+    if (s.empty() || (s[0] >= '0' && s[0] <= '9')) s = "_" + s;
+    return s;
+}
+
+uint64_t qotrtHash64(const std::string& data) {
+    // 与 qot_aot_runtime.h 的 qotrt_hash 常量逐位相同（对齐要点见 qot_hash.py）。
+    const uint64_t C1 = 0x9E3779B97F4A7C15ULL;
+    const uint64_t C2 = 0xC2B2AE3D27D4EB4FULL;
+    const uint64_t C3 = 0x165667B19E3779F9ULL;
+    const uint64_t C4 = 0x27D4EB2F165667C5ULL;
+    const size_t n = data.size();
+    size_t i = 0;
+    uint64_t h = C1 ^ (uint64_t)n;
+    while (n - i >= 8) {
+        uint64_t blk = 0;
+        for (int k = 0; k < 8; k++) {
+            blk |= (uint64_t)(unsigned char)data[i + (size_t)k] << (8 * k);
+        }
+        h ^= blk;
+        h *= C2;
+        h ^= h >> 29;
+        i += 8;
+    }
+    if (i < n) {
+        uint64_t tail = 0;
+        for (size_t k = i; k < n; k++) {
+            tail |= (uint64_t)(unsigned char)data[k] << (8 * (k - i));
+        }
+        h ^= tail;
+        h *= C3;
+        h ^= h >> 32;
+    }
+    h *= C4;
+    h ^= h >> 32;
+    return h ? h : 1;
+}
+
+uint64_t qotrtHash64Str(const std::string& s) { return qotrtHash64(s); }
+
+std::string cHashLiteral(uint64_t v) {
+    // 必须显式 64 位：%X 只吃 32 位（varargs 位宽不匹配会把高半截成垃圾）。
+    return fmt("0x%016llXULL", (unsigned long long)v);
+}
+
+bool isUpvalSlot(int32_t s) {
+    return s >= 0 && (((uint32_t)s) & LIR_UPVAL_BIT) != 0;
+}
+
+int upvalLevels(int32_t s) { return (int)((((uint32_t)s) >> 20) & 0x1FF); }
+
+int upvalIdx(int32_t s) { return (int)(((uint32_t)s) & 0xFFFFF); }
+
+// ---------------------------------------------------------------- Cgen 生命周期
+
+Cgen::Cgen(const LirProgram* p, const std::map<std::string, LirFunction>* fastSnaps)
+    : prog(p) {
+    consts = p->const_pool;
+    for (const auto& kv : p->funcs) {
+        const LirFunction& f = kv.second;
+        if (!f.name.empty()) fnByName[f.name] = &f;
+    }
+    unsafeIndex = envIsOne("QOT_UNSAFE_INDEX");
+    doAppend = !envIsOne("QOT_NO_APPEND");
+    doIdxFuse = !envIsOne("QOT_NO_IDXFUSE");
+    doConstKey = !envIsOne("QOT_NO_CONSTKEY");
+    numLegacyFlag = envIsOne("QOT_NUM_LEGACY"); // S3：整数产生开关（与 Python 同源）
+    if (fastSnaps != nullptr && !envIsOne("QOT_NO_FCALL")) {
+        fast = std::make_shared<FastPlanner>(p, fastSnaps);
+    }
+}
+
+Cgen::~Cgen() = default;
+
+// ---------------------------------------------------------------- 槽引用
+
+std::string Cgen::vref(int32_t slot) const {
+    if (slot >= 0 && (((uint32_t)slot) & LIR_GLOBAL_BIT)) {
+        return fmt("g[%d]", (int)(slot & ~(int32_t)LIR_GLOBAL_BIT));
+    }
+    if (isUpvalSlot(slot)) {
+        const int lv = upvalLevels(slot);
+        const int ix = upvalIdx(slot);
+        // PROMAX-U1：寻址走内联快路径（env_up2/env_at2）。
+        std::string envExpr = curEnv0.empty() ? std::string("0") : curEnv0;
+        if (lv > 0) envExpr = fmt("qotrt_env_up2(%s, %d)", envExpr.c_str(), lv);
+        return fmt("(*qotrt_env_at2(%s, %d))", envExpr.c_str(), ix);
+    }
+    return fmt("s%d", (int)slot);
+}
+
+std::string Cgen::vrefAddrOfUpval(int32_t slot) const {
+    const int lv = upvalLevels(slot);
+    const int ix = upvalIdx(slot);
+    std::string envExpr = curEnv0.empty() ? std::string("0") : curEnv0;
+    if (lv > 0) envExpr = fmt("qotrt_env_up2(%s, %d)", envExpr.c_str(), lv);
+    return fmt("qotrt_env_at2(%s, %d)", envExpr.c_str(), ix);
+}
+
+std::string Cgen::va(int32_t slot) const {
+    if (slot >= 0 && (((uint32_t)slot) & LIR_GLOBAL_BIT)) {
+        return fmt("(V16*)&g[%d]", (int)(slot & ~(int32_t)LIR_GLOBAL_BIT));
+    }
+    if (isUpvalSlot(slot)) return "(V16*)" + vrefAddrOfUpval(slot);
+    return fmt("(V16*)&s%d", (int)slot);
+}
+
+// ---------------------------------------------------------------- 常量池
+
+void Cgen::emitConsts() {
+    emit("static void qotrt_init_consts(void) {");
+    emit(fmt("  qotrt_nconsts = %d;", (int)consts.size()));
+    emit(fmt("  qotrt_consts = (V16*)qotrt_xalloc(sizeof(V16) * %d);",
+             std::max(1, (int)consts.size())));
+    for (int idx = 0; idx < (int)consts.size(); idx++) {
+        const LirConstVal& v = consts[(size_t)idx];
+        switch (v.kind) {
+            case LirConstVal::Kind::Bool:
+                emit(fmt("  qotrt_consts[%d] = qotrt_bool(%s);", idx,
+                         v.b ? "true" : "false"));
+                break;
+            case LirConstVal::Kind::Int:
+            case LirConstVal::Kind::Float: {
+                if (v.kind == LirConstVal::Kind::Int && !v.big && !numLegacy()) {
+                    // 【S3】整数字面量 → VT_INT（i64 精确）；big（越 i64）落 double。
+                    emit(fmt("  qotrt_consts[%d] = qotrt_int(%lldLL);", idx,
+                             (long long)v.i));
+                    break;
+                }
+                double d = v.f;
+                if (v.kind == LirConstVal::Kind::Int) {
+                    d = v.big ? std::strtod(v.bigText.c_str(), nullptr) : (double)v.i;
+                }
+                emit(fmt("  qotrt_consts[%d] = qotrt_num(%s);", idx,
+                         cLiteralDouble(d).c_str()));
+                break;
+            }
+            case LirConstVal::Kind::Str: {
+                // 转义顺序与 Python 逐位一致：\\ 先，再 " \n \r \t。
+                std::string esc;
+                esc.reserve(v.s.size() + 8);
+                for (char ch : v.s) {
+                    switch (ch) {
+                        case '\\': esc += "\\\\"; break;
+                        case '"': esc += "\\\""; break;
+                        case '\n': esc += "\\n"; break;
+                        case '\r': esc += "\\r"; break;
+                        case '\t': esc += "\\t"; break;
+                        default: esc.push_back(ch);
+                    }
+                }
+                emit(fmt("  qotrt_consts[%d] = qotrt_str_shared(\"%s\", %d, 0);", idx,
+                         esc.c_str(), (int)v.s.size()));
+                break;
+            }
+            default:
+                // VMCode（函数值）/None/Bytes → null 占位
+                emit(fmt("  qotrt_consts[%d] = qotrt_null_v();", idx));
+        }
+    }
+    emit("}");
+}
+
+// ---------------------------------------------------------------- 槽集合
+
+void Cgen::slotsOf(const LirInstr& i, std::vector<int32_t>* out) const {
+    if (i.op == LIR_GUARD_NUM || i.op == LIR_GUARD_TYPE) {
+        out->insert(out->end(), i.args.begin(), i.args.end());
+    }
+    switch (i.op) {
+        case LIR_LOAD_F64:
+        case LIR_STORE_F64:
+        case LIR_MOV_V:
+        case LIR_MOV_F:
+        case LIR_BR_IF_NOT:
+        case LIR_BR_IF:
+        case LIR_BR_F:
+        case LIR_RET_V:
+        case LIR_RET_F:
+        case LIR_UNARY_GEN:
+        case LIR_NEG_F:
+        case LIR_INDEX_GET:
+        case LIR_CALL_DYNAMIC:
+        case LIR_THROW:
+        case LIR_THROWVAL:
+        case LIR_ENV_NEW:
+        case LIR_MAKE_CLOSURE:
+        case LIR_FIELD_GET:
+            out->push_back(i.dst);
+            out->push_back(i.a);
+            break;
+        default:
+            break;
+    }
+    if (i.op == LIR_ARITH_GEN) {
+        out->push_back(i.dst);
+        out->push_back(i.a);
+        out->push_back(i.b);
+    }
+    if (i.op >= LIR_ADD_F && i.op <= LIR_CMP_F) {
+        if (i.op == LIR_CMP_F) {
+            out->push_back(i.dst);
+        } else {
+            out->push_back(i.dst);
+            out->push_back(i.a);
+            out->push_back(i.b);
+        }
+    }
+    if (i.op == LIR_INDEX_SET || i.op == LIR_FIELD_SET) {
+        out->push_back(i.a);
+        out->push_back(i.b);
+        out->push_back(i.c);
+    }
+    switch (i.op) {
+        case LIR_CALL_USER:
+        case LIR_CALL_BUILTIN:
+        case LIR_CALL_MODULE:
+        case LIR_CALL_DYNAMIC:
+        case LIR_MAKE_ARRAY:
+        case LIR_MAKE_DICT:
+        case LIR_CALL_OMETHOD:
+            out->insert(out->end(), i.args.begin(), i.args.end());
+            break;
+        default:
+            break;
+    }
+}
+
+int Cgen::globalUpperBound() {
+    int g = 0;
+    std::vector<int32_t> slots;
+    for (const LirFunction* f : prog->allFuncs()) {
+        for (const LirInstr& i : f->instrs) {
+            slots.clear();
+            slotsOf(i, &slots);
+            for (int32_t s : slots) {
+                if (s >= 0 && (((uint32_t)s) & LIR_GLOBAL_BIT)) {
+                    g = std::max(g, (int)(s & ~(int32_t)LIR_GLOBAL_BIT) + 1);
+                }
+            }
+        }
+    }
+    return g;
+}
+
+// ---------------------------------------------------------------- 闭包规划
+
+bool Cgen::fnHasEnv(const LirFunction& f) {
+    auto it = hasEnvCache.find(&f);
+    if (it != hasEnvCache.end()) return it->second;
+    bool has = false;
+    for (const LirInstr& i : f.instrs) {
+        if (i.op == LIR_ENV_NEW) {
+            has = true;
+            break;
+        }
+    }
+    if (!has && !f.cap_names.empty()) has = true;
+    if (!has && f.clo_form) has = true;
+    if (!has && cloIndex.count(f.name) != 0) has = true;
+    hasEnvCache[&f] = has;
+    return has;
+}
+
+std::string Cgen::symbol(const LirFunction& f) const {
+    return "qot_u_" + cSanitizeName(f.name);
+}
+
+std::string Cgen::symbolByName(const std::string& name) const {
+    return "qot_u_" + cSanitizeName(name);
+}
+
+void Cgen::collectCalls() {
+    // Python 的同名方法只填 self.call_graph（全仓无读取点）——不移植，见
+    // qotc/docs/deviations.md。
+}
+
+void Cgen::planClosures() {
+    std::set<std::string> names;
+    for (const LirFunction* f : prog->allFuncs()) {
+        if (fnHasEnv(*f)) names.insert(f->name);
+        const std::vector<std::string>& nt = f->name_table;
+        for (const LirInstr& i : f->instrs) {
+            if (i.op == LIR_MAKE_CLOSURE && 0 <= i.func_idx && i.func_idx < (int)nt.size()) {
+                names.insert(nt[(size_t)i.func_idx]);
+            }
+        }
+    }
+    cloIndex.clear();
+    int k = 0;
+    for (const std::string& nm : names) {
+        if (nm.empty()) continue;
+        cloIndex[nm] = k++;
+    }
+    // 缓存清零：plan 期间的 fnHasEnv 判定发生在 cloIndex 就位之前，
+    // 「表成员⇒5参」的结论必须重新计算。
+    hasEnvCache.clear();
+}
+
+// ---------------------------------------------------------------- 函数发射
+
+void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
+    const std::vector<std::string>& nt = f.name_table;
+    const bool hasEnv = fnHasEnv(f);
+    bool hasTry = false;
+    for (const LirInstr& i : f.instrs) {
+        if (i.op == LIR_TRY_PUSH) {
+            hasTry = true;
+            break;
+        }
+    }
+    curEnv0 = hasEnv ? std::string("env0") : std::string();
+    curVolatile = hasTry;
+    tryStack.clear();
+    // S-03：用户函数携带深度参数（递归护栏）；main 由 qot_main 固定签名。
+    // F1：含环境函数统一 5 参（末位 = 词法父激活环境；顶层调用点传 0）。
+    if (isMain) {
+        emit(fmt("static void %s(V16 *ret, V16 *args, int argc) {", sym.c_str()));
+    } else if (hasEnv) {
+        emit(fmt("%s void %s(V16 *ret, V16 *args, int argc, int depth, QEnv *envp) {",
+                 linkage.c_str(), sym.c_str()));
+        emit("  if (depth > qotrt_max_depth) qotrt_fail_depth(depth);");
+    } else {
+        emit(fmt("%s void %s(V16 *ret, V16 *args, int argc, int depth) {",
+                 linkage.c_str(), sym.c_str()));
+        emit("  if (depth > qotrt_max_depth) qotrt_fail_depth(depth);");
+    }
+    // 局部槽声明（v 槽 0..n_slots_v-1 不含 GLOBAL_BIT 的部分）
+    // 防御：形参槽 [0, n_bind_slots) 属同一编号空间，必须一并声明。
+    // F2：含 try 的函数槽声明 volatile —— setjmp/longjmp 契约。
+    const char* vol = hasTry ? "volatile " : "";
+    const int nv = std::max(f.n_slots_v, f.n_bind_slots);
+    for (int s = 0; s < nv; s++) emit(fmt("  %sV16 s%d = qotrt_none_v();", vol, s));
+    for (int s = 0; s < f.n_slots_f; s++) emit(fmt("  %sdouble f%d = 0.0;", vol, s));
+    if (hasEnv) {
+        emit("  QEnv *env0 = (QEnv *)0;");
+    }
+    if (hasTry) {
+        emit("  void *qot_ldbase = (void *)qotrt_landings;");
+    }
+    // PROMAX-T1：超时阈值快照（循环回边检查从「全局 load + cmp」缩为
+    // 「const 局部 cmp」——语义不变：tick_limit 初始化后无写点）。
+    emit("  const long long qot_tk_lim = qotrt_tick_limit;");
+    // 【S3.5】静态常量槽序言初始化（与 lir_cgen.emit_func 同源）：
+    // 全函数唯一 def 且为 CONST_VAL 的槽在此落地一次，指令位的 CONST_VAL 不再
+    // 发射 —— 循环体内的常量槽从「每轮 qotrt_int() + 2 次存储 + 取址逃逸」变成
+    // 「序言一次」（微基准 tagged i64 1.66 → 1.16 ns/iter）。
+    curPureConsts = pureConstSlots(f);
+    for (const auto& kv : curPureConsts) {
+        emit(constInitLine(kv.first, kv.second));
+    }
+    if (!isMain) {
+        const int nb = f.n_bind_slots;
+        emit(fmt("  int nbind = argc < %d ? argc : %d;", nb, nb));
+        for (int k = 0; k < nb; k++) {
+            emit(fmt("  if (nbind > %d) { s%d = args[%d]; }", k, k, k));
+        }
+    }
+    std::vector<std::string> body;
+    emitBody(f, &body, nt, isMain, isMain ? nullptr : "depth");
+    for (const std::string& s : body) emit(s);
+    if (isMain) emit("  *ret = qotrt_null_v();");
+    emit("}");
+    curEnv0.clear();
+    curVolatile = false;
+    tryStack.clear();
+}
+
+void Cgen::emitBackedgeTick(const LirInstr& i, int pc, std::vector<std::string>* out) {
+    // S-03：回边（目标 ≤ 当前 pc）注入 tick 检查；N-02 先判 tick_limit >= 0。
+    if (i.target <= pc) {
+        out->push_back("  if (qot_tk_lim >= 0) { ++qotrt_ticks;");
+        out->push_back("    if (qotrt_ticks > qot_tk_lim) "
+                       "qotrt_fail_timeout(qot_tk_lim / 200000LL); }");
+    }
+}
+
+void Cgen::emitTryUnwind(const LirInstr& i, int pc, std::vector<std::string>* out) {
+    // 跳转/返回跨越 try 边界时，摘除途中全部着陆点（F2 正确性关键）。
+    if (curDepths.empty() || tryStack.empty()) return;
+    const int n = (int)curDepths.size();
+    const int cur = (pc >= 0 && pc < n) ? curDepths[(size_t)pc] : 0;
+    const int tgt = (i.target >= 0 && i.target < n) ? curDepths[(size_t)i.target] : 0;
+    if (tgt >= cur) return;
+    for (int idx = cur - 1; idx >= tgt; idx--) {
+        out->push_back(fmt("    qotrt_landings = %s.prev;", tryStack[(size_t)idx].c_str()));
+    }
+}
+
+void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
+                    const std::vector<std::string>& nt, bool isMain,
+                    const char* depthParam) {
+    // E3：常量键折叠需要「槽 → 常量池」的函数内信息（发射顺序严格 per-function）。
+    curF = &f;
+    const int n = (int)f.instrs.size();
+    // F2：try 深度图（每条指令执行时的活动着陆点数）。
+    curDepths.assign((size_t)n + 1, 0);
+    int d = 0;
+    for (int p = 0; p <= n; p++) {
+        curDepths[(size_t)p] = d;
+        if (p < n) {
+            if (f.instrs[(size_t)p].op == LIR_TRY_PUSH) {
+                d += 1;
+            } else if (f.instrs[(size_t)p].op == LIR_TRY_POP) {
+                d -= 1;
+            }
+        }
+    }
+    int pc = 0;
+    while (pc < n) {
+        curPc = pc;
+        const LirInstr& i = f.instrs[(size_t)pc];
+        if (pc == 0 || isJumpTarget(f, pc)) out->push_back(fmt("L%d:;", pc));
+        // 融合优先：裸比较+分支 → 未组化比较+分支 → F64 组 → 下标+算术 →
+        // 独占追加 → 通用组。
+        int consumed = tryFusedCmpBranch(f, pc, out);
+        if (!consumed) consumed = tryFusedArithBranch(f, pc, out);
+        if (!consumed) consumed = tryF64Group(f, pc, out);
+        if (!consumed) consumed = tryFusedIdxArith(f, pc, out);
+        if (!consumed) consumed = tryAppendPattern(f, pc, out);
+        if (consumed) {
+            pc += consumed;
+            continue;
+        }
+        if (i.op == LIR_JMP || i.op == LIR_BR_IF_NOT || i.op == LIR_BR_IF ||
+            i.op == LIR_BR_F) {
+            emitBackedgeTick(i, pc, out);
+        }
+        std::vector<std::string> e = emitInstr(f, i, nt, pc, isMain, depthParam);
+        out->insert(out->end(), e.begin(), e.end());
+        pc += 1;
+    }
+    if (isMain) out->push_back("  qot_stop:;");
+}
+
+std::map<int32_t, int32_t> Cgen::pureConstSlots(const LirFunction& f) {
+    // 【S3.5】槽 → 常量池下标：函数内所有定义都是同一个常量（沿 MOV 链回溯，
+    // 任一非常量定义即放弃 —— 与 lir_cgen._const_pool_ids 同判据）。
+    std::map<int32_t, int32_t> out;
+    std::set<int32_t> seen;
+    for (const LirInstr& ins : f.instrs) {
+        if (ins.op != LIR_CONST_VAL) continue;
+        if (!seen.insert(ins.dst).second) continue;
+        std::set<int32_t> ids;
+        bool ok = true;
+        std::function<void(int32_t, int)> walk = [&](int32_t slot, int depth) {
+            if (!ok) return;
+            if (depth > 8 || slot < 0 || (slot & LIR_GLOBAL_BIT)) { ok = false; return; }
+            for (const LirInstr& i : f.instrs) {
+                if (i.op == LIR_CONST_VAL && i.dst == slot) { ids.insert(i.a); continue; }
+                if (i.op == LIR_MOV_V && i.dst == slot && i.a != slot) {
+                    walk(i.a, depth + 1);
+                    continue;
+                }
+                if (!slotOps(i).defV.empty() && slotOps(i).defV[0] == slot) {
+                    ok = false; return;
+                }
+            }
+        };
+        walk(ins.dst, 0);
+        if (ok && ids.size() == 1) out[ins.dst] = *ids.begin();
+    }
+    return out;
+}
+
+std::string Cgen::constInitLine(int32_t slot, int32_t idx) const {
+    // 与 emitConstVal 同口径的一行（序言落地用）。
+    const bool inRange = idx >= 0 && idx < (int)consts.size();
+    if (inRange) {
+        const LirConstVal& cv = consts[(size_t)idx];
+        if (cv.kind == LirConstVal::Kind::Bool) {
+            return fmt("  s%d = qotrt_bool(%s);", slot, cv.b ? "true" : "false");
+        }
+        if (cv.kind == LirConstVal::Kind::Int && !cv.big && !numLegacy()) {
+            return fmt("  s%d = qotrt_int(%lldLL);", slot, (long long)cv.i);
+        }
+        if (cv.kind == LirConstVal::Kind::Int || cv.kind == LirConstVal::Kind::Float) {
+            double d = cv.f;
+            if (cv.kind == LirConstVal::Kind::Int) {
+                d = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
+            }
+            return fmt("  s%d = qotrt_num(%s);", slot, cLiteralDouble(d).c_str());
+        }
+        return fmt("  s%d = qotrt_consts[%d];", slot, idx);
+    }
+    // 与 lir_cgen._const_init_line 同形：越界下标也走 qotrt_consts[k] 直读，
+    // 不退化成 qotrt_const(k) 调用（逐字节对拍口径）。
+    return fmt("  s%d = qotrt_consts[%d];", slot, idx);
+}
+
+std::vector<std::string> Cgen::emitConstVal(const LirInstr& i) {
+    // CONST_VAL：数值/bool 常量直接落地成立字面量，省一次常量池堆读。
+    // 字符串类池项走 qotrt_consts[k] 直读（PROMAX-C1：可 LICM 的纯 load）。
+    if (curPureConsts.count(i.dst)) return {};   // 【S3.5】序言已落地
+    const bool inRange = i.a >= 0 && i.a < (int)consts.size();
+    if (inRange) {
+        const LirConstVal& cv = consts[(size_t)i.a];
+        if (cv.kind == LirConstVal::Kind::Bool) {
+            return {fmt("  %s = qotrt_bool(%s);", vref(i.dst).c_str(),
+                        cv.b ? "true" : "false")};
+        }
+        if (cv.kind == LirConstVal::Kind::Int && !cv.big && !numLegacy()) {
+            return {fmt("  %s = qotrt_int(%lldLL);", vref(i.dst).c_str(),
+                        (long long)cv.i)};
+        }
+        if (cv.kind == LirConstVal::Kind::Int || cv.kind == LirConstVal::Kind::Float) {
+            double d = cv.f;
+            if (cv.kind == LirConstVal::Kind::Int) {
+                d = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
+            }
+            return {fmt("  %s = qotrt_num(%s);", vref(i.dst).c_str(),
+                        cLiteralDouble(d).c_str())};
+        }
+        return {fmt("  %s = qotrt_consts[%d];", vref(i.dst).c_str(), i.a)};
+    }
+    return {fmt("  %s = qotrt_const(%d);", vref(i.dst).c_str(), i.a)};
+}
+
+// 【S3】ARITH_GEN 的 `else if (两操作数都是 INT)` 分支（与 lir_cgen._int_arm
+// 逐字节同形）。`+ - *` 走 i64 就地算 + __builtin_*_overflow 判溢出，溢出回落
+// qotrt_arith（提升 double）；`/ % **` 不发射本分支（保持调用）。
+static std::vector<std::string> intArmImpl(int pred, const std::string& ra,
+                                           const std::string& rb, const std::string& rd,
+                                           const std::string& sa, const std::string& sb,
+                                           const std::string& sd) {
+    std::vector<std::string> out;
+    const char* fn = pred == 1 ? "add" : (pred == 2 ? "sub" : (pred == 3 ? "mul" : nullptr));
+    const char* op = pred == 1 ? "+" : (pred == 2 ? "-" : "*");
+    const char* cmp = pred == 7 ? ">" : (pred == 8 ? "<" : (pred == 9 ? ">=" :
+                       (pred == 10 ? "<=" : (pred == 11 ? "==" : "!="))));
+    if (fn != nullptr) {
+        out.push_back(fmt("  } else if (%s.t == VT_INT && %s.t == VT_INT) {",
+                          ra.c_str(), rb.c_str()));
+        out.push_back("    long long _r;");
+        // dst 与某操作数同槽（累加器）时标签必已是 VT_INT → 省一次 tag 存储
+        if (rd == ra || rd == rb) {
+            out.push_back(fmt("    if (!__builtin_%s_overflow(%s.u.i, %s.u.i, &_r)) "
+                              "{ %s.u.i = _r; }", fn, ra.c_str(), rb.c_str(),
+                              rd.c_str()));
+        } else {
+            out.push_back(fmt("    if (!__builtin_%s_overflow(%s.u.i, %s.u.i, &_r)) "
+                              "{ %s.t = VT_INT; %s.u.i = _r; }", fn, ra.c_str(),
+                              rb.c_str(), rd.c_str(), rd.c_str()));
+        }
+        // 慢臂先拷临时再取址：不让槽地址逃逸（微基准 1.66 → 1.16 ns/iter）
+        out.push_back(fmt("    else { V16 _la = %s, _lb = %s; "
+                          "qotrt_arith(%d, &_la, &_lb, (V16*)&%s); }", ra.c_str(),
+                          rb.c_str(), pred, rd.c_str()));
+    } else if (pred >= 7 && pred <= 12) {
+        out.push_back(fmt("  } else if (%s.t == VT_INT && %s.t == VT_INT) {",
+                          ra.c_str(), rb.c_str()));
+        out.push_back(fmt("    %s = qotrt_bool(%s.u.i %s %s.u.i);", rd.c_str(),
+                          ra.c_str(), cmp, rb.c_str()));
+    }
+    (void)op;
+    return out;
+}
+
+std::vector<std::string> Cgen::emitArithGen(const LirInstr& i) {
+    const std::string ra = vref(i.a), rb = vref(i.b), rd = vref(i.dst);
+    std::string fast;
+    if (1 <= i.pred && i.pred <= 6) {
+        if (i.pred <= 3) {
+            const char* op = i.pred == 1 ? "+" : (i.pred == 2 ? "-" : "*");
+            fast = fmt("    %s = qotrt_num(%s.u.d %s %s.u.d);", rd.c_str(),
+                       ra.c_str(), op, rb.c_str());
+        } else {
+            const char* fn = i.pred == 4 ? "qotrt_fdiv"
+                                        : (i.pred == 5 ? "qotrt_fmod_" : "pow");
+            fast = fmt("    %s = qotrt_num(%s(%s.u.d, %s.u.d));", rd.c_str(), fn,
+                       ra.c_str(), rb.c_str());
+        }
+    } else if (i.pred == 11 || i.pred == 12) {
+        // PROMAX-S1：STR ==/!= STR 的调用点内联快路径（指针相等 → 内容必等）。
+        if (i.pred == 11) {
+            fast = fmt("    %s = qotrt_bool((_sa == _sb) || (_sa->len == _sb->len && "
+                       "memcmp(_sa->s, _sb->s, (size_t)_sa->len) == 0));",
+                       rd.c_str());
+        } else {
+            fast = fmt("    %s = qotrt_bool((_sa != _sb) && (_sa->len == _sb->len && "
+                       "memcmp(_sa->s, _sb->s, (size_t)_sa->len) == 0));",
+                       rd.c_str());
+        }
+        std::vector<std::string> outv = {
+            fmt("  if (%s.t == VT_NUM && %s.t == VT_NUM) {", ra.c_str(), rb.c_str()),
+            fmt("    %s = qotrt_bool(%s.u.d %s %s.u.d);", rd.c_str(), ra.c_str(),
+                i.pred == 11 ? "==" : "!=", rb.c_str())};
+        for (const std::string& l : intArmImpl(i.pred, ra, rb, rd, va(i.a), va(i.b), va(i.dst)))
+            outv.push_back(l);
+        outv.push_back(fmt("  } else if (%s.t == VT_STR && %s.t == VT_STR) {", ra.c_str(),
+                           rb.c_str()));
+        outv.push_back(fmt("    QStr *_sa = (QStr *)%s.u.p; QStr *_sb = (QStr *)%s.u.p;",
+                           ra.c_str(), rb.c_str()));
+        outv.push_back(fast);
+        outv.push_back("  } else {");
+        outv.push_back(fmt("    qotrt_arith(%d, %s, %s, %s);", i.pred, va(i.a).c_str(),
+                           va(i.b).c_str(), va(i.dst).c_str()));
+        outv.push_back("  }");
+        return outv;
+    } else if (7 <= i.pred && i.pred <= 12) {
+        fast = fmt("    %s = qotrt_bool(%s.u.d %s %s.u.d);", rd.c_str(), ra.c_str(),
+                   i.pred == 7 ? ">" : (i.pred == 8 ? "<" : (i.pred == 9 ? ">=" :
+                                     (i.pred == 10 ? "<=" : (i.pred == 11 ? "==" : "!=")))),
+                   rb.c_str());
+    } else {
+        // 13/14（&&/||）：两侧 truthy 合取/析取 → 保持调用。
+        return {fmt("  qotrt_arith(%d, %s, %s, %s);", i.pred, va(i.a).c_str(),
+                    va(i.b).c_str(), va(i.dst).c_str())};
+    }
+    std::vector<std::string> outv = {
+        fmt("  if (%s.t == VT_NUM && %s.t == VT_NUM) {", ra.c_str(), rb.c_str()),
+        fast};
+    for (const std::string& l : intArmImpl(i.pred, ra, rb, rd, va(i.a), va(i.b), va(i.dst)))
+        outv.push_back(l);
+    outv.push_back("  } else {");
+    outv.push_back(fmt("    qotrt_arith(%d, %s, %s, %s);", i.pred, va(i.a).c_str(),
+                       va(i.b).c_str(), va(i.dst).c_str()));
+    outv.push_back("  }");
+    return outv;
+}
+
+std::vector<std::string> Cgen::emitUnaryGen(const LirInstr& i) {
+    const std::string ra = vref(i.a), rd = vref(i.dst);
+    if (i.pred == 1) {
+        return {fmt("  if (%s.t == VT_NUM) {", ra.c_str()),
+                fmt("    %s = qotrt_num(-%s.u.d);", rd.c_str(), ra.c_str()),
+                "  } else {",
+                fmt("    qotrt_unary(1, %s, %s);", va(i.a).c_str(), va(i.dst).c_str()),
+                "  }"};
+    }
+    return {fmt("  qotrt_unary(%d, %s, %s);", i.pred, va(i.a).c_str(),
+                va(i.dst).c_str())};
+}
+
+std::vector<std::string> Cgen::emitIndexGet(const LirInstr& i) {
+    const std::string rc = vref(i.a), rx = vref(i.b), rd = vref(i.dst);
+    const std::string kh = keyhashExpr(i.b, rx);
+    const std::string fallback =
+        fmt("    qotrt_index_get(%s, %s, %s);", va(i.a).c_str(), va(i.b).c_str(),
+            va(i.dst).c_str());
+    // PROMAX-G4：_spec_type（GUARD_TYPE 已证容器槽类型）→ 单容器分支
+    // （容器 t 检查由 guard 承担，下标/键类型检查保留）。
+    const int spec = i.spec_type;
+    if (spec == 5) {  // VT_ARR
+        if (unsafeIndex) {
+            return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                    fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;",
+                        rc.c_str(), rx.c_str()),
+                    fmt("    %s = _a->a[_i]; /* unsafe-index */", rd.c_str()),
+                    "  } else {", fallback, "  }"};
+        }
+        return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    %s = (_i >= 0 && _i < _a->len) ? _a->a[_i] : qotrt_null_v();",
+                    rd.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    if (spec == 6) {  // VT_DICT
+        return {fmt("  if (%s.t == VT_STR) {", rx.c_str()),
+                fmt("    QStr* _k = (QStr*)%s.u.p; uint64_t _kh = %s;", rx.c_str(),
+                    kh.c_str()),
+                fmt("    V16* _h = qotrt_dict_find1((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                    rc.c_str()),
+                fmt("    if (!_h) _h = qotrt_dict_find((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                    rc.c_str()),
+                fmt("    %s = _h ? *_h : qotrt_null_v();", rd.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    if (spec == 4) {  // VT_STR
+        if (unsafeIndex) {
+            return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                    fmt("    QStr* _q = (QStr*)%s.u.p; int _j = (int)%s.u.d;", rc.c_str(),
+                        rx.c_str()),
+                    fmt("    { QStr* _ci = &qotrt_char_intern[(unsigned char)_q->s[_j]].q;"
+                        " %s.t = VT_STR; %s.u.p = _ci; } /* unsafe-index */",
+                        rd.c_str(), rd.c_str()),
+                    "  } else {", fallback, "  }"};
+        }
+        return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                fmt("    QStr* _q = (QStr*)%s.u.p; int _j = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    if (_j >= 0 && _j < _q->len) { QStr* _ci = &qotrt_char_intern"
+                    "[(unsigned char)_q->s[_j]].q; %s.t = VT_STR; %s.u.p = _ci; }",
+                    rd.c_str(), rd.c_str()),
+                fmt("    else %s = qotrt_null_v();", rd.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    if (unsafeIndex) {
+        return {fmt("  if (%s.t == VT_ARR && %s.t == VT_NUM) {", rc.c_str(), rx.c_str()),
+                fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    %s = _a->a[_i]; /* unsafe-index: 越界=UB（配置自担） */",
+                    rd.c_str()),
+                fmt("  } else if (%s.t == VT_DICT && %s.t == VT_STR) {", rc.c_str(),
+                    rx.c_str()),
+                fmt("    QStr* _k = (QStr*)%s.u.p; uint64_t _kh = %s;", rx.c_str(), kh.c_str()),
+                fmt("    V16* _h = qotrt_dict_find1((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                    rc.c_str()),
+                fmt("    if (!_h) _h = qotrt_dict_find((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                    rc.c_str()),
+                fmt("    %s = _h ? *_h : qotrt_null_v();", rd.c_str()),
+                fmt("  } else if (%s.t == VT_STR && %s.t == VT_NUM) {", rc.c_str(),
+                    rx.c_str()),
+                fmt("    QStr* _q = (QStr*)%s.u.p; int _j = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    { QStr* _ci = &qotrt_char_intern[(unsigned char)_q->s[_j]].q;"
+                    " %s.t = VT_STR; %s.u.p = _ci; } /* unsafe-index */",
+                    rd.c_str(), rd.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    return {fmt("  if (%s.t == VT_ARR && %s.t == VT_NUM) {", rc.c_str(), rx.c_str()),
+            fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                rx.c_str()),
+            fmt("    %s = (_i >= 0 && _i < _a->len) ? _a->a[_i] : qotrt_null_v();",
+                rd.c_str()),
+            fmt("  } else if (%s.t == VT_DICT && %s.t == VT_STR) {", rc.c_str(), rx.c_str()),
+            fmt("    QStr* _k = (QStr*)%s.u.p; uint64_t _kh = %s;", rx.c_str(), kh.c_str()),
+            fmt("    V16* _h = qotrt_dict_find1((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                rc.c_str()),
+            fmt("    if (!_h) _h = qotrt_dict_find((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                rc.c_str()),
+            fmt("    %s = _h ? *_h : qotrt_null_v();", rd.c_str()),
+            fmt("  } else if (%s.t == VT_STR && %s.t == VT_NUM) {", rc.c_str(), rx.c_str()),
+            fmt("    QStr* _q = (QStr*)%s.u.p; int _j = (int)%s.u.d;", rc.c_str(),
+                rx.c_str()),
+            fmt("    if (_j >= 0 && _j < _q->len) { QStr* _ci = &qotrt_char_intern"
+                "[(unsigned char)_q->s[_j]].q; %s.t = VT_STR; %s.u.p = _ci; }",
+                rd.c_str(), rd.c_str()),
+            fmt("    else %s = qotrt_null_v();", rd.c_str()),
+            "  } else {", fallback, "  }"};
+}
+
+std::vector<std::string> Cgen::emitIndexSet(const LirInstr& i) {
+    const std::string rc = vref(i.a), rx = vref(i.b), rv = vref(i.c);
+    const std::string kh = keyhashExpr(i.b, rx);
+    const std::string fallback =
+        fmt("    qotrt_index_set(%s, %s, %s);", va(i.a).c_str(), va(i.b).c_str(),
+            va(i.c).c_str());
+    const int spec = i.spec_type;
+    if (spec == 5) {  // VT_ARR
+        if (unsafeIndex) {
+            return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                    fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                        rx.c_str()),
+                    fmt("    _a->a[_i] = %s; /* unsafe-index */", rv.c_str()),
+                    "  } else {", fallback, "  }"};
+        }
+        return {fmt("  if (%s.t == VT_NUM) {", rx.c_str()),
+                fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    if (_i >= 0 && _i < _a->len) { _a->a[_i] = %s; }", rv.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    if (spec == 6) {  // VT_DICT
+        return {fmt("  if (%s.t == VT_STR) {", rx.c_str()),
+                fmt("    QStr* _k = (QStr*)%s.u.p;", rx.c_str()),
+                fmt("    *qotrt_dict_at((QDict*)%s.u.p, _k->s, _k->len, %s) = %s;",
+                    rc.c_str(), kh.c_str(), rv.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    if (unsafeIndex) {
+        return {fmt("  if (%s.t == VT_ARR && %s.t == VT_NUM) {", rc.c_str(), rx.c_str()),
+                fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                    rx.c_str()),
+                fmt("    _a->a[_i] = %s; /* unsafe-index: 越界=UB（配置自担） */", rv.c_str()),
+                fmt("  } else if (%s.t == VT_DICT && %s.t == VT_STR) {", rc.c_str(),
+                    rx.c_str()),
+                fmt("    QStr* _k = (QStr*)%s.u.p;", rx.c_str()),
+                fmt("    *qotrt_dict_at((QDict*)%s.u.p, _k->s, _k->len, %s) = %s;",
+                    rc.c_str(), kh.c_str(), rv.c_str()),
+                "  } else {", fallback, "  }"};
+    }
+    return {fmt("  if (%s.t == VT_ARR && %s.t == VT_NUM) {", rc.c_str(), rx.c_str()),
+            fmt("    QArr* _a = (QArr*)%s.u.p; int _i = (int)%s.u.d;", rc.c_str(),
+                rx.c_str()),
+            fmt("    if (_i >= 0 && _i < _a->len) { _a->a[_i] = %s; }", rv.c_str()),
+            fmt("  } else if (%s.t == VT_DICT && %s.t == VT_STR) {", rc.c_str(), rx.c_str()),
+            fmt("    QStr* _k = (QStr*)%s.u.p;", rx.c_str()),
+            fmt("    *qotrt_dict_at((QDict*)%s.u.p, _k->s, _k->len, %s) = %s;",
+                rc.c_str(), kh.c_str(), rv.c_str()),
+            "  } else {", fallback, "  }"};
+}
+
+std::vector<std::string> Cgen::emitOmethod(const LirInstr& i,
+                                           const std::vector<std::string>& nt, int pc,
+                                           bool isMain, const char* depthParam) {
+    std::vector<std::string> E;
+    E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
+    for (int k = 0; k < (int)i.args.size(); k++) {
+        E.push_back(fmt("    a%d[%d] = %s;", pc, k, vref(i.args[(size_t)k]).c_str()));
+    }
+    const std::string depthExpr = isMain ? std::string("1")
+                                        : fmt("(%s + 1)", depthParam);
+    E.push_back(fmt("    if (a%d[0].t == VT_OBJ) {", pc));
+    E.push_back(fmt("      QObj *_o = (QObj *)a%d[0].u.p;", pc));
+    E.push_back(fmt("      QotCloFn _mf = qotrt_types[_o->tid].mfns[%d];", i.pred));
+    E.push_back(fmt("      if (_mf) { _mf(%s, a%d, %d, %s, (QEnv *)0); }",
+                   va(i.dst).c_str(), pc, i.argc, depthExpr.c_str()));
+    E.push_back(fmt("      else { %s = qotrt_null_v(); }", vref(i.dst).c_str()));
+    E.push_back("    } else {");
+    const std::string nm =
+        (0 <= i.name_idx && i.name_idx < (int)nt.size()) ? nt[(size_t)i.name_idx]
+                                                         : std::string();
+    const char* symSuffix = aotBuiltinSymbol(nm);
+    if (symSuffix != nullptr) {
+        // 退路 = 内置（对象路径已在前，退路是冷臂）。
+        if (nm == "output") {
+            E.push_back(fmt("      qotrt_output(a%d, %d);", pc, i.argc));
+            E.push_back(fmt("      %s = qotrt_null_v();", vref(i.dst).c_str()));
+        } else {
+            E.push_back(fmt("      %s = qotrt_%s(a%d, %d);", vref(i.dst).c_str(),
+                            symSuffix, pc, i.argc));
+        }
+    } else {
+        auto it = fnByName.find(nm);
+        if (it == fnByName.end()) {
+            // 名字不是内置/用户函数：若是某类的类方法名 → 退路按宽松定价得 null。
+            const bool isMethod = prog->hasObjMeta &&
+                                  prog->objmeta.methodIds.count(nm) != 0;
+            if (isMethod) {
+                E.push_back(fmt("      %s = qotrt_null_v();", vref(i.dst).c_str()));
+            } else {
+                throw CgenError(fmt("方法调用 %s() 的退路解析失败：既不是 AOT 支持的内置，"
+                                    "也不是用户函数或类方法（接收者不是对象时的 -> 调用定价）",
+                                    nm.c_str()));
+            }
+        } else {
+            const LirFunction* callee = it->second;
+            const std::string sym = symbol(*callee);
+            const std::string depthArg = isMain ? std::string(", 1")
+                                                : fmt(", %s + 1", depthParam);
+            std::string envArg;
+            if (fnHasEnv(*callee)) {
+                envArg = fmt(", %s", curEnv0.empty() ? "(QEnv *)0" : curEnv0.c_str());
+            }
+            E.push_back(fmt("      %s(%s, a%d, %d%s%s);", sym.c_str(),
+                            va(i.dst).c_str(), pc, i.argc, depthArg.c_str(),
+                            envArg.c_str()));
+        }
+    }
+    E.push_back("    }");
+    E.push_back("  }");
+    return E;
+}
+
+std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i,
+                                         const std::vector<std::string>& nt, int pc,
+                                         bool isMain, const char* depthParam) {
+    (void)f;
+    std::vector<std::string> E;
+    switch (i.op) {
+        case LIR_NOP:
+            return E;
+        case LIR_GUARD_NUM: {
+            // N-02 形态守卫：全部槽为 NUM 才落下（进入去装箱快循环）。
+            std::string conds;
+            for (size_t k = 0; k < i.args.size(); k++) {
+                if (k) conds += " && ";
+                conds += vref(i.args[k]) + ".t == VT_NUM";
+            }
+            E.push_back(fmt("  if (!(%s)) goto L%d;", conds.c_str(), i.target));
+            return E;
+        }
+        case LIR_GUARD_TYPE: {
+            // PROMAX-G4：类型不变量守卫（判据 = 槽 tag == pred）。
+            if (i.args.empty()) throw CgenError("GUARD_TYPE 缺操作数");
+            E.push_back(fmt("  if (!(%s.t == %d)) goto L%d;",
+                            vref(i.args[0]).c_str(), (int)i.pred, i.target));
+            return E;
+        }
+        case LIR_CONST_F64:
+            E.push_back(fmt("  f%d = %s;", (int)i.dst, cLiteralDouble(i.imm).c_str()));
+            return E;
+        case LIR_CONST_VAL:
+            return emitConstVal(i);
+        case LIR_MOV_V:
+            E.push_back(fmt("  %s = %s;", vref(i.dst).c_str(), vref(i.a).c_str()));
+            return E;
+        case LIR_MOV_F:
+            E.push_back(fmt("  f%d = f%d;", (int)i.dst, (int)i.a));
+            return E;
+        case LIR_ADD_F:
+        case LIR_SUB_F:
+        case LIR_MUL_F:
+        case LIR_DIV_F:
+        case LIR_MOD_F:
+        case LIR_POW_F: {
+            const int dst = i.dst, a = i.a, b = i.b;
+            if (i.op == LIR_ADD_F) {
+                E.push_back(fmt("  f%d = f%d + f%d;", dst, a, b));
+            } else if (i.op == LIR_SUB_F) {
+                E.push_back(fmt("  f%d = f%d - f%d;", dst, a, b));
+            } else if (i.op == LIR_MUL_F) {
+                E.push_back(fmt("  f%d = f%d * f%d;", dst, a, b));
+            } else if (i.op == LIR_DIV_F) {
+                E.push_back(fmt("  f%d = qotrt_fdiv(f%d, f%d);", dst, a, b));
+            } else if (i.op == LIR_MOD_F) {
+                E.push_back(fmt("  f%d = qotrt_fmod_(f%d, f%d);", dst, a, b));
+            } else {
+                E.push_back(fmt("  f%d = pow(f%d, f%d);", dst, a, b));
+            }
+            return E;
+        }
+        case LIR_NEG_F:
+            E.push_back(fmt("  f%d = -f%d;", (int)i.dst, (int)i.a));
+            return E;
+        case LIR_CMP_F: {
+            const char* pred = i.pred == 7 ? ">" : (i.pred == 8 ? "<" : (i.pred == 9 ? ">=" :
+                              (i.pred == 10 ? "<=" : (i.pred == 11 ? "==" : "!="))));
+            E.push_back(fmt("  %s = qotrt_bool(f%d %s f%d);", vref(i.dst).c_str(),
+                            (int)i.a, pred, (int)i.b));
+            return E;
+        }
+        case LIR_LOAD_F64: {
+            // guard：非数字 → 保守按 0.0（推断保证不发生）。
+            E.push_back(fmt("  f%d = (%s).t == VT_NUM ? (%s).u.d : 0.0;", (int)i.dst,
+                            vref(i.a).c_str(), vref(i.a).c_str()));
+            return E;
+        }
+        case LIR_STORE_F64:
+            E.push_back(fmt("  %s = qotrt_num(f%d);", vref(i.dst).c_str(), (int)i.a));
+            return E;
+        case LIR_ARITH_GEN:
+            return emitArithGen(i);
+        case LIR_UNARY_GEN:
+            return emitUnaryGen(i);
+        case LIR_BR_IF_NOT: {
+            std::vector<std::string> U;
+            emitTryUnwind(i, pc, &U);
+            if (!U.empty()) {
+                E.push_back(fmt("  if (!qotrt_truthy_str(%s)) {", va(i.a).c_str()));
+                E.insert(E.end(), U.begin(), U.end());
+                E.push_back(fmt("    goto L%d;", i.target));
+                E.push_back("  }");
+            } else {
+                E.push_back(fmt("  if (!qotrt_truthy_str(%s)) goto L%d;",
+                                va(i.a).c_str(), i.target));
+            }
+            return E;
+        }
+        case LIR_BR_IF: {
+            std::vector<std::string> U;
+            emitTryUnwind(i, pc, &U);
+            if (!U.empty()) {
+                E.push_back(fmt("  if (qotrt_truthy_str(%s)) {", va(i.a).c_str()));
+                E.insert(E.end(), U.begin(), U.end());
+                E.push_back(fmt("    goto L%d;", i.target));
+                E.push_back("  }");
+            } else {
+                E.push_back(fmt("  if (qotrt_truthy_str(%s)) goto L%d;",
+                                va(i.a).c_str(), i.target));
+            }
+            return E;
+        }
+        case LIR_BR_F:
+            E.push_back(fmt("  if (f%d == 0.0) goto L%d;", (int)i.a, i.target));
+            return E;
+        case LIR_JMP: {
+            std::vector<std::string> U;
+            emitTryUnwind(i, pc, &U);
+            E.insert(E.end(), U.begin(), U.end());
+            E.push_back(fmt("  goto L%d;", i.target));
+            return E;
+        }
+        case LIR_ARENA_PUSH:
+            E.push_back("  qotrt_arena_push();");
+            return E;
+        case LIR_ARENA_RESET:
+            E.push_back("  qotrt_arena_pop();");
+            return E;
+        case LIR_RET_V:
+            if (curVolatile) {
+                E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
+                            "qotrt_landings = qotrt_landings->prev;");
+            }
+            E.push_back(fmt("  *ret = %s; return;", vref(i.a).c_str()));
+            return E;
+        case LIR_RET_F:
+            if (curVolatile) {
+                E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
+                            "qotrt_landings = qotrt_landings->prev;");
+            }
+            E.push_back(fmt("  *ret = qotrt_num(f%d); return;", (int)i.a));
+            return E;
+        case LIR_CALL_USER:
+        case LIR_CALL_BUILTIN: {
+            const LirFunction* callee = nullptr;
+            if (i.op == LIR_CALL_USER && 0 <= i.func_idx && i.func_idx < (int)nt.size()) {
+                auto it = fnByName.find(nt[(size_t)i.func_idx]);
+                if (it != fnByName.end()) callee = it->second;
+            }
+            if (i.op == LIR_CALL_BUILTIN) {
+                const std::string nm =
+                    (0 <= i.name_idx && i.name_idx < (int)nt.size())
+                        ? nt[(size_t)i.name_idx]
+                        : std::string();
+                const char* symSuffix = aotBuiltinSymbol(nm);
+                if (symSuffix == nullptr) {
+                    // 【M1】错误必须说清「这是引擎归属问题」还是「根本没这个内置」。
+                    std::vector<std::string> eng = engineOfBuiltin(nm);
+                    if (!eng.empty()) {
+                        std::string joined;
+                        for (size_t k = 0; k < eng.size(); k++) {
+                            if (k) joined += "/";
+                            joined += eng[k];
+                        }
+                        throw CgenError(fmt(
+                            "内置函数 %s() 属于 [%s] 引擎，AOT（native）不支持："
+                            "该调用无法编译。请在 builtins.toml 里为它补上 "
+                            "native 引擎与 qotrt 符号，或改用 AOT 支持的写法。",
+                            nm.c_str(), joined.c_str()));
+                    }
+                    throw CgenError(fmt("未知内置函数 %s：builtins.toml 未登记该名字"
+                                        "（单一清单见 builtins.toml）", nm.c_str()));
+                }
+                std::string core;
+                const bool hasCore = builtinCore(nm, i, &core);
+                if (hasCore && core == "qotrt_push2") {
+                    E.push_back(fmt("  %s = qotrt_push2(%s, %s);", vref(i.dst).c_str(),
+                                    va(i.args[0]).c_str(), va(i.args[1]).c_str()));
+                } else if (hasCore) {
+                    // N-05 快速通道：argc 匹配时直连核心入口，免 V16 args[] 构建。
+                    if (nm == "output") {
+                        E.push_back(fmt("  qotrt_output1(%s);", va(i.args[0]).c_str()));
+                        E.push_back(fmt("  %s = qotrt_null_v();", vref(i.dst).c_str()));
+                    } else {
+                        E.push_back(fmt("  %s = %s(%s);", vref(i.dst).c_str(),
+                                        core.c_str(), va(i.args[0]).c_str()));
+                    }
+                } else if (nm == "output") {
+                    E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
+                    for (int k = 0; k < (int)i.args.size(); k++) {
+                        E.push_back(fmt("    a%d[%d] = %s;", pc, k,
+                                        vref(i.args[(size_t)k]).c_str()));
+                    }
+                    E.push_back(fmt("    qotrt_output(a%d, %d); }", pc, i.argc));
+                    E.push_back(fmt("  %s = qotrt_null_v();", vref(i.dst).c_str()));
+                } else {
+                    E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
+                    for (int k = 0; k < (int)i.args.size(); k++) {
+                        E.push_back(fmt("    a%d[%d] = %s;", pc, k,
+                                        vref(i.args[(size_t)k]).c_str()));
+                    }
+                    E.push_back(fmt("    %s = qotrt_%s(a%d, %d); }", vref(i.dst).c_str(),
+                                    symSuffix, pc, i.argc));
+                }
+                return E;
+            }
+            if (callee == nullptr) {
+                throw CgenError(fmt("CALL_USER 目标解析失败 idx=%d", (int)i.func_idx));
+            }
+            const std::string sym = symbol(*callee);
+            // 深度实参永远存在：main（无 depth 形参）起始深度 = 1；
+            // 用户函数内 = depth + 1。（is_main 指【enclosing 函数】）
+            const std::string depthArg = isMain ? std::string(", 1")
+                                               : fmt(", %s + 1", depthParam);
+            const std::string& fname = callee->name;
+            std::pair<std::string, int> fkey;
+            const bool useFast =
+                fast != nullptr && !fname.empty() && fast->fastKey(fname, i.argc, &fkey);
+            bool hasGuard = false;
+            std::string guard;
+            if (useFast && !i.args.empty()) {
+                // N-04：数字到数字直连快入口（guard 全真时省掉 args[] 构建）。
+                for (size_t k = 0; k < i.args.size(); k++) {
+                    if (k) guard += " && ";
+                    guard += vref(i.args[k]) + ".t == VT_NUM";
+                }
+                hasGuard = true;
+            }
+            const auto lstripDepth = [](const std::string& s) {
+                const size_t p = s.find_first_not_of(", ");
+                return p == std::string::npos ? std::string() : s.substr(p);
+            };
+            if (useFast && hasGuard) {
+                std::string fargs;
+                for (size_t k = 0; k < i.args.size(); k++) {
+                    if (k) fargs += ", ";
+                    fargs += vref(i.args[k]) + ".u.d";
+                }
+                if (!fargs.empty()) fargs += ", ";
+                fargs += lstripDepth(depthArg);
+                E.push_back(fmt("  if (%s) {", guard.c_str()));
+                E.push_back(fmt("    %s = qotrt_num(%s(%s));", vref(i.dst).c_str(),
+                                fast->symbol(fname, i.argc).c_str(), fargs.c_str()));
+                E.push_back("  } else {");
+            } else if (useFast) {
+                const std::string fargs = lstripDepth(depthArg);
+                E.push_back(fmt("  %s = qotrt_num(%s(%s));", vref(i.dst).c_str(),
+                                fast->symbol(fname, i.argc).c_str(), fargs.c_str()));
+            }
+            if (!(useFast && !hasGuard)) {
+                E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
+                for (int k = 0; k < (int)i.args.size(); k++) {
+                    E.push_back(fmt("    a%d[%d] = %s;", pc, k,
+                                    vref(i.args[(size_t)k]).c_str()));
+                }
+                std::string envArg;
+                if (fnHasEnv(*callee)) {
+                    // F1：被调方需要词法环境链 → 传调用方的激活环境。
+                    envArg = fmt(", %s", curEnv0.empty() ? "(QEnv *)0" : curEnv0.c_str());
+                }
+                E.push_back(fmt("    %s(%s, a%d, %d%s%s); }", sym.c_str(),
+                                va(i.dst).c_str(), pc, i.argc, depthArg.c_str(),
+                                envArg.c_str()));
+            }
+            if (useFast && hasGuard) E.push_back("  }");
+            return E;
+        }
+        case LIR_CALL_MODULE:
+            throw CgenError("AOT 不支持模块调用（require 未内联）");
+        case LIR_CALL_DYNAMIC: {
+            // F1：闭包调用。callee 槽必须持 VT_CLOSURE；经入口表分派。
+            const std::string depthExpr = isMain ? std::string("1")
+                                                 : fmt("(%s + 1)", depthParam);
+            const int ntabN = std::max(1, (int)nt.size());
+            E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
+            for (int k = 0; k < (int)i.args.size(); k++) {
+                E.push_back(fmt("    a%d[%d] = %s;", pc, k,
+                                vref(i.args[(size_t)k]).c_str()));
+            }
+            E.push_back(fmt("    if (%s.t == VT_CLOSURE) {", vref(i.a).c_str()));
+            E.push_back(fmt("      QClosure *_cl = (QClosure *)%s.u.p;",
+                            vref(i.a).c_str()));
+            E.push_back(fmt("      if (_cl->fn < 0 || _cl->fn >= %d) "
+                            "qotrt_fail_not_callable(VT_CLOSURE);", ntabN));
+            E.push_back(fmt("      qot_clo_fns[_cl->fn](%s, a%d, %d, %s, _cl->env);",
+                            va(i.dst).c_str(), pc, i.argc, depthExpr.c_str()));
+            E.push_back("    } else {");
+            E.push_back(fmt("      qotrt_fail_not_callable(%s.t);", vref(i.a).c_str()));
+            E.push_back("    }");
+            E.push_back("  }");
+            return E;
+        }
+        case LIR_FIELD_GET:
+            // M4：obj->f —— 内联快路径（类型表偏移 + 直接下标，无调用帧）。
+            E.push_back(fmt("  if (%s.t == VT_OBJ) {", vref(i.a).c_str()));
+            E.push_back(fmt("    QObj *_o = (QObj *)%s.u.p;", vref(i.a).c_str()));
+            E.push_back(fmt("    int32_t _off = qotrt_types[_o->tid].foff[%d];", i.pred));
+            E.push_back(fmt("    %s = (_off >= 0) ? _o->a[_off] : qotrt_null_v();",
+                            vref(i.dst).c_str()));
+            E.push_back("  } else {");
+            E.push_back(fmt("    %s = qotrt_null_v();", vref(i.dst).c_str()));
+            E.push_back("  }");
+            return E;
+        case LIR_FIELD_SET:
+            // M4：obj->f = v —— 缺席字段/非对象 = 忽略（两侧同律）。
+            E.push_back(fmt("  if (%s.t == VT_OBJ) {", vref(i.a).c_str()));
+            E.push_back(fmt("    QObj *_o = (QObj *)%s.u.p;", vref(i.a).c_str()));
+            E.push_back(fmt("    int32_t _off = qotrt_types[_o->tid].foff[%d];", i.pred));
+            E.push_back(fmt("    if (_off >= 0) _o->a[_off] = %s;", vref(i.c).c_str()));
+            E.push_back("  }");
+            return E;
+        case LIR_CALL_OMETHOD:
+            return emitOmethod(i, nt, pc, isMain, depthParam);
+        case LIR_REQUIRE:
+            throw CgenError("AOT 不支持 require（运行期模块加载）");
+        case LIR_ENV_NEW: {
+            // F1：激活环境分配。n_caps==0 的激活环境用运行时按父环境缓存的
+            // 共享节点（qotrt_env_link0）——链节内容由 parent 唯一决定。
+            const std::string parent = curEnv0.empty() ? "0" : "envp";
+            const int nCaps = (int)i.a;
+            if (nCaps == 0) {
+                E.push_back(fmt("  env0 = qotrt_env_link0(%s);", parent.c_str()));
+            } else {
+                E.push_back(fmt("  env0 = qotrt_env_new(%d, %s);", nCaps, parent.c_str()));
+            }
+            E.push_back(fmt("  %s = qotrt_env_v(env0);", vref(i.dst).c_str()));
+            return E;
+        }
+        case LIR_MAKE_CLOSURE: {
+            const std::string nm =
+                (0 <= i.func_idx && i.func_idx < (int)nt.size()) ? nt[(size_t)i.func_idx]
+                                                                 : std::string();
+            auto it = cloIndex.find(nm);
+            if (it == cloIndex.end()) {
+                throw CgenError(fmt("MAKE_CLOSURE 目标 '%s' 不在闭包入口表中", nm.c_str()));
+            }
+            const std::string envExpr =
+                i.a >= 0 ? fmt("qotrt_env_of(%s)", vref(i.a).c_str()) : std::string("(QEnv *)0");
+            E.push_back(fmt("  %s = qotrt_closure_new(%d, %s);", vref(i.dst).c_str(),
+                            it->second, envExpr.c_str()));
+            return E;
+        }
+        case LIR_THROW:
+            E.push_back(fmt("  qotrt_throw(%s);", vref(i.a).c_str()));
+            return E;
+        case LIR_THROWVAL:
+            E.push_back(fmt("  %s = qotrt_thrown;", vref(i.dst).c_str()));
+            return E;
+        case LIR_TRY_PUSH: {
+            // F2：着陆点入栈 + setjmp。打开的 { 花括号到 TRY_POP 才闭合。
+            const std::string tag = fmt("qld_%d", pc);
+            tryStack.push_back(tag);
+            E.push_back(fmt("  { QotrtLanding %s; %s.prev = qotrt_landings; "
+                            "qotrt_landings = &%s;",
+                            tag.c_str(), tag.c_str(), tag.c_str()));
+            E.push_back(fmt("    volatile int qhit_%d;", pc));
+            E.push_back(fmt("    qhit_%d = QOT_SJ_SET(&%s);", pc, tag.c_str()));
+            E.push_back(fmt("    if (qhit_%d) { qotrt_landings = %s.prev; goto L%d; }",
+                            pc, tag.c_str(), i.target));
+            return E;
+        }
+        case LIR_TRY_POP: {
+            if (tryStack.empty()) throw CgenError("TRY_POP 无配对的 TRY_PUSH");
+            const std::string tag = tryStack.back();
+            tryStack.pop_back();
+            E.push_back(fmt("    qotrt_landings = %s.prev;", tag.c_str()));
+            E.push_back("  }");
+            return E;
+        }
+        case LIR_INDEX_GET:
+            return emitIndexGet(i);
+        case LIR_INDEX_SET:
+            return emitIndexSet(i);
+        case LIR_MAKE_ARRAY:
+            E.push_back(fmt("  %s = qotrt_arr_new(%d);", vref(i.dst).c_str(),
+                            std::max(4, i.argc)));
+            for (int k = 0; k < (int)i.args.size(); k++) {
+                E.push_back(fmt("  qotrt_arr_push((QArr*)%s.u.p, %s);",
+                                vref(i.dst).c_str(),
+                                vref(i.args[(size_t)k]).c_str()));
+            }
+            return E;
+        case LIR_MAKE_DICT:
+            E.push_back(fmt("  %s = qotrt_dict_new();", vref(i.dst).c_str()));
+            for (int k = 0; k < i.argc; k++) {
+                const int32_t keyS = i.args[(size_t)(2 * k)];
+                const int32_t valS = i.args[(size_t)(2 * k + 1)];
+                E.push_back(fmt("  if (%s.t == VT_STR) { QStr* kk = (QStr*)%s.u.p; "
+                                "*qotrt_dict_at((QDict*)%s.u.p, kk->s, kk->len, "
+                                "qotrt_vhash(%s)) = %s; }",
+                                vref(keyS).c_str(), vref(keyS).c_str(),
+                                vref(i.dst).c_str(), va(keyS).c_str(),
+                                vref(valS).c_str()));
+            }
+            return E;
+        case LIR_STOP:
+            if (curVolatile) {
+                E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
+                            "qotrt_landings = qotrt_landings->prev;");
+            }
+            E.push_back(isMain ? "  goto qot_stop;"
+                               : "  *ret = qotrt_null_v(); return;");
+            return E;
+        default:
+            break;
+    }
+    throw CgenError(fmt("未知 LIR op %d", (int)i.op));
+}
+
+}  // namespace qotc

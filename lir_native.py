@@ -64,6 +64,16 @@ def _r16(v):
 
 VT_NONE, VT_NULL, VT_BOOL, VT_NUM, VT_STR = 0, 1, 2, 3, 4
 VT_ARR, VT_DICT, VT_CLOSURE, VT_ERR, VT_ENV, VT_OBJ = 5, 6, 7, 8, 9, 10
+VT_INT = 11   # 【S3】i64 整数（追加在尾部，既有编号不动）
+
+# 【S3】QOT_NUM_LEGACY=1 → 关闭整数产生（与 lir_cgen/lir_opt 同一判据）
+_NUM_LEGACY = []
+
+
+def _num_legacy():
+    if not _NUM_LEGACY:
+        _NUM_LEGACY.append(os.environ.get('QOT_NUM_LEGACY', '') not in ('', '0'))
+    return _NUM_LEGACY[0]
 
 
 class FrameLayout(object):
@@ -754,7 +764,7 @@ class NativeCg(object):
             return 0
         if S not in ana._append_eligible(f):
             return 0
-        # ---- 发射：NUM+NUM 内联裸加，否则 qotrt_str_ipappend(&S, &rhs) ----
+        # ---- 发射：NUM+NUM 内联裸加，INT+INT 走 qotrt_arith i64 快路径 ----
         e = self.e
         e2 = self.e2
         l_slow = self.lab('aps')
@@ -775,6 +785,19 @@ class NativeCg(object):
         e2('\tmovsd %%xmm0, %s', self._slot_mem(S, 8))
         e2('\tjmp %s', l_done)
         e2('%s:', l_slow)
+        # 【S3】INT+INT 必须是数值加：ipappend 只认 NUM/NUM，INT 会落到拼接
+        l_str = self.lab('apst')
+        e2('\tcmpb $%d, %s', VT_INT, self._slot_mem(S))
+        e2('\tjne %s', l_str)
+        self._addr_of(rhs, '%r8')
+        e2('\tcmpb $%d, (%%r8)', VT_INT)
+        e2('\tjne %s', l_str)
+        e2('\tmovl $1, %%ecx')
+        e2('\tleaq %s, %%rdx', self._slot_mem(S))
+        e2('\tleaq %s, %%r9', self._slot_mem(S))
+        e('\tcall qotrt_arith')
+        e2('\tjmp %s', l_done)
+        e2('%s:', l_str)
         e2('\tleaq %s, %%rcx', self._slot_mem(S))
         self._addr_of(rhs, '%rdx')
         e('\tcall qotrt_str_ipappend')
@@ -863,6 +886,25 @@ class NativeCg(object):
             e2('\tmovsd 8(%%r10), %s', xmm)
         else:
             e2('\tmovsd %s, %s', self._slot_mem(src, 8), xmm)
+
+    def _load_v_payload_gpr(self, src, gpr):
+        """【S3】v 槽 payload → GPR（int 快臂；src 可为全局/upval）。"""
+        e2 = self.e2
+        if self._is_ref_slot(src):
+            self._addr_of(src, '%r10')
+            e2('\tmovq 8(%%r10), %s', gpr)
+        else:
+            e2('\tmovq %s, %s', self._slot_mem(src, 8), gpr)
+
+    # 【S3】int 比较 → 有符号 jcc（(成立, 取反)；执行序 a OP b）。
+    _INT_JCC = {7: ('jg', 'jle'), 8: ('jl', 'jge'), 9: ('jge', 'jl'),
+                10: ('jle', 'jg'), 11: ('je', 'jne'), 12: ('jne', 'je')}
+
+    def _fused_br_jcc_int(self, pred, negate, target):
+        """【S3】i64 比较 → 条件跳转（rax = a, rdx = b，`cmpq %rdx, %rax`）。"""
+        on, off = self._INT_JCC[int(pred)]
+        self.e('\tcmpq %rdx, %rax')
+        self.e2('\t%s %s', off if negate else on, target)
 
     def _try_emit_fused_cmp_branch(self, f, ins, pc):
         """【PROMAX-B1】CMP_F + 紧邻 BR 融合（cpp _try_fused_cmp_branch 同构）。
@@ -1053,6 +1095,8 @@ class NativeCg(object):
             return
 
         if op == ARITH_GEN:
+            # 【S3】int 的正负号/溢出定价在 qotrt_arith 的 i64 快路径里；
+            # 发射形态与 qotc/src/native.cpp 逐字节一致（cmp_asm 闸门）。
             self._addr_of(i.a, '%rdx')
             self._addr_of(i.b, '%r8')
             self._addr_of(i.dst, '%r9')
@@ -1258,6 +1302,11 @@ class NativeCg(object):
         if isinstance(cv, bool):
             self._store_imm_v(i.dst, VT_BOOL, _bits_of_double(1.0 if cv else 0.0))
             return
+        # 【S3】整数字面量 → VT_INT（payload = i64 原始位，精确）
+        if isinstance(cv, int) and not _num_legacy():
+            if -(1 << 63) <= cv <= (1 << 63) - 1:
+                self._store_imm_v(i.dst, VT_INT, cv & ((1 << 64) - 1))
+                return
         if isinstance(cv, (int, float)):
             self._store_imm_v(i.dst, VT_NUM, _bits_of_double(cv))
             return
@@ -2332,6 +2381,12 @@ class NativeCg(object):
             if isinstance(v, bool):
                 e2('\tmovabsq $%d, %%rax', _bits_of_double(1.0 if v else 0.0))
                 e2('\tmovb $%d, %d(%%r10)', VT_BOOL, idx * 16)
+                e2('\tmovq %%rax, %d(%%r10)', idx * 16 + 8)
+            elif isinstance(v, int) and not _num_legacy() and \
+                    -(1 << 63) <= v <= (1 << 63) - 1:
+                # 【S3】整数字面量落池 = VT_INT（payload 就是 i64 本身）
+                e2('\tmovabsq $%d, %%rax', v & ((1 << 64) - 1))
+                e2('\tmovb $%d, %d(%%r10)', VT_INT, idx * 16)
                 e2('\tmovq %%rax, %d(%%r10)', idx * 16 + 8)
             elif isinstance(v, (int, float)):
                 e2('\tmovabsq $%d, %%rax', _bits_of_double(v))

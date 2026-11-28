@@ -1,0 +1,8 @@
+{"age": 7, "name": "ada", "nope": null, "ok": true, "score": 99.5}
+[1, 2.5, "x\ty", false, null]
+a=1
+b1=2.500
+c=hi
+valid=true
+valid_bad=false
+pin-end

@@ -1,0 +1,15 @@
+
+var MOD_BASE = 40;
+
+number_t func bump(n) {
+    return MOD_BASE + n;
+}
+
+// 前向调用：quad 定义在本函数之后（签名表使其可见）
+number_t func triple(n) {
+    return quad(n) - n;
+}
+
+number_t func quad(n) {
+    return n * 4;
+}

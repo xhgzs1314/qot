@@ -1,0 +1,396 @@
+// ============================================================================
+// std.crypto_aes —— AES-128 ECB / CBC
+// ============================================================================
+
+array_t func _aes_zeros(n) {
+    var a = arr_new_n(n);
+    var i = 0;
+    loop (i < n) {
+        arr_set(a, i, 0);
+        i = i + 1;
+    }
+    return a;
+}
+
+// GF(2^8) 乘法（aes 多项式 x^8+x^4+x^3+x+1 = 0x11B，模约简用 0x1B）
+number_t func _aes_gmul(a, b) {
+    var aa = a + 0;
+    var bb = b + 0;
+    var p = 0;
+    var i = 0;
+    loop (i < 8) {
+        if (bit_and(bb, 1) == 1) {
+            p = bit_xor(p, aa);
+        }
+        var hi = bit_and(aa, 128);
+        aa = bit_and(bit_shl(aa, 1), 255);
+        if (hi == 128) {
+            aa = bit_xor(aa, 27);
+        }
+        bb = bit_shr(bb, 1);
+        i = i + 1;
+    }
+    return p;
+}
+
+number_t func _aes_rotl8(x, n) {
+    var v = bit_and(x, 255);
+    return bit_and(bit_or(bit_shl(v, n), bit_shr(v, 8 - n)), 255);
+}
+
+// S 盒：GF 逆元（exp/log 表）+ 仿射变换
+array_t func _aes_sbox_build() {
+    var exp = _aes_zeros(255);
+    var logt = _aes_zeros(256);
+    var x = 1;
+    var i = 0;
+    loop (i < 255) {
+        arr_set(exp, i, x);
+        arr_set(logt, x, i);
+        x = _aes_gmul(x, 3);          // 3 是 GF(2^8) 的生成元
+        i = i + 1;
+    }
+    var sbox = _aes_zeros(256);
+    var v = 0;
+    loop (v < 256) {
+        var inv = 0;
+        if (v != 0) {
+            var lg = logt[v] + 0;
+            inv = exp[int_mod(255 - lg, 255)] + 0;
+        }
+        var s = inv;
+        s = bit_xor(s, _aes_rotl8(inv, 1));
+        s = bit_xor(s, _aes_rotl8(inv, 2));
+        s = bit_xor(s, _aes_rotl8(inv, 3));
+        s = bit_xor(s, _aes_rotl8(inv, 4));
+        s = bit_xor(s, 99);           // 0x63
+        arr_set(sbox, v, s);
+        v = v + 1;
+    }
+    return sbox;
+}
+
+array_t func _aes_inv_sbox(sbox) {
+    var inv = _aes_zeros(256);
+    var i = 0;
+    loop (i < 256) {
+        var s = sbox[i] + 0;
+        arr_set(inv, s, i);
+        i = i + 1;
+    }
+    return inv;
+}
+
+// 密钥扩展（AES-128：Nk=4，Nr=10，176 字节）
+array_t func _aes_expand_key(sbox, key16) {
+    var w = _aes_zeros(176);
+    var i = 0;
+    loop (i < 16) {
+        arr_set(w, i, key16[i] + 0);
+        i = i + 1;
+    }
+    var rcon = 1;
+    var round = 1;
+    loop (round <= 10) {
+        var base = 16 * round;
+        // 上一轮的最后一个字（4 字节）
+        var t0 = w[base - 4] + 0;
+        var t1 = w[base - 3] + 0;
+        var t2 = w[base - 2] + 0;
+        var t3 = w[base - 1] + 0;
+        // RotWord + SubWord + Rcon
+        var u0 = sbox[t1] + 0;
+        var u1 = sbox[t2] + 0;
+        var u2 = sbox[t3] + 0;
+        var u3 = sbox[t0] + 0;
+        u0 = bit_xor(u0, rcon);
+        arr_set(w, base + 0, bit_xor(w[base - 16] + 0, u0));
+        arr_set(w, base + 1, bit_xor(w[base - 15] + 0, u1));
+        arr_set(w, base + 2, bit_xor(w[base - 14] + 0, u2));
+        arr_set(w, base + 3, bit_xor(w[base - 13] + 0, u3));
+        var j = 4;
+        loop (j < 16) {
+            arr_set(w, base + j,
+                    bit_xor(w[base - 16 + j] + 0, w[base + j - 4] + 0));
+            j = j + 1;
+        }
+        rcon = _aes_gmul(rcon, 2);
+        round = round + 1;
+    }
+    return w;
+}
+
+array_t func _aes_add_round_key(st, w, round) {
+    var o = _aes_zeros(16);
+    var i = 0;
+    loop (i < 16) {
+        arr_set(o, i, bit_xor(st[i] + 0, w[16 * round + i] + 0));
+        i = i + 1;
+    }
+    return o;
+}
+
+array_t func _aes_sub_bytes(st, box) {
+    var o = _aes_zeros(16);
+    var i = 0;
+    loop (i < 16) {
+        arr_set(o, i, box[st[i] + 0] + 0);
+        i = i + 1;
+    }
+    return o;
+}
+
+// 行位移：new[r][c] = old[r][(c + r) % 4]；扁平下标 = 4*c + r
+array_t func _aes_shift_rows(st) {
+    var o = _aes_zeros(16);
+    var c = 0;
+    loop (c < 4) {
+        arr_set(o, 4 * c + 0, st[4 * c + 0] + 0);
+        arr_set(o, 4 * c + 1, st[4 * int_mod(c + 1, 4) + 1] + 0);
+        arr_set(o, 4 * c + 2, st[4 * int_mod(c + 2, 4) + 2] + 0);
+        arr_set(o, 4 * c + 3, st[4 * int_mod(c + 3, 4) + 3] + 0);
+        c = c + 1;
+    }
+    return o;
+}
+
+array_t func _aes_inv_shift_rows(st) {
+    var o = _aes_zeros(16);
+    var c = 0;
+    loop (c < 4) {
+        arr_set(o, 4 * c + 0, st[4 * c + 0] + 0);
+        arr_set(o, 4 * c + 1, st[4 * int_mod(c + 3, 4) + 1] + 0);
+        arr_set(o, 4 * c + 2, st[4 * int_mod(c + 2, 4) + 2] + 0);
+        arr_set(o, 4 * c + 3, st[4 * int_mod(c + 1, 4) + 3] + 0);
+        c = c + 1;
+    }
+    return o;
+}
+
+array_t func _aes_mix_columns(st) {
+    var o = _aes_zeros(16);
+    var c = 0;
+    loop (c < 4) {
+        var a0 = st[4 * c + 0] + 0;
+        var a1 = st[4 * c + 1] + 0;
+        var a2 = st[4 * c + 2] + 0;
+        var a3 = st[4 * c + 3] + 0;
+        var b0 = bit_xor(bit_xor(_aes_gmul(a0, 2), _aes_gmul(a1, 3)), bit_xor(a2, a3));
+        var b1 = bit_xor(bit_xor(a0, _aes_gmul(a1, 2)), bit_xor(_aes_gmul(a2, 3), a3));
+        var b2 = bit_xor(bit_xor(a0, a1), bit_xor(_aes_gmul(a2, 2), _aes_gmul(a3, 3)));
+        var b3 = bit_xor(bit_xor(_aes_gmul(a0, 3), a1), bit_xor(a2, _aes_gmul(a3, 2)));
+        arr_set(o, 4 * c + 0, b0);
+        arr_set(o, 4 * c + 1, b1);
+        arr_set(o, 4 * c + 2, b2);
+        arr_set(o, 4 * c + 3, b3);
+        c = c + 1;
+    }
+    return o;
+}
+
+array_t func _aes_inv_mix_columns(st) {
+    var o = _aes_zeros(16);
+    var c = 0;
+    loop (c < 4) {
+        var a0 = st[4 * c + 0] + 0;
+        var a1 = st[4 * c + 1] + 0;
+        var a2 = st[4 * c + 2] + 0;
+        var a3 = st[4 * c + 3] + 0;
+        var b0 = bit_xor(bit_xor(_aes_gmul(a0, 14), _aes_gmul(a1, 11)),
+                         bit_xor(_aes_gmul(a2, 13), _aes_gmul(a3, 9)));
+        var b1 = bit_xor(bit_xor(_aes_gmul(a0, 9), _aes_gmul(a1, 14)),
+                         bit_xor(_aes_gmul(a2, 11), _aes_gmul(a3, 13)));
+        var b2 = bit_xor(bit_xor(_aes_gmul(a0, 13), _aes_gmul(a1, 9)),
+                         bit_xor(_aes_gmul(a2, 14), _aes_gmul(a3, 11)));
+        var b3 = bit_xor(bit_xor(_aes_gmul(a0, 11), _aes_gmul(a1, 13)),
+                         bit_xor(_aes_gmul(a2, 9), _aes_gmul(a3, 14)));
+        arr_set(o, 4 * c + 0, b0);
+        arr_set(o, 4 * c + 1, b1);
+        arr_set(o, 4 * c + 2, b2);
+        arr_set(o, 4 * c + 3, b3);
+        c = c + 1;
+    }
+    return o;
+}
+
+array_t func _aes_encrypt_block(sbox, w, block) {
+    var st = _aes_add_round_key(block, w, 0);
+    var round = 1;
+    loop (round <= 10) {
+        st = _aes_sub_bytes(st, sbox);
+        st = _aes_shift_rows(st);
+        if (round != 10) {
+            st = _aes_mix_columns(st);
+        }
+        st = _aes_add_round_key(st, w, round);
+        round = round + 1;
+    }
+    return st;
+}
+
+array_t func _aes_decrypt_block(inv_sbox, w, block) {
+    var st = _aes_add_round_key(block, w, 10);
+    var round = 9;
+    loop (round >= 0) {
+        st = _aes_inv_shift_rows(st);
+        st = _aes_sub_bytes(st, inv_sbox);
+        st = _aes_add_round_key(st, w, round);
+        if (round != 0) {
+            st = _aes_inv_mix_columns(st);
+        }
+        round = round - 1;
+    }
+    return st;
+}
+
+// ---------------------------------------------------------------- hex 编解码
+// 手写：不借 bytes_from_hex / bytes_to_hex（它们是"数据构造"面）。
+number_t func _hex_digit(ch) {
+    if (ch >= 48 && ch <= 57) { return ch - 48; }
+    if (ch >= 97 && ch <= 102) { return ch - 87; }
+    if (ch >= 65 && ch <= 70) { return ch - 55; }
+    return -1;
+}
+
+array_t func aes_hex_to_bytes(hex) {
+    var n = str_len(hex);
+    var out = _aes_zeros(int_floor_div(n, 2));
+    var i = 0;
+    loop (i < n - 1) {
+        var hi = _hex_digit(str_byte_at(hex, i));
+        var lo = _hex_digit(str_byte_at(hex, i + 1));
+        arr_set(out, int_floor_div(i, 2), bit_or(bit_shl(hi, 4), lo));
+        i = i + 2;
+    }
+    return out;
+}
+
+string_t func aes_bytes_to_hex(bs) {
+    var chars = "0123456789abcdef";
+    var parts = arr_new();
+    var i = 0;
+    var n = arr_len(bs);
+    loop (i < n) {
+        var b = bs[i] + 0;
+        var hi = bit_shr(b, 4);
+        var lo = bit_and(b, 15);
+        arr_push(parts, str_slice(chars, hi, hi + 1));
+        arr_push(parts, str_slice(chars, lo, lo + 1));
+        i = i + 1;
+    }
+    return arr_join(parts, "");
+}
+
+array_t func _aes_block_at(bs, off) {
+    var blk = _aes_zeros(16);
+    var i = 0;
+    loop (i < 16) {
+        arr_set(blk, i, bs[off + i] + 0);
+        i = i + 1;
+    }
+    return blk;
+}
+
+array_t func _aes_xor_blocks(a, b) {
+    var o = _aes_zeros(16);
+    var i = 0;
+    loop (i < 16) {
+        arr_set(o, i, bit_xor(a[i] + 0, b[i] + 0));
+        i = i + 1;
+    }
+    return o;
+}
+
+// ---------------------------------------------------------------- 公开 API
+// ECB（不做填充；data 必须是 16 字节的整数倍）
+string_t func aes128_ecb_encrypt_hex(key_hex, data_hex) {
+    var sbox = _aes_sbox_build();
+    var key = aes_hex_to_bytes(key_hex);
+    var w = _aes_expand_key(sbox, key);
+    var data = aes_hex_to_bytes(data_hex);
+    var out = arr_new();
+    var off = 0;
+    var n = arr_len(data);
+    loop (off < n) {
+        var blk = _aes_block_at(data, off);
+        var enc = _aes_encrypt_block(sbox, w, blk);
+        var i = 0;
+        loop (i < 16) {
+            arr_push(out, enc[i] + 0);
+            i = i + 1;
+        }
+        off = off + 16;
+    }
+    return aes_bytes_to_hex(out);
+}
+
+string_t func aes128_ecb_decrypt_hex(key_hex, data_hex) {
+    var sbox = _aes_sbox_build();
+    var inv = _aes_inv_sbox(sbox);
+    var key = aes_hex_to_bytes(key_hex);
+    var w = _aes_expand_key(sbox, key);
+    var data = aes_hex_to_bytes(data_hex);
+    var out = arr_new();
+    var off = 0;
+    var n = arr_len(data);
+    loop (off < n) {
+        var blk = _aes_block_at(data, off);
+        var dec = _aes_decrypt_block(inv, w, blk);
+        var i = 0;
+        loop (i < 16) {
+            arr_push(out, dec[i] + 0);
+            i = i + 1;
+        }
+        off = off + 16;
+    }
+    return aes_bytes_to_hex(out);
+}
+
+string_t func aes128_cbc_encrypt_hex(key_hex, iv_hex, data_hex) {
+    var sbox = _aes_sbox_build();
+    var key = aes_hex_to_bytes(key_hex);
+    var w = _aes_expand_key(sbox, key);
+    var data = aes_hex_to_bytes(data_hex);
+    var prev = aes_hex_to_bytes(iv_hex);
+    var out = arr_new();
+    var off = 0;
+    var n = arr_len(data);
+    loop (off < n) {
+        var blk = _aes_block_at(data, off);
+        var x = _aes_xor_blocks(blk, prev);
+        var enc = _aes_encrypt_block(sbox, w, x);
+        var i = 0;
+        loop (i < 16) {
+            arr_push(out, enc[i] + 0);
+            i = i + 1;
+        }
+        prev = enc;
+        off = off + 16;
+    }
+    return aes_bytes_to_hex(out);
+}
+
+string_t func aes128_cbc_decrypt_hex(key_hex, iv_hex, data_hex) {
+    var sbox = _aes_sbox_build();
+    var inv = _aes_inv_sbox(sbox);
+    var key = aes_hex_to_bytes(key_hex);
+    var w = _aes_expand_key(sbox, key);
+    var data = aes_hex_to_bytes(data_hex);
+    var prev = aes_hex_to_bytes(iv_hex);
+    var out = arr_new();
+    var off = 0;
+    var n = arr_len(data);
+    loop (off < n) {
+        var blk = _aes_block_at(data, off);
+        var dec = _aes_decrypt_block(inv, w, blk);
+        var x = _aes_xor_blocks(dec, prev);
+        var i = 0;
+        loop (i < 16) {
+            arr_push(out, x[i] + 0);
+            i = i + 1;
+        }
+        prev = blk;
+        off = off + 16;
+    }
+    return aes_bytes_to_hex(out);
+}

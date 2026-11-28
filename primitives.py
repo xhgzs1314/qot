@@ -52,7 +52,13 @@ def _tostring(v):
         return 'true'
     if v is False:
         return 'false'
-    if isinstance(v, (int, float)):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, int):
+        # 【S3】整数走十进制（镜像 qotrt_to_str_value 的 %lld）；不再套 _fmt_f
+        # 的 "N.000000" —— 否则 bytes_len(123) 会得到 10 而 AOT 得 3。
+        return '%d' % v
+    if isinstance(v, float):
         return _fmt_f(v)
     if isinstance(v, str):
         return v

@@ -644,7 +644,8 @@ def ci_watch_daemon():
                            'watch 首建超时或产物不可执行（300s）: %r'
                            % out1.strip()[:120])
         t_first = time.perf_counter() - t0
-        if out1.strip() != '2.000000':
+        # 【S3】整数值现在按十进制打印（2 而不是 2.000000）
+        if out1.strip() != '2':
             return _Result('ci_watch_daemon', 'FAIL',
                            '首建输出异常: %r' % out1.strip())
 
@@ -659,7 +660,7 @@ def ci_watch_daemon():
                 rc, out2 = _run_exe(exe, timeout=60)
             except OSError:
                 continue   # 交付窗口（先删旧再硬链新 exe 的瞬间）
-            if rc == 0 and '42.000000' in out2:
+            if rc == 0 and '42' in out2:
                 rebuilt = True
                 break
         t_rebuild = time.perf_counter() - t0
@@ -727,33 +728,41 @@ def ci_module_cache():
     qb.build_split = _spy_bs
     try:
         env = {'QOT_CACHE_DIR': iso_store}
+        # 【P6】增量粒度的统计层随编译器口径切换：
+        #   QOT_COMPILER=py  → 'tu' 层（Python tu_bundle 的 TU 记忆化）；
+        #   QOT_COMPILER=cpp（默认，qotc）→ 'object' 层（TU 文本不变 = 对象
+        #     CAS 命中 —— qotc 确定性发射下增量保证的同构对应物）。
+        incr_layer = ('tu' if os.environ.get('QOT_COMPILER', 'cpp') == 'py'
+                      else 'object')
         # ① 冷建（缓存开、空存储）：全部 TU miss
         ok, err = _compile(main_q, exe, split=True, env=env)
         if not ok:
             return _Result('ci_module_cache', 'FAIL', '冷建失败: %s' % err)
-        _, m0 = _layer_stat('tu', store=iso_store)
+        _, m0 = _layer_stat(incr_layer, store=iso_store)
         n_tus = 1 + len(bundles[-1]['tus'])
         if m0 != n_tus:
             return _Result('ci_module_cache', 'FAIL',
-                           '冷建 TU miss=%d（应 = TU 总数 %d）' % (m0, n_tus))
+                           '冷建 TU miss=%d（应 = TU 总数 %d，层=%s）'
+                           % (m0, n_tus, incr_layer))
         before_out = _run_exe(exe)[1]
 
-        # ② 改叶子（x*7 → x*9）：TU 层只应 miss 叶子（+至多 main）
+        # ② 改叶子（x*7 → x*9）：只应 miss 叶子（+至多 main）
         leaf_text = open(leaf_q, encoding='utf-8').read()
         assert 'x * 7' in leaf_text
         with open(leaf_q, 'w', encoding='utf-8', newline='\n') as f:
             f.write(leaf_text.replace('x * 7', 'x * 9', 1))
-        ph, pm = _layer_stat('tu', store=iso_store)
+        ph, pm = _layer_stat(incr_layer, store=iso_store)
         ok, err = _compile(main_q, exe, split=True, env=env)
         if not ok:
             return _Result('ci_module_cache', 'FAIL', '编辑后重建失败: %s' % err)
-        _, tm1 = _layer_stat('tu', store=iso_store)
+        _, tm1 = _layer_stat(incr_layer, store=iso_store)
         d_miss = tm1 - pm          # 差分 miss 数
         d_hit = n_tus - d_miss     # 本轮查询数 = TU 总数
         after_out = _run_exe(exe)[1]
         if d_miss > 2:
             return _Result('ci_module_cache', 'FAIL',
-                           '改叶子 TU miss=%d（应 ≤2）：TU 记忆化失效面过大' % d_miss)
+                           '改叶子 TU miss=%d（应 ≤2）：增量失效面过大（层=%s）'
+                           % (d_miss, incr_layer))
         if before_out == after_out:
             return _Result('ci_module_cache', 'FAIL', '叶子编辑未生效（输出未变）')
         warm_bundle = bundles[-1]

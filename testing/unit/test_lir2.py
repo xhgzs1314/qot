@@ -114,7 +114,7 @@ class CfgTest(unittest.TestCase):
         return lir2.from_v1(prog.main)
 
     def test_from_to_v1_roundtrip_keeps_semantics(self):
-        src = ('var s = 0;\nfor (i in 10) { s += i; if (s > 5) { stop; } }\n'
+        src = ('var s = 0;\nfor (i in 10.0) { s += i; if (s > 5) { stop; } }\n'
                'output(s);\n')
         prog = lower_source(src)
         n0 = len(prog.main.instrs)
@@ -225,7 +225,7 @@ class PeepholeTest(unittest.TestCase):
     """N-02 四个窥孔 pass 的形为钉。"""
 
     def test_fold_const_loads(self):
-        prog = lower_source('var s = 0;\nfor (i in 10) { s = s + 1; }\noutput(s);\n')
+        prog = lower_source('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; i = i + 1.0; }\noutput(s);\n')
         lir_opt.promote_globals(prog)
         lir_opt.infer_f64(prog)
         n = lir_opt.fold_const_loads(prog)
@@ -234,7 +234,7 @@ class PeepholeTest(unittest.TestCase):
                             for i in f.instrs))
 
     def test_forward_stores_removes_temp_copy(self):
-        prog = lower_source('var s = 0;\nfor (i in 10) { s = s + 1; }\noutput(s);\n')
+        prog = lower_source('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; i = i + 1.0; }\noutput(s);\n')
         lir_opt.promote_globals(prog)
         lir_opt.infer_f64(prog)
         before = len(prog.main.instrs)
@@ -244,7 +244,7 @@ class PeepholeTest(unittest.TestCase):
 
     def test_eliminate_dead_slots_drops_induction_copy(self):
         """for 的归纳变量副本（无人读取）必须被删掉。"""
-        prog = lower_source('var s = 0;\nfor (i in 10) { s = s + i; }\noutput(s);\n')
+        prog = lower_source('var s = 0;\nfor (i in 10.0) { s = s + i; }\noutput(s);\n')
         lir_opt.promote_globals(prog)
         lir_opt.infer_f64(prog)
         n = lir_opt.eliminate_dead_slots(prog)
@@ -294,18 +294,18 @@ class UnboxLoopTest(unittest.TestCase):
                    if i.op == lir.GUARD_NUM)
 
     def test_simple_numeric_loop_is_versioned(self):
-        prog = pipeline('var s = 0;\nfor (i in 10) { s = s + 1; }\noutput(s);\n')
+        prog = pipeline('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; i = i + 1.0; }\noutput(s);\n')
         self.assertEqual(self._count_guard(prog), 1, '数值循环应生成一份形态守卫')
         self.assertEqual(prog.verify(), [])
 
     def test_guard_set_excludes_non_live_in_slots(self):
         """守卫集合 ⊆ live_in(循环头)：含临时槽会让守卫永远失败。"""
-        prog = pipeline('var s = 0;\nfor (i in 10) { var t = i * 3; s = s + t; }\n'
+        prog = pipeline('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { var t = i * 3.0; s = s + t; i = i + 1.0; }\n'
                         'output(s);\n')
         g = [i for f in prog.all_funcs() for i in f.instrs if i.op == lir.GUARD_NUM]
         self.assertEqual(len(g), 1)
         # 守卫里不能出现「循环体内定义的临时槽」（它们的入口值是 VT_NONE）
-        prog2 = lower_source('var s = 0;\nfor (i in 10) { var t = i * 3; s = s + t; }\n'
+        prog2 = lower_source('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { var t = i * 3.0; s = s + t; i = i + 1.0; }\n'
                              'output(s);\n')
         lir_opt.inline_calls_v2(prog2)
         lir_opt.promote_globals(prog2)
@@ -326,28 +326,28 @@ class UnboxLoopTest(unittest.TestCase):
     def test_no_unbox_when_loop_has_dynamic_dispatch(self):
         """require 的模块调用在循环里 → 一律不做版本化。"""
         src = ('require "somelib.dll";\nvar s = 0;\n'
-               'for (i in 10) { s = s + somelib; }\noutput(s);\n')
+               'for (i in 10.0) { s = s + somelib; }\noutput(s);\n')
         prog = pipeline(src)
         self.assertEqual(self._count_guard(prog), 0)
 
     def test_unbox_off_switch(self):
         os.environ['QOT_NO_UNBOX'] = '1'
         try:
-            prog = pipeline('var s = 0;\nfor (i in 10) { s = s + 1; }\noutput(s);\n')
+            prog = pipeline('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; i = i + 1.0; }\noutput(s);\n')
             self.assertEqual(self._count_guard(prog), 0)
         finally:
             del os.environ['QOT_NO_UNBOX']
 
     def test_layout_invariant_holds_after_unbox(self):
         """to_v1 会断言「落下块紧随其后」——能走完就说明不变式成立。"""
-        prog = pipeline('var s = 0;\nfor (i in 10) { s = s + 1; if (s > 4) { s = s - 1; } }\n'
+        prog = pipeline('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; if (s > 4) { s = s - 1.0; } i = i + 1.0; }\n'
                         'output(s);\n')
         self.assertEqual(prog.verify(), [])
         self.assertGreater(self._count_guard(prog), 0)
 
     def test_exit_edge_writes_back(self):
         """快循环的出边必须先装箱再走：出边块里应出现 STORE_F64。"""
-        prog = pipeline('var s = 0;\nfor (i in 10) { s = s + 1; }\noutput(s);\n')
+        prog = pipeline('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) { s = s + 1.0; i = i + 1.0; }\noutput(s);\n')
         guards = [i for i in prog.main.instrs if i.op == lir.GUARD_NUM]
         self.assertEqual(len(guards), 1)
         stores = [i for i in prog.main.instrs if i.op == lir.STORE_F64]
@@ -415,10 +415,10 @@ class UnboxSoundnessRegressionTest(unittest.TestCase):
         「不可拆箱」而求解器当成「已拆箱」，该槽的镜像就永远不会被写，
         下游组读镜像读到的就是 0 → `-((2.0 * (-0.5^3)))` 算出 -0.0。
         """
-        src = ('number_t func fn0(p0) { return (-((2.0 * (-0.5 ^ 3)))); }\n'
+        src = ('number_t func fn0(p0) { return (-((2.0 * (-0.5 ^ 3.0)))); }\n'
                'number_t func fn1() {\n'
                '    output((fn0(71.152) - -37.168));\n'
-               '    for (i3 in 1) { output(fn0((-(10.0)))); }\n'
+               '    for (i3 in 1.0) { output(fn0((-(10.0)))); }\n'
                '    return 0;\n'
                '}\n'
                'output(fn1());\n')
@@ -451,9 +451,11 @@ class UnboxSoundnessRegressionTest(unittest.TestCase):
         t16_inline_const_group 回归用例。）
         """
         src = ('var s = 0.0;\n'
-               'for (i in 4) {\n'
+               'var i = 0.0;\n'
+               'loop (i < 4.0) {\n'
                '    var t = 1.5 * 2.0;\n'      # 常量组：无 v 输入
-               '    s = s + t + i;\n'
+               '    s = s + t + i * 1.0;\n'
+               '    i = i + 1.0;\n'
                '}\n'
                'output(s);\n')
         prog = pipeline(src)

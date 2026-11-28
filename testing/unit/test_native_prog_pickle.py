@@ -22,7 +22,16 @@ class TestNativeProgPickle(unittest.TestCase):
     """prog CAS 命中路径的 K1：往返后 asm 逐字节一致。"""
 
     def test_pickle_roundtrip_asm_identical(self):
+        # 环境自恢复（--suite all 同进程跑全套件：这里泄漏的
+        # QOT_CACHE=off / QOT_AOT_BACKEND=native 曾把后续 ci 套件的
+        # 缓存断言打歪 —— ci_cache_equivalence「toolchain hits=0」假失败）。
+        old_env = {k: os.environ.get(k)
+                   for k in ('QOT_AOT_BACKEND', 'QOT_COMPILER', 'QOT_CACHE')}
         os.environ['QOT_AOT_BACKEND'] = 'native'
+        # 【P6】本测试专测 Python 链的 prog CAS 往返（pickle 保真）——
+        # 生产默认 QOT_COMPILER=cpp 下 native 走 qotc 全链、无 prog 对象
+        # 可 pickle，必须显式钉回 Python 链。
+        os.environ['QOT_COMPILER'] = 'py'
         import index
         import lir_native
         import qot_cache as qc
@@ -43,6 +52,11 @@ class TestNativeProgPickle(unittest.TestCase):
                                             'k1_probe.exe'), True)
         finally:
             lir_native.generate_asm = _orig
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
         self.assertIn('prog', captured)
         prog, snaps = captured['prog'], captured['snaps']
 

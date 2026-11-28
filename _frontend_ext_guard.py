@@ -62,7 +62,16 @@ def check():
         try:
             os.rename(pyd_path, pyd_path + '.stale_' + stamp)
         except OSError:
-            # 已加载的 DLL 锁定（并发 QOT 进程）—— 硬退出，绝不静默用错
+            # 已加载的 DLL 锁定（并发 QOT 进程）。【P6】生产编译器已是
+            # qotc（QOT_COMPILER=cpp 默认）——Python 前端不再是生产路径，
+            # 锁定降级为响亮警告（宁可慢，不硬退）；QOT_COMPILER=py 显式
+            # 回退链仍硬退出（那时的 Python 前端就是生产，绝不能跑错扩展）。
+            if os.environ.get('QOT_COMPILER', 'cpp') != 'py':
+                sys.stderr.write(
+                    '[frontend-ext] 警告: %s 已过期且被进程锁定（改名失败）。'
+                    '生产编译器为 qotc，本次忽略；QOT_COMPILER=py 回退链'
+                    '请先结束其它 QOT/Python 进程。\n' % ent.get('pyd'))
+                continue
             sys.stderr.write(
                 '[frontend-ext] 致命: %s 已过期且被进程锁定无法让位，'
                 '请先结束其它 QOT/Python 进程后重试。\n' % ent.get('pyd'))

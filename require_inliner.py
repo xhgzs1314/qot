@@ -288,111 +288,6 @@ class RequireInliner:
         finally:
             self.processing_stack.pop()
     
-    def _split_top_level_funcs(self, content: str):
-        """把合并单元拆成（顶层函数块列表，其余顶层行列表）。稳定序。
-
-        字符级扫描：跳过字符串字面量（含转义）与 //、/* */ 注释；顶层 =
-        花括号深度 0。函数块 = `[_t 类型] func 名(...)` 头所在行起、到与之
-        配对的深度归零行止；函数头之前**连续的**纯注释/空行行随函数一起
-        前置（文档注释不许与函数失散）。
-        """
-        lines = content.split('\n')
-        func_lines = []
-        stmt_lines = []
-        depth = 0
-        state = 0  # 0=code 1=// 2=/* */ 3="..."
-        cur = None           # 当前函数块的行累积（None = 不在函数块内）
-        entered = False      # 函数体花括号已开启（配对判据）
-        header_re = re.compile(r'^(?:\w+_t\s+)?func\s+\w+\s*\(')
-        pending_comments = []  # 紧邻函数头之前的注释/空行
-        for line in lines:
-            stripped = line.strip()
-            if cur is None:
-                if depth == 0 and state == 0 and stripped and \
-                        (stripped.startswith('//') or stripped == ''):
-                    pending_comments.append(line)
-                    continue
-                if depth == 0 and state == 0 and header_re.match(stripped):
-                    cur = list(pending_comments) + [line]
-                    pending_comments = []
-                    entered = False
-                else:
-                    stmt_lines.extend(pending_comments)
-                    pending_comments = []
-                    stmt_lines.append(line)
-            else:
-                cur.append(line)
-            # 逐字符推进 depth/state（无论是否在函数块内都要走，字符串里
-            # 的 `{`/`}` 不算结构）
-            i = 0
-            n = len(line)
-            while i < n:
-                c = line[i]
-                nxt = line[i + 1] if i + 1 < n else ''
-                if state == 0:
-                    if c == '/' and nxt == '/':
-                        state = 1
-                        i += 2
-                        continue
-                    if c == '/' and nxt == '*':
-                        state = 2
-                        i += 2
-                        continue
-                    if c == '"':
-                        state = 3
-                        i += 1
-                        continue
-                    if c == '{':
-                        depth += 1
-                        if cur is not None and depth == 1:
-                            entered = True
-                    elif c == '}':
-                        depth -= 1
-                    i += 1
-                    continue
-                if state == 1:
-                    break  # 行注释到行尾
-                if state == 2:
-                    if c == '*' and nxt == '/':
-                        state = 0
-                        i += 2
-                        continue
-                    i += 1
-                    continue
-                # state == 3：字符串
-                if c == '\\':
-                    i += 2
-                    continue
-                if c == '"':
-                    state = 0
-                i += 1
-            if state == 1:
-                state = 0
-            # 函数块收口：体已开启且深度归零
-            if cur is not None and entered and depth == 0:
-                func_lines.extend(cur)
-                cur = None
-                entered = False
-        if cur is not None:
-            # 防御：未收口的函数块（括号不平衡 = 语法错，交给编译期报）
-            func_lines.extend(cur)
-        stmt_lines.extend(pending_comments)
-        return func_lines, stmt_lines
-
-    def _hoist_top_level_funcs(self, content: str) -> str:
-        """顶层函数声明稳定前置（P1030-2）。
-
-        interp 侧模块互调序无关（wrapper 全量安装 module_funcs）；native
-        合并单元此前继承「先声明后用」限制 —— §8.13 的「std 库私有函数
-        必须前置」纪律即其症状。前置后两侧同律：模块函数互调/前向调用
-        均合法。仅在内联发生过时调用：无模块的源文件逐字节原样
-        （诊断行号零迁移）。
-        """
-        func_lines, stmt_lines = self._split_top_level_funcs(content)
-        if not func_lines:
-            return content
-        return '\n'.join(func_lines + stmt_lines)
-
     def process_content(self, content: str, current_file: str = None) -> str:
         require_lines = self.extract_require_lines(content)
         if not require_lines:
@@ -478,9 +373,11 @@ class RequireInliner:
                 continue
             exports_by_module[m['name']] = set(m['funcs']) | set(m['vars'])
         processed = self.replace_module_calls_multi(processed, exports_by_module)
-        # 顶层函数前置（仅当真有模块被内联；无模块保持逐字节原样）
-        if self.processed_modules:
-            processed = self._hoist_top_level_funcs(processed)
+        # 【S2 · 去 hoist】顶层函数不再物理前置（旧 P1030-2 的
+        # `_hoist_top_level_funcs` 已删除）：前向调用由签名表 + 各引擎的
+        # 符号绑定承担，合并单元保持源文件的书写顺序 —— 模块顶层 var
+        # 因此在函数声明之前就位（sema 不再报"变量未定义"），函数体
+        # 也能读到它们。副作用：诊断行号 = 源文件行号的自然拼接。
 
         if output_path:
             with open(output_path, 'w', encoding='utf-8') as f:

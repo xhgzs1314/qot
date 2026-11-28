@@ -106,7 +106,8 @@ class PromoteGlobalsTest(unittest.TestCase):
 
     def test_promoted_slots_participate_in_f64(self):
         """提升后的槽必须以 (main, slot) 键参与 F64 形态分析（顺序契约）。"""
-        src = 'var s = 0;\nfor (i in 10) {\ns = s + 1;\n}\noutput(s);\n'
+        src = ('var s = 0.0;\nvar i = 0.0;\nloop (i < 10.0) {\n'
+               's = s + 1.0;\ni = i + 1.0;\n}\noutput(s);\n')
         prog = lower_source(src)
         n = lir_opt.promote_globals(prog)
         self.assertGreaterEqual(n, 2)

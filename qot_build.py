@@ -48,6 +48,7 @@ def _frontend_key(merged_text: str, source_file: str, split: bool,
         'source': os.path.abspath(source_file).replace('\\', '/'),
         'switches': _qc.switch_fingerprint(),
         'pipeline': _qc.pipeline_fingerprint(),
+        'qotc_bin_hash': _qc.qotc_bin_hash(),
         'builtins_toml': _builtins_hash(),
         'opt': bool(enable_opt),
     }

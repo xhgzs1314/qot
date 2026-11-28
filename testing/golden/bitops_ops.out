@@ -1,0 +1,9 @@
+and=0/0
+or=255/255
+xor=15/15
+not=-1/-1
+shl=16
+shr=15
+prec_add=24
+prec_cmp=0
+pow=1024

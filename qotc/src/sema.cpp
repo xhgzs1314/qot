@@ -1,0 +1,1184 @@
+#include "qotc/sema.h"
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+
+#include "qotc/builtins.h"
+#include "qotc/parser.h"
+
+#ifdef _WIN32
+#include <direct.h>
+#define qot_getcwd _getcwd
+#else
+#include <unistd.h>
+#define qot_getcwd getcwd
+#endif
+
+namespace qotc {
+
+namespace {
+
+std::string joinPath(const std::string& dir, const std::string& rel) {
+    if (dir.empty()) return rel;
+    const char last = dir.back();
+    if (last == '/' || last == '\\') return dir + rel;
+    return dir + "/" + rel;
+}
+
+bool isAbsPath(const std::string& p) {
+    if (p.size() >= 2 && std::isalpha((unsigned char)p[0]) && p[1] == ':') return true;
+    return !p.empty() && (p[0] == '/' || p[0] == '\\');
+}
+
+std::string absolutePath(const std::string& p) {
+    if (isAbsPath(p)) return p;
+    char buf[4096];
+    if (!qot_getcwd(buf, sizeof(buf))) return p;
+    return joinPath(buf, p);
+}
+
+std::string dirName(const std::string& p) {
+    const size_t pos = p.find_last_of("/\\");
+    if (pos == std::string::npos) return ".";
+    if (pos == 0) return p.substr(0, 1);
+    return p.substr(0, pos);
+}
+
+std::string baseName(const std::string& p) {
+    const size_t pos = p.find_last_of("/\\");
+    return pos == std::string::npos ? p : p.substr(pos + 1);
+}
+
+std::string stem(const std::string& p) {
+    const size_t dot = p.find_last_of('.');
+    if (dot == std::string::npos) return p;
+    return p.substr(0, dot);
+}
+
+bool endsWith(const std::string& s, const char* suf) {
+    const size_t n = std::strlen(suf);
+    return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
+}
+
+// Python int(str) 的可解析性（numbercangetmaybe 的语义）。
+bool pyIntParseable(const std::string& s) {
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n && std::isspace((unsigned char)s[i])) i++;
+    if (i < n && (s[i] == '+' || s[i] == '-')) i++;
+    if (i >= n) return false;
+    const size_t digits = i;
+    while (i < n && std::isdigit((unsigned char)s[i])) i++;
+    if (i == digits) return false;
+    while (i < n && std::isspace((unsigned char)s[i])) i++;
+    return i == n;
+}
+
+std::string listRepr(const std::vector<std::string>& v) {
+    std::string s = "[";
+    for (size_t i = 0; i < v.size(); i++) {
+        if (i) s += ", ";
+        s += "'" + v[i] + "'";
+    }
+    s += "]";
+    return s;
+}
+
+bool contains(const std::vector<std::string>& v, const std::string& x) {
+    for (const std::string& s : v) {
+        if (s == x) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+Sema::Sema(Ast* ast, const std::string& baseDir, const std::string& sourceFile)
+    : ast_(ast), baseDir_(baseDir), sourceFile_(sourceFile) {
+    for (const auto& kv : builtinTypeHints()) {
+        VarInfo vi;
+        vi.kind = "builtin_function";
+        vi.readonly = true;
+        vi.type = "function";
+        vars_[kv.first] = std::move(vi);
+    }
+}
+
+std::optional<double> staticallyNumericValue(Ast* ast, uint32_t id);
+
+void Sema::collectTopLevelFuncs(uint32_t root) {
+    // 【S2 · 前向声明】顶层函数签名两遍制第一遍（主程序与模块单元同律）。
+    // 旧实现只在 moduleUnit 时预登记；主程序继承"先定义后使用"，与 AOT
+    // 的符号绑定 / 解释器的名字表不一致，且 require 内联后的合并单元里
+    // 顶层 var 会被"函数未定义/变量未定义"误报。现在单位内所有顶层函数
+    // 的名字与签名先行可见 —— 这是名字可见性，不是代码重排（顶层 var
+    // 的初始化顺序仍按书写顺序）。
+    const char* legacy = std::getenv("QOT_FWD_DECL");
+    if (legacy != nullptr && std::strcmp(legacy, "0") == 0) return;
+    const Node& n = ast_->nodeAt(root);
+    if (n.kind != NodeKind::Start || n.f[0].tag != Slot::Tag::List) return;
+    for (const Slot& s : ast_->listAt(n.f[0].idx)) {
+        if (s.tag != Slot::Tag::Node) continue;
+        const Node& st = ast_->nodeAt(s.idx);
+        if (st.kind != NodeKind::FuncDeclaration) continue;
+        const std::string name = ast_->strAt(st.f[1].idx);
+        auto existing = vars_.find(name);
+        if (existing != vars_.end()) {
+            // 已预登记（同名二次声明）或被内置/其它名字占用：
+            // 交给声明点的既有判据报"已重复定义"。
+            continue;
+        }
+        std::string rt = st.f[0].tag == Slot::Tag::Str
+                             ? ast_->strAt(st.f[0].idx)
+                             : "any";
+        if (endsWith(rt, "_t")) rt.resize(rt.size() - 2);
+        VarInfo vi;
+        vi.kind = "function";
+        vi.type = "function";
+        vi.returnType = rt;
+        vi.predecl = true;
+        if (st.f[2].tag == Slot::Tag::List) {
+            for (const Slot& ps : ast_->listAt(st.f[2].idx)) {
+                if (ps.tag == Slot::Tag::Str) vi.params.push_back(ast_->strAt(ps.idx));
+            }
+        }
+        vars_[name] = std::move(vi);
+    }
+}
+
+bool Sema::analyze(uint32_t root, bool moduleUnit) {
+    (void)moduleUnit;   // 两遍制对主程序/模块单元同律（保留签名以兼容调用面）
+    collectTopLevelFuncs(root);
+    visit(root);
+    return errors_.empty();
+}
+
+void Sema::setScoped(const std::string& name, VarInfo info) {
+    auto it = vars_.find(name);
+    UndoEntry e;
+    e.name = name;
+    if (it == vars_.end()) {
+        e.had = false;
+    } else {
+        e.had = true;
+        e.old = it->second;
+    }
+    undo_.push_back(std::move(e));
+    vars_[name] = std::move(info);
+}
+
+void Sema::endScope(size_t mark) {
+    while (undo_.size() > mark) {
+        UndoEntry& e = undo_.back();
+        if (e.had) {
+            vars_[e.name] = std::move(e.old);
+        } else {
+            vars_.erase(e.name);
+        }
+        undo_.pop_back();
+    }
+}
+
+void Sema::error(const std::string& msg, uint32_t nodeId) {
+    if (!warningEnabled_) return;
+    const uint32_t line = ast_->nodeAt(nodeId).line;
+    if (line > 0) {
+        errors_.push_back("语义错误: 行 " + std::to_string(line) + " - " + msg);
+    } else {
+        errors_.push_back("语义错误: " + msg);
+    }
+}
+
+void Sema::visitList(uint32_t listId) {
+    for (const Slot& s : ast_->listAt(listId)) {
+        if (s.tag == Slot::Tag::Node) visit(s.idx);
+    }
+}
+
+bool Sema::numberCanGetMaybe(uint32_t nodeId) {
+    const Node& n = ast_->nodeAt(nodeId);
+    if (n.nfields == 0) return false;
+    const Slot& f = n.f[0];
+    switch (f.tag) {
+        case Slot::Tag::Int:
+        case Slot::Tag::BigInt:
+        case Slot::Tag::Float:
+        case Slot::Tag::Bool:
+            return true;
+        case Slot::Tag::Str:
+            return pyIntParseable(ast_->strAt(f.idx));
+        default:
+            return false;
+    }
+}
+
+std::string Sema::visit(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    switch (n.kind) {
+        case NodeKind::Start:
+            visitList(n.f[0].idx);
+            return std::string();
+        case NodeKind::VarDeclaration: return visitVarDeclaration(id);
+        case NodeKind::ConstDeclaration: return visitConstDeclaration(id);
+        case NodeKind::Assignment: return visitAssignment(id);
+        case NodeKind::BinaryOp: return visitBinaryOp(id);
+        case NodeKind::Literal: return visitLiteral(id);
+        case NodeKind::Identifier: return visitIdentifier(id);
+        case NodeKind::Parenthesized:
+            return n.f[0].tag == Slot::Tag::Node ? visit(n.f[0].idx) : std::string();
+        case NodeKind::Array: return visitArray(id);
+        case NodeKind::FunctionCall: return visitFunctionCall(id);
+        case NodeKind::FunctionCallStatement:
+            return n.f[0].tag == Slot::Tag::Node ? visitFunctionCall(n.f[0].idx)
+                                                 : std::string();
+        case NodeKind::ArrayDeclaration: return visitArrayDeclaration(id);
+        case NodeKind::UnaryOp: return visitUnaryOp(id);
+        case NodeKind::IfStatement: return visitIfStatement(id);
+        case NodeKind::EifClause: return visitEifClause(id);
+        case NodeKind::ElseClause: return visitElseClause(id);
+        case NodeKind::ArrayIndex: return visitArrayIndex(id);
+        case NodeKind::ArrayIndexChain:
+            // Python 没有独立分派（落到 return None）。
+            return std::string();
+        case NodeKind::WhileStatement: return visitWhileStatement(id);
+        case NodeKind::FuncDeclaration: return visitFuncDeclaration(id);
+        case NodeKind::ForStatement: return visitForStatement(id);
+        case NodeKind::MethodCall: return visitMethodCall(id);
+        case NodeKind::MethodCallStatement:
+            return n.f[0].tag == Slot::Tag::Node ? visitMethodCall(n.f[0].idx)
+                                                 : std::string();
+        case NodeKind::RequireStatement: return visitRequireStatement(id);
+        case NodeKind::Dict: return visitDict(id);
+        case NodeKind::DictDeclaration: return visitDictDeclaration(id);
+        case NodeKind::DictEntry:
+            visit(n.f[0].idx);
+            visit(n.f[1].idx);
+            return std::string();
+        case NodeKind::FunctionRef: return visitFunctionRef(id);
+        case NodeKind::TryStatement: return visitTryStatement(id);
+        case NodeKind::ThrowStatement: return visitThrowStatement(id);
+        case NodeKind::LambdaExpr: return visitLambdaExpr(id);
+        case NodeKind::TernaryExpr: return visitTernaryExpr(id);
+        case NodeKind::ClassDeclaration: return visitClassDeclaration(id);
+        case NodeKind::MacroDeclaration: return visitMacroDeclaration(id);
+        case NodeKind::MacroCall: return visitMacroCall(id);
+        case NodeKind::MacroCallStatement:
+            // 复刻 Python 分派表的既有缺口：SemanticAnalyzer.visit 没有
+            // macro_call_statement 分支（语句位未定义宏由宏展开器兜底报
+            // [4000]，不在 sema 报）。
+            return std::string();
+        case NodeKind::FieldAccess: return visitFieldAccess(id);
+        case NodeKind::FieldAssignment: return visitFieldAssignment(id);
+        case NodeKind::ReturnStatement: return visitReturnStatement(id);
+        case NodeKind::Annotation: return visitAnnotation(id);
+        case NodeKind::StaticMethodCall: return visitStaticMethodCall(id);
+        case NodeKind::StaticMethodCallStatement:
+            return n.f[0].tag == Slot::Tag::Node ? visitStaticMethodCall(n.f[0].idx)
+                                                 : std::string();
+        case NodeKind::ArrayAssignment:
+            // 复刻 Python 分派表的缺口：没有 array_assignment 分支 →
+            // 整条语句（含右值）不做静态检查。
+            return std::string();
+        case NodeKind::StopStatement:
+        case NodeKind::ContinueStatement:
+            return std::string();
+        default:
+            return std::string();
+    }
+}
+
+std::string Sema::visitLiteral(uint32_t id) {
+    const Slot& v = ast_->nodeAt(id).f[0];
+    switch (v.tag) {
+        case Slot::Tag::Bool: return "boolean";
+        case Slot::Tag::Int:
+        case Slot::Tag::BigInt:
+        case Slot::Tag::Float: return "number";
+        case Slot::Tag::Str: return "string";
+        case Slot::Tag::Null: return "null";
+        case Slot::Tag::List: return "array";
+        default: return "unknown";
+    }
+}
+
+std::string Sema::visitIdentifier(uint32_t id) {
+    const std::string name = ast_->strAt(ast_->nodeAt(id).f[0].idx);
+    auto it = vars_.find(name);
+    if (it == vars_.end()) {
+        error("变量 '" + name + "' 未定义，请检查是否拼写错误或未声明", id);
+        return "unknown";
+    }
+    return it->second.type;
+}
+
+std::string Sema::visitVarDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    const std::string type =
+        n.f[1].tag == Slot::Tag::Node ? visit(n.f[1].idx) : std::string();
+    VarInfo vi;
+    vi.kind = "var";
+    vi.type = type.empty() ? "any" : type;
+    vars_[name] = std::move(vi);
+    return type;
+}
+
+std::string Sema::visitConstDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    const std::string type =
+        n.f[1].tag == Slot::Tag::Node ? visit(n.f[1].idx) : std::string();
+    if (vars_.count(name)) {
+        error("常量 '" + name + "' 已重复定义", id);
+        return type;
+    }
+    VarInfo vi;
+    vi.kind = "const";
+    vi.readonly = true;
+    vi.type = type.empty() ? "any" : type;
+    vars_[name] = std::move(vi);
+    return type;
+}
+
+std::string Sema::visitAssignment(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    const std::string type =
+        n.f[1].tag == Slot::Tag::Node ? visit(n.f[1].idx) : std::string();
+    auto it = vars_.find(name);
+    if (it == vars_.end()) {
+        error("变量 '" + name + "' 未定义", id);
+        return type;
+    }
+    if (it->second.readonly) {
+        error("不能修改常量 '" + name + "' 的值", id);
+    }
+    it->second.type = type.empty() ? "any" : type;
+    return type;
+}
+
+std::string Sema::visitBinaryOp(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string op = ast_->strAt(n.f[0].idx);
+    const uint32_t leftId = n.f[1].idx;
+    const uint32_t rightId = n.f[2].idx;
+    const std::string leftType =
+        n.f[1].tag == Slot::Tag::Node ? visit(leftId) : std::string();
+    const std::string rightType =
+        n.f[2].tag == Slot::Tag::Node ? visit(rightId) : std::string();
+
+    if (op == ">" || op == "<" || op == ">=" || op == "<=" || op == "==" || op == "!=") {
+        if (leftType != "number" && !numberCanGetMaybe(leftId)) {
+            if (leftType != "any") {
+                if (leftType != "boolean" && leftType != "string" && leftType != "null") {
+                    if (leftType != "object") {
+                        error("比较运算符 '" + op + "' 左边的操作数必须是数字类型，实际是 " +
+                                  leftType,
+                              id);
+                    }
+                }
+            }
+        }
+        if (rightType != "number" && !numberCanGetMaybe(rightId)) {
+            if (rightType != "any") {
+                if (rightType != "boolean" && rightType != "string" && rightType != "null") {
+                    if (rightType != "object") {
+                        error("比较运算符 '" + op + "' 右边的操作数必须是数字类型，实际是 " +
+                                  rightType,
+                              id);
+                    }
+                }
+            }
+        }
+        return "boolean";
+    }
+    if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+        if (leftType != "number" && !numberCanGetMaybe(leftId)) {
+            if (leftType != "array_known" && leftType != "string") {
+                if (!leftType.empty() && leftType != "any") {
+                    if (leftType != "object") {
+                        error("运算符 '" + op + "' 左边的操作数必须是数字类型，实际是 " +
+                                  leftType,
+                              id);
+                    }
+                }
+            }
+        }
+        if (rightType != "number" && !numberCanGetMaybe(rightId)) {
+            if (rightType != "array_known" && rightType != "string") {
+                if (!rightType.empty() && rightType != "any") {
+                    if (rightType != "object") {
+                        error("运算符 '" + op + "' 右边的操作数必须是数字类型，实际是 " +
+                                  rightType,
+                              id);
+                    }
+                }
+            }
+        }
+        return "number";
+    }
+    return leftType;
+}
+
+std::string Sema::visitArray(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag != Slot::Tag::List) return "array";
+    for (const Slot& e : ast_->listAt(n.f[0].idx)) {
+        if (e.tag == Slot::Tag::Node) visit(e.idx);
+    }
+    return "array";
+}
+
+std::string Sema::visitArrayDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    const Slot elements = n.f[1];
+    const uint32_t line = n.line;
+    // 复刻 visit_var_declaration(('var_declaration', name, ('array', elements, line), line))
+    const uint32_t arrId = ast_->add(NodeKind::Array, line);
+    ast_->set(arrId, 0, elements);
+    const uint32_t varId = ast_->add(NodeKind::VarDeclaration, line);
+    ast_->set(varId, 0, Slot::ofStr(ast_->intern(name)));
+    ast_->set(varId, 1, Slot::ofNode(arrId));
+    visitVarDeclaration(varId);
+    return "array";
+}
+
+std::string Sema::visitDict(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::List) {
+        for (const Slot& e : ast_->listAt(n.f[0].idx)) {
+            if (e.tag != Slot::Tag::Node) continue;
+            const Node& entry = ast_->nodeAt(e.idx);
+            if (entry.nfields >= 2) {
+                if (entry.f[0].tag == Slot::Tag::Node) visit(entry.f[0].idx);
+                if (entry.f[1].tag == Slot::Tag::Node) visit(entry.f[1].idx);
+            }
+        }
+    }
+    return "dict";
+}
+
+std::string Sema::visitDictDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    const Slot entries = n.f[1];
+    const uint32_t line = n.line;
+    const uint32_t dictId = ast_->add(NodeKind::Dict, line);
+    ast_->set(dictId, 0, entries);
+    const uint32_t varId = ast_->add(NodeKind::VarDeclaration, line);
+    ast_->set(varId, 0, Slot::ofStr(ast_->intern(name)));
+    ast_->set(varId, 1, Slot::ofNode(dictId));
+    visitVarDeclaration(varId);
+    return "dict";
+}
+
+std::string Sema::visitFunctionCall(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string funcName = ast_->strAt(n.f[0].idx);
+    std::vector<uint32_t> args;
+    if (n.f[1].tag == Slot::Tag::List) {
+        for (const Slot& a : ast_->listAt(n.f[1].idx)) {
+            if (a.tag == Slot::Tag::Node) args.push_back(a.idx);
+        }
+    }
+
+    if (!vars_.count(funcName) && !requireif_) {
+        error("函数 '" + funcName + "' 未定义", id);
+        return "any";
+    }
+
+    const auto& hints = builtinTypeHints();
+    auto hintIt = hints.find(funcName);
+    if (hintIt != hints.end()) {
+        const BuiltinHint& h = hintIt->second;
+        if (h.argc != -1 && (int)args.size() != h.argc) {
+            error("函数 '" + funcName + "' 需要 " + std::to_string(h.argc) +
+                      " 个参数，但传入了 " + std::to_string(args.size()) + " 个",
+                  id);
+            fatal_ = true;
+        }
+        for (size_t i = 0; i < args.size(); i++) {
+            const std::string argType = visit(args[i]);
+            if (!contains(h.args, "any") && !contains(h.args, argType)) {
+                error("函数 '" + funcName + "' 的第 " + std::to_string(i + 1) +
+                          " 个参数类型错误：预期 " + listRepr(h.args) + "，但得到 " +
+                          argType,
+                      id);
+            }
+        }
+        return h.ret;
+    }
+
+    auto it = vars_.find(funcName);
+    if (it == vars_.end()) return "any";
+    if (it->second.kind == "class") {
+        auto clsIt = classes_.find(funcName);
+        if (clsIt != classes_.end()) {
+            auto initIt = clsIt->second.methods.find("init");
+            if (initIt != clsIt->second.methods.end()) {
+                const size_t want = initIt->second.first.size();
+                if (want != args.size()) {
+                    error("构造 " + funcName + "() 需要 " + std::to_string(want) +
+                              " 个参数（init），但传入了 " + std::to_string(args.size()) +
+                              " 个",
+                          id);
+                    fatal_ = true;
+                }
+            }
+        }
+        for (uint32_t a : args) visit(a);
+        return "object";
+    }
+    if (it->second.kind != "function") {
+        for (uint32_t a : args) visit(a);
+        return "any";
+    }
+    return it->second.returnType;
+}
+
+std::string Sema::visitFunctionRef(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string name = ast_->strAt(n.f[0].idx);
+    if (!vars_.count(name)) {
+        error("函数引用 '" + name + "' 未定义", id);
+        return "any";
+    }
+    return "function_ref";
+}
+
+std::string Sema::visitUnaryOp(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string op = ast_->strAt(n.f[0].idx);
+    const uint32_t exprId = n.f[1].idx;
+    if (op == "UMINUS") {
+        const std::string exprType =
+            n.f[1].tag == Slot::Tag::Node ? visit(exprId) : std::string();
+        if (exprType != "number" && !numberCanGetMaybe(exprId)) {
+            error("一元负号不能用于 " + exprType + " 类型", id);
+        }
+        return "number";
+    }
+    if (op == "NOT") {
+        if (n.f[1].tag == Slot::Tag::Node) visit(exprId);
+        return "boolean";
+    }
+    error("未知一元运算符: " + op, id);
+    return "unknown";
+}
+
+std::string Sema::visitIfStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    if (n.f[1].tag == Slot::Tag::List) visitList(n.f[1].idx);
+    if (n.f[2].tag == Slot::Tag::List) visitList(n.f[2].idx);
+    if (n.f[3].tag == Slot::Tag::Node) visit(n.f[3].idx);
+    return std::string();
+}
+
+std::string Sema::visitEifClause(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string condType =
+        n.f[0].tag == Slot::Tag::Node ? visit(n.f[0].idx) : std::string();
+    if (condType != "number" && condType != "boolean") {
+        error("eif条件表达式必须是布尔类型，实际是 " + condType, id);
+    }
+    if (n.f[1].tag == Slot::Tag::List) visitList(n.f[1].idx);
+    return std::string();
+}
+
+std::string Sema::visitElseClause(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::List) visitList(n.f[0].idx);
+    return std::string();
+}
+
+std::string Sema::visitWhileStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string condType =
+        n.f[0].tag == Slot::Tag::Node ? visit(n.f[0].idx) : std::string();
+    if (condType != "number" && condType != "boolean") {
+        error("while条件表达式必须是布尔类型，实际是 " + condType, id);
+    }
+    if (n.f[1].tag == Slot::Tag::List) visitList(n.f[1].idx);
+    return std::string();
+}
+
+std::string Sema::visitArrayIndex(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string varName = ast_->strAt(n.f[0].idx);
+    const uint32_t indexId = n.f[1].idx;
+    // 复刻 self.visit(('identifier', var_name))：构造临时 identifier 节点。
+    std::string varType;
+    auto it = vars_.find(varName);
+    if (it != vars_.end()) {
+        varType = it->second.type;
+    } else {
+        varType = "unknown";
+        error("变量 '" + varName + "' 未定义，请检查是否拼写错误或未声明", id);
+    }
+    if (varType == "dict") {
+        const std::string indexType =
+            n.f[1].tag == Slot::Tag::Node ? visit(indexId) : std::string();
+        if (indexType != "string" && indexType != "any") {
+            error("字典键必须是字符串类型，实际是 " + indexType, id);
+        }
+        return "any";
+    }
+    if (varType == "array") {
+        const std::string indexType =
+            n.f[1].tag == Slot::Tag::Node ? visit(indexId) : std::string();
+        if (indexType != "number" && indexType != "any") {
+            error("数组索引必须是数字类型，实际是 " + indexType, id);
+        }
+        return "array_known";
+    }
+    if (varType == "any") return "any";
+    if (varType == "string") return "string";
+    return "unknown";
+}
+
+std::string Sema::visitForStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string varName = ast_->strAt(n.f[0].idx);
+    if (vars_.count(varName)) {
+        error("循环变量 '" + varName + "' 已定义", id);
+    }
+    if (n.f[1].tag == Slot::Tag::Node) {
+        const Node& range = ast_->nodeAt(n.f[1].idx);
+        if (range.kind == NodeKind::RangeExpr) {
+            const std::string startType =
+                range.f[0].tag == Slot::Tag::Node ? visit(range.f[0].idx) : std::string();
+            const std::string endType =
+                range.f[1].tag == Slot::Tag::Node ? visit(range.f[1].idx) : std::string();
+            if (range.f[2].tag == Slot::Tag::Node) {
+                checkForStep(range.f[2].idx, id, false);
+                visit(range.f[2].idx);
+            }
+            if (startType != "number" && startType != "any") {
+                error("for 区间起点必须是数字，实际是 " + startType, id);
+            }
+            if (endType != "number" && endType != "any") {
+                error("for 区间终点必须是数字，实际是 " + endType, id);
+            }
+        } else if (range.kind == NodeKind::SteppedExpr) {
+            const std::string baseType =
+                range.f[0].tag == Slot::Tag::Node ? visit(range.f[0].idx) : std::string();
+            if (range.f[1].tag == Slot::Tag::Node) {
+                checkForStep(range.f[1].idx, id, true);
+                visit(range.f[1].idx);
+            }
+            if (baseType != "number" && baseType != "array" && baseType != "string" &&
+                baseType != "dict" && baseType != "null" && baseType != "boolean" &&
+                baseType != "any" && baseType != "object") {
+                error("for 循环的 range 必须是数字/数组/字符串/字典，实际是 " + baseType,
+                      id);
+            }
+        } else {
+            const std::string rangeType = visit(n.f[1].idx);
+            if (rangeType != "number" && rangeType != "array" && rangeType != "string" &&
+                rangeType != "dict" && rangeType != "null" && rangeType != "boolean" &&
+                rangeType != "any" && rangeType != "object") {
+                error("for循环的range必须是数字/数组/字符串/字典，实际是 " + rangeType,
+                      id);
+            }
+        }
+    }
+    const size_t mark = beginScope();
+    VarInfo loopVar;
+    loopVar.kind = "loop_var";
+    loopVar.type = "any";
+    setScoped(varName, std::move(loopVar));
+    if (n.f[2].tag == Slot::Tag::List) visitList(n.f[2].idx);
+    endScope(mark);
+    return std::string();
+}
+
+void Sema::checkForStep(uint32_t stepId, uint32_t nodeId, bool seqForm) {
+    const auto v = staticallyNumericValue(ast_, stepId);
+    if (!v) {
+        error("for 的 by 步长必须是编译期数字字面量（动态步长请用 loop 循环自行控制）",
+              nodeId);
+        fatal_ = true;
+        return;
+    }
+    if (*v == 0) {
+        error("for 的 by 步长不能为 0（半开区间下 by 0 是死循环/空转 bug）", nodeId);
+        fatal_ = true;
+        return;
+    }
+    if (seqForm && std::floor(*v) != *v) {
+        error("序列迭代的 by 步长必须是整数（下标跳步）；小数步长仅区间形态允许",
+              nodeId);
+        fatal_ = true;
+    }
+}
+
+std::string Sema::visitFuncDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    std::string returnType = ast_->strAt(n.f[0].idx);
+    const std::string funcName = ast_->strAt(n.f[1].idx);
+    // 【S2】命中预登记条目 = 这就是签名表里第一次声明的落点 → 不算重复；
+    // 若条目已被 var/其它函数覆盖（predecl 已为 false）→ 照旧报重复。
+    auto preIt = vars_.find(funcName);
+    if (preIt != vars_.end() && preIt->second.predecl) {
+        preIt->second.predecl = false;
+    } else if (preIt != vars_.end()) {
+        error("函数 '" + funcName + "' 已重复定义", id);
+    }
+    if (endsWith(returnType, "_t")) returnType.resize(returnType.size() - 2);
+
+    VarInfo vi;
+    vi.kind = "function";
+    vi.type = "function";
+    vi.returnType = returnType;
+    if (n.f[2].tag == Slot::Tag::List) {
+        for (const Slot& ps : ast_->listAt(n.f[2].idx)) {
+            if (ps.tag == Slot::Tag::Str) vi.params.push_back(ast_->strAt(ps.idx));
+        }
+    }
+    vars_[funcName] = std::move(vi);  // 函数名保留（体内递归可见）
+
+    const size_t mark = beginScope();
+    if (n.f[2].tag == Slot::Tag::List) {
+        for (const Slot& ps : ast_->listAt(n.f[2].idx)) {
+            if (ps.tag != Slot::Tag::Str) continue;
+            VarInfo p;
+            p.kind = "param";
+            p.type = "any";
+            setScoped(ast_->strAt(ps.idx), std::move(p));
+        }
+    }
+    fnDepth_++;
+    m4Stack_.emplace_back(std::string(), std::string());
+    if (n.f[3].tag == Slot::Tag::List) visitList(n.f[3].idx);
+    m4Stack_.pop_back();
+    fnDepth_--;
+    endScope(mark);
+    return "function";
+}
+
+std::string Sema::visitMethodCall(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    if (n.f[2].tag == Slot::Tag::List) {
+        for (const Slot& a : ast_->listAt(n.f[2].idx)) {
+            if (a.tag == Slot::Tag::Node) visit(a.idx);
+        }
+    }
+    return "any";
+}
+
+void Sema::checkModuleMember(const Slot& left, const std::string& member, const Slot& args,
+                             uint32_t nodeId) {
+    if (left.tag != Slot::Tag::Node) return;
+    const Node& ln = ast_->nodeAt(left.idx);
+    if (ln.kind != NodeKind::Identifier) return;
+    const std::string modName = ast_->strAt(ln.f[0].idx);
+    auto it = vars_.find(modName);
+    if (it == vars_.end() || it->second.kind != "module") return;
+    auto funcsIt = moduleFuncs_.find(modName);
+    if (funcsIt == moduleFuncs_.end() || funcsIt->second.empty()) return;
+    auto fn = funcsIt->second.find(member);
+    if (fn == funcsIt->second.end()) {
+        error("模块 '" + modName + "' 没有成员 '" + member + "'", nodeId);
+        return;
+    }
+    int nArgs = 0;
+    if (args.tag == Slot::Tag::List) nArgs = (int)ast_->listAt(args.idx).size();
+    if (fn->second != nArgs) {
+        error("模块函数 '" + modName + "##" + member + "' 需要 " +
+                  std::to_string(fn->second) + " 个参数，但传入了 " +
+                  std::to_string(nArgs) + " 个",
+              nodeId);
+    }
+}
+
+std::string Sema::visitStaticMethodCall(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string methodName = ast_->strAt(n.f[1].idx);
+    const std::string leftType =
+        n.f[0].tag == Slot::Tag::Node ? visit(n.f[0].idx) : std::string();
+    if (leftType != "dict" && leftType != "module" && leftType != "any") {
+        error("左值不是模块或字典，无法调用成员 '" + methodName + "'", id);
+    }
+    checkModuleMember(n.f[0], methodName, n.f[2], id);
+    if (n.f[2].tag == Slot::Tag::List) {
+        for (const Slot& a : ast_->listAt(n.f[2].idx)) {
+            if (a.tag == Slot::Tag::Node) visit(a.idx);
+        }
+    }
+    return "any";
+}
+
+std::string Sema::visitRequireStatement(uint32_t id) {
+    const std::string libName = ast_->strAt(ast_->nodeAt(id).f[0].idx);
+    const std::string moduleName = stem(baseName(libName));
+    registerModuleUnit(moduleName, libName);
+    VarInfo vi;
+    vi.kind = "module";
+    vi.readonly = true;
+    vi.type = "module";
+    vars_[moduleName] = std::move(vi);
+    requireif_ = false;
+    return "module";
+}
+
+std::string Sema::resolveModulePath(const std::string& libName) const {
+    if (isAbsPath(libName)) return libName;
+    const std::string base = baseDir_.empty() ? "." : baseDir_;
+    return joinPath(base, libName);
+}
+
+void Sema::registerModuleUnit(const std::string& moduleName, const std::string& libName) {
+    if (moduleFuncs_.count(moduleName) || moduleLoading_.count(moduleName)) return;
+    if (!endsWith(libName, ".qot")) {
+        moduleFuncs_[moduleName] = {};
+        return;
+    }
+    // 复刻 Python 的既有缺口：_register_module_unit 用
+    // `isinstance(mast, list)` 判断解析结果，而 QotPlyParser.parse 返回的是
+    // `('start', [...], 0)` 元组 —— 永远 False。因此模块函数面恒为空、
+    // require 不递归解析（`mod##fn` 的成员检查退化为放行）。
+    // 设置 QOT_SEMA_MODULE_CHECK=1 可启用真实登记（行为比 Python 严格，
+    // 会报 Python 不报的模块成员错误；默认关闭以保证逐位一致）。
+    if (std::getenv("QOT_SEMA_MODULE_CHECK") == nullptr) {
+        moduleFuncs_[moduleName] = {};
+        return;
+    }
+    const std::string path = resolveModulePath(libName);
+    std::FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) {
+        moduleFuncs_[moduleName] = {};
+        return;
+    }
+    std::fclose(fp);
+
+    moduleLoading_.insert(moduleName);
+    try {
+        SourceFile src;
+        Diag err;
+        if (!src.load(path, &err)) {
+            moduleFuncs_[moduleName] = {};
+            moduleLoading_.erase(moduleName);
+            return;
+        }
+        Ast tmp;
+        Parser parser(src, &tmp);
+        // 模块语法错误：Python 侧是 SystemExit（不被 except Exception 捕获）→
+        // 整个编译失败。这里同样让 CompileError 传播。
+        const uint32_t root = parser.parseProgram();
+        std::unordered_map<std::string, int> funcs;
+        std::vector<std::string> reqs;
+        const Node& rn = tmp.nodeAt(root);
+        if (rn.f[0].tag == Slot::Tag::List) {
+            for (const Slot& s : tmp.listAt(rn.f[0].idx)) {
+                if (s.tag != Slot::Tag::Node) continue;
+                const Node& st = tmp.nodeAt(s.idx);
+                if (st.kind == NodeKind::FuncDeclaration) {
+                    int argc = 0;
+                    if (st.f[2].tag == Slot::Tag::List) {
+                        argc = (int)tmp.listAt(st.f[2].idx).size();
+                    }
+                    funcs[tmp.strAt(st.f[1].idx)] = argc;
+                } else if (st.kind == NodeKind::RequireStatement) {
+                    reqs.push_back(tmp.strAt(st.f[0].idx));
+                }
+            }
+        }
+        moduleFuncs_[moduleName] = funcs;
+        const std::string savedBase = baseDir_;
+        baseDir_ = dirName(absolutePath(path));
+        for (const std::string& dep : reqs) {
+            registerModuleUnit(stem(baseName(dep)), dep);
+        }
+        baseDir_ = savedBase;
+    } catch (const CompileError&) {
+        moduleLoading_.erase(moduleName);
+        throw;
+    } catch (...) {
+        moduleFuncs_[moduleName] = {};
+    }
+    moduleLoading_.erase(moduleName);
+}
+
+std::string Sema::visitTryStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::List) visitList(n.f[0].idx);
+    if (n.f[2].tag == Slot::Tag::List) {
+        const size_t mark = beginScope();
+        if (n.f[1].tag == Slot::Tag::Str) {
+            VarInfo vi;
+            vi.kind = "var";
+            vi.type = "any";
+            setScoped(ast_->strAt(n.f[1].idx), std::move(vi));
+        }
+        visitList(n.f[2].idx);
+        endScope(mark);
+    }
+    return std::string();
+}
+
+std::string Sema::visitThrowStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    return std::string();
+}
+
+std::string Sema::visitLambdaExpr(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const size_t mark = beginScope();
+    if (n.f[0].tag == Slot::Tag::List) {
+        for (const Slot& ps : ast_->listAt(n.f[0].idx)) {
+            if (ps.tag != Slot::Tag::Str) continue;
+            VarInfo vi;
+            vi.kind = "param";
+            vi.type = "any";
+            setScoped(ast_->strAt(ps.idx), std::move(vi));
+        }
+    }
+    fnDepth_++;
+    m4Stack_.emplace_back(std::string(), std::string());
+    std::string result;
+    if (n.f[1].tag == Slot::Tag::Node) result = visit(n.f[1].idx);
+    m4Stack_.pop_back();
+    fnDepth_--;
+    endScope(mark);
+    return result.empty() ? "function" : result;
+}
+
+std::string Sema::visitTernaryExpr(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    const std::string tType =
+        n.f[1].tag == Slot::Tag::Node ? visit(n.f[1].idx) : std::string();
+    const std::string eType =
+        n.f[2].tag == Slot::Tag::Node ? visit(n.f[2].idx) : std::string();
+    if (tType == eType && !tType.empty() && tType != "unknown") return tType;
+    return "any";
+}
+
+void Sema::checkMethodBody(const std::string& cname, const std::string& mname,
+                           const std::vector<std::string>& params, uint32_t bodyListId,
+                           uint32_t /*nodeId*/) {
+    const size_t mark = beginScope();
+    VarInfo self;
+    self.kind = "param";
+    self.type = "object";
+    setScoped("this", std::move(self));
+    for (const std::string& p : params) {
+        VarInfo vi;
+        vi.kind = "param";
+        vi.type = "any";
+        setScoped(p, std::move(vi));
+    }
+    m4Stack_.emplace_back(cname, mname);
+    visitList(bodyListId);
+    m4Stack_.pop_back();
+    endScope(mark);
+}
+
+std::string Sema::visitClassDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string cname = ast_->strAt(n.f[0].idx);
+    if (fnDepth_ > 0) {
+        error("class 声明仅限顶层（当前在函数体内）：'" + cname + "'", id);
+        fatal_ = true;
+        return std::string();
+    }
+    if (vars_.count(cname) || classes_.count(cname)) {
+        error("类 '" + cname + "' 已定义（类名与函数/变量共享命名面）", id);
+        fatal_ = true;
+        return std::string();
+    }
+    ClassInfo info;
+    if (n.f[1].tag != Slot::Tag::List) {
+        classes_[cname] = info;
+        return "object";
+    }
+    const std::vector<Slot>& members = ast_->listAt(n.f[1].idx);
+    for (const Slot& ms : members) {
+        if (ms.tag != Slot::Tag::Node) continue;
+        const Node& m = ast_->nodeAt(ms.idx);
+        if (m.kind == NodeKind::Field) {
+            const std::string fname = ast_->strAt(m.f[0].idx);
+            if (contains(info.fields, fname)) {
+                error("类 '" + cname + "' 的字段 '" + fname + "' 重复声明", id);
+                fatal_ = true;
+                continue;
+            }
+            info.fields.push_back(fname);
+            if (m.f[1].tag == Slot::Tag::Node) visit(m.f[1].idx);
+        } else if (m.kind == NodeKind::Method) {
+            const std::string mname = ast_->strAt(m.f[1].idx);
+            if (info.methods.count(mname) || contains(info.fields, mname)) {
+                error("类 '" + cname + "' 的成员 '" + mname + "' 重复声明", id);
+                fatal_ = true;
+                continue;
+            }
+            std::vector<std::string> params;
+            if (m.f[2].tag == Slot::Tag::List) {
+                for (const Slot& ps : ast_->listAt(m.f[2].idx)) {
+                    if (ps.tag == Slot::Tag::Str) params.push_back(ast_->strAt(ps.idx));
+                }
+            }
+            uint32_t bodyList = m.f[3].tag == Slot::Tag::List ? m.f[3].idx : UINT32_MAX;
+            info.methods[mname] = std::make_pair(params, bodyList);
+        }
+    }
+    classes_[cname] = std::move(info);
+    VarInfo vi;
+    vi.kind = "class";
+    vi.readonly = true;
+    vi.type = "object";
+    vars_[cname] = std::move(vi);
+
+    // 方法体检查（this 为隐式首参；init 禁 return）
+    for (const Slot& ms : members) {
+        if (ms.tag != Slot::Tag::Node) continue;
+        const Node& m = ast_->nodeAt(ms.idx);
+        if (m.kind != NodeKind::Method) continue;
+        const std::string mname = ast_->strAt(m.f[1].idx);
+        auto it = classes_[cname].methods.find(mname);
+        if (it == classes_[cname].methods.end()) continue;
+        if (it->second.second == UINT32_MAX) continue;
+        checkMethodBody(cname, mname, it->second.first, it->second.second, id);
+    }
+    return "object";
+}
+
+std::string Sema::visitMacroDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string mname = ast_->strAt(n.f[0].idx);
+    if (fnDepth_ > 0) {
+        error("macro 声明仅限顶层（当前在函数体内）：'" + mname + "'", id);
+        fatal_ = true;
+        return std::string();
+    }
+    if (macroNames_.count(mname)) {
+        error("宏 '" + mname + "' 已定义（宏名不可重复定义）", id);
+        fatal_ = true;
+        return std::string();
+    }
+    std::vector<std::string> params;
+    if (n.f[1].tag == Slot::Tag::List) {
+        for (const Slot& ps : ast_->listAt(n.f[1].idx)) {
+            if (ps.tag == Slot::Tag::Str) params.push_back(ast_->strAt(ps.idx));
+        }
+    }
+    macroNames_[mname] = (int)params.size();
+
+    const size_t mark = beginScope();
+    for (const std::string& p : params) {
+        VarInfo vi;
+        vi.kind = "param";
+        vi.type = "any";
+        setScoped(p, std::move(vi));
+    }
+    if (n.f[2].tag == Slot::Tag::List) visitList(n.f[2].idx);
+    endScope(mark);
+    return "any";
+}
+
+std::string Sema::visitMacroCall(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string mname = ast_->strAt(n.f[0].idx);
+    macroNames_.emplace("swap", 2);
+    macroNames_.emplace("unless", 2);
+    if (!macroNames_.count(mname)) {
+        error("宏 '" + mname + "' 未定义（name!() 调用只解析编译期宏）", id);
+        fatal_ = true;
+        return "any";
+    }
+    if (n.f[1].tag == Slot::Tag::List) {
+        for (const Slot& a : ast_->listAt(n.f[1].idx)) {
+            if (a.tag == Slot::Tag::Node) visit(a.idx);
+        }
+    }
+    if (n.f[2].tag == Slot::Tag::List) visitList(n.f[2].idx);
+    return "any";
+}
+
+std::string Sema::visitFieldAccess(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    return "any";
+}
+
+std::string Sema::visitFieldAssignment(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (n.f[0].tag == Slot::Tag::Node) visit(n.f[0].idx);
+    if (n.f[2].tag == Slot::Tag::Node) visit(n.f[2].idx);
+    return "any";
+}
+
+std::string Sema::visitReturnStatement(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    if (!m4Stack_.empty() && m4Stack_.back().second == "init") {
+        error("init（构造器）体内不能使用 return —— 构造恒返回对象本身", id);
+        fatal_ = true;
+        return std::string();
+    }
+    if (n.f[0].tag == Slot::Tag::Node) return visit(n.f[0].idx);
+    return std::string();
+}
+
+std::string Sema::visitAnnotation(uint32_t id) {
+    const std::string content = ast_->strAt(ast_->nodeAt(id).f[0].idx);
+    if (content == "rule::nowarning") warningEnabled_ = false;
+    return "annotation";
+}
+
+// ---------------------------------------------------------------- 常量求值
+std::optional<double> staticallyNumericValue(Ast* ast, uint32_t id) {
+    const Node& n = ast->nodeAt(id);
+    if (n.kind == NodeKind::Literal) {
+        const Slot& v = n.f[0];
+        if (v.tag == Slot::Tag::Int) return (double)v.ival;
+        if (v.tag == Slot::Tag::BigInt)
+            return std::strtod(ast->strAt(v.idx).c_str(), nullptr);
+        if (v.tag == Slot::Tag::Float) return v.fval;
+        return std::nullopt;
+    }
+    if (n.kind == NodeKind::Parenthesized) {
+        return n.f[0].tag == Slot::Tag::Node ? staticallyNumericValue(ast, n.f[0].idx)
+                                             : std::nullopt;
+    }
+    if (n.kind == NodeKind::UnaryOp) {
+        const std::string op = ast->strAt(n.f[0].idx);
+        if (op != "UMINUS") return std::nullopt;
+        if (n.f[1].tag != Slot::Tag::Node) return std::nullopt;
+        const auto v = staticallyNumericValue(ast, n.f[1].idx);
+        if (!v) return std::nullopt;
+        return -*v;
+    }
+    if (n.kind == NodeKind::BinaryOp) {
+        const std::string op = ast->strAt(n.f[0].idx);
+        if (op != "+" && op != "-" && op != "*" && op != "/" && op != "%" && op != "^")
+            return std::nullopt;
+        if (n.f[1].tag != Slot::Tag::Node || n.f[2].tag != Slot::Tag::Node)
+            return std::nullopt;
+        const auto a = staticallyNumericValue(ast, n.f[1].idx);
+        const auto b = staticallyNumericValue(ast, n.f[2].idx);
+        if (!a || !b) return std::nullopt;
+        if (op == "+") return *a + *b;
+        if (op == "-") return *a - *b;
+        if (op == "*") return *a * *b;
+        if (op == "/") {
+            if (*b == 0.0) return std::nullopt;
+            return *a / *b;
+        }
+        if (op == "%") {
+            if (*b == 0.0) return std::nullopt;
+            return std::fmod(*a, *b);
+        }
+        return std::pow(*a, *b);
+    }
+    return std::nullopt;
+}
+
+}  // namespace qotc

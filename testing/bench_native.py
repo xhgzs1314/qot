@@ -119,7 +119,7 @@ def _load(key, category, unit, n, note, **kw):
         'lang_n': kw.pop('lang_n', None),
         'expect': kw.pop('expect', 'ok'),
         # verify_skip_vm：原为「VM 冻结不实现闭包/异常」的逐个负载豁免，
-        # 【 用户裁决：VM 线彻底弃管（不碰/不测/其报错不管）】→
+     
         # 默认全局 True：四方差分一律退化为三方（native/interp/py/php）。
         # 保留 QOT_VM_SUITE=1 逃生开关供考古比对。
         'verify_skip_vm': kw.pop('verify_skip_vm',

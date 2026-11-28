@@ -51,7 +51,9 @@ __all__ = [
 
 # 语义版本：任何"影响产物但没被 key 组件覆盖"的发射器/链接布局变化都必须
 # bump 它（宁可多 bump 造成无害 miss，不可少 bump 造成假命中）。
-SEMANTIC_VERSION = 'qot-ci/1'
+# P6（2026-11-24）：'qot-ci/2' —— 生产编译器换 qotc（QOT_COMPILER=cpp 默认），
+# 产物口径整体换代 + key 组件新增 qotc_bin_hash，全量缓存一次性换血。
+SEMANTIC_VERSION = 'qot-ci/2'
 
 # K2 · 18 个 QOT_NO_* / QOT_UNSAFE_INDEX 开关全集（_dbg_switches.py 同源）。
 # 它们都会改变生成的 C 文本（间接也进 key），显式登记是为了 --explain 能
@@ -67,10 +69,20 @@ QOT_NO_SWITCHES = (
     'QOT_NO_TGUARD', 'QOT_NO_FAST_SJ',
     # FE4（2026-11-04）：native f 域寄存器分配回落（lir_native.py 自检）
     'QOT_NO_FRA',
+    # S2（2026-11-27）：前向声明关闭（退回"先定义后使用"）。只影响 sema
+    # 诊断与解释器的名字可见性，不改发射文本；登记进指纹是为了 --explain
+    # 能指认双态（A/B 归因时两侧不会共用同一 key）。
+    'QOT_FWD_DECL',
+    # S3（2026-11-27）：数值模型回退 —— 关闭 VT_INT 产生（字面量一律 double，
+    # 输出回到 6 位小数）。**会改发射文本与产物**，必须进 key。
+    'QOT_NUM_LEGACY',
 )
 
 # 影响 AOT 前端语义的源文件清单（L2 前端缓存 key 的一部分；改一个文件 =
 # 全体 miss，宁可错杀）。builtins.toml 单列（内容 hash 进 key）。
+# P6：QOT_COMPILER=cpp（默认）时前端是 qotc，管线指纹改用 C++ 源码树
+# （QOTC_FRONTEND_SOURCES）+ qotc.exe 二进制 hash；本清单仅在
+# QOT_COMPILER=py 回退时作为指纹口径（Python 链的缓存自成一系）。
 PIPELINE_FILES = (
     'grammar.py', 'token_char.py', 'astcomopt.py', 'bytecode.py',
     'builtin_func.py', 'require_inliner.py', 'error_system.py',
@@ -81,10 +93,36 @@ PIPELINE_FILES = (
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
+# qotc 前端的管线指纹口径：C++ 源码树（改任何一个 = 前端缓存全体 miss，
+# 二进制是否重编由 qotc_bin_hash 组件兜底——两道锁，杜绝「改了源忘重编」
+# 的静默错编窗口）。
+QOTC_FRONTEND_SOURCES = (
+    'qotc/src/common.cpp', 'qotc/src/lexer.cpp', 'qotc/src/ast.cpp',
+    'qotc/src/parser.cpp', 'qotc/src/builtins.cpp', 'qotc/src/builtins_gen.cpp',
+    'qotc/src/sema.cpp', 'qotc/src/inliner.cpp', 'qotc/src/macro.cpp',
+    'qotc/src/proto.cpp', 'qotc/src/astopt.cpp', 'qotc/src/bytecode.cpp',
+    'qotc/src/qtc.cpp', 'qotc/src/lir.cpp', 'qotc/src/lir2.cpp',
+    'qotc/src/lir_passes.cpp', 'qotc/src/pass_ssa.cpp',
+    'qotc/src/pass_arena.cpp', 'qotc/src/lower.cpp', 'qotc/src/cgen.cpp',
+    'qotc/src/cgen_flow.cpp', 'qotc/src/cgen_fuse.cpp', 'qotc/src/cgen_fast.cpp',
+    'qotc/src/cgen_out.cpp', 'qotc/src/native.cpp', 'qotc/src/cli_main.cpp',
+    'qotc/include/qotc/common.h', 'qotc/include/qotc/lexer.h',
+    'qotc/include/qotc/ast.h', 'qotc/include/qotc/parser.h',
+    'qotc/include/qotc/builtins.h', 'qotc/include/qotc/sema.h',
+    'qotc/include/qotc/inliner.h', 'qotc/include/qotc/macro.h',
+    'qotc/include/qotc/proto.h', 'qotc/include/qotc/astopt.h',
+    'qotc/include/qotc/bytecode.h', 'qotc/include/qotc/lir.h',
+    'qotc/include/qotc/lir2.h', 'qotc/include/qotc/lir_passes.h',
+    'qotc/include/qotc/lower.h', 'qotc/include/qotc/cgen.h',
+    'qotc/include/qotc/native.h',
+)
+
 _STAT_LOCK = threading.Lock()
 _COMPILER_ID = None
 _SWITCH_FP = None
 _PIPELINE_FP = None
+_QOTC_PATH = None
+_QOTC_BIN_HASH = None
 
 
 class CacheDisabled(Exception):
@@ -192,22 +230,72 @@ def switch_fingerprint() -> dict:
     return dict(_SWITCH_FP)
 
 
+def qotc_path():
+    """qotc/qotc.exe 路径（进程内缓存）；不存在返回 None（自动回落 Python）。"""
+    global _QOTC_PATH
+    if _QOTC_PATH is None:
+        p = os.path.join(_HERE, 'qotc', 'qotc.exe')
+        _QOTC_PATH = p if os.path.exists(p) else ''
+    return _QOTC_PATH or None
+
+
+def compiler_is_cpp() -> bool:
+    """P6 生产口径：QOT_COMPILER != 'py' 且 qotc.exe 在场。"""
+    return (os.environ.get('QOT_COMPILER', 'cpp') != 'py'
+            and qotc_path() is not None)
+
+
+def qotc_bin_hash() -> str:
+    """qotc.exe 内容 hash（P6 key 组件 `qotc_bin_hash`；二进制不在场='absent'）。
+
+    这是「改了 C++ 源忘了 build」的最后一道锁：源码树指纹会变（miss），
+    但旧二进制仍产旧产物——二进制 hash 一并进 key 后，重编前后 key 必然
+    不同，旧条目自然孤儿化，不会出现"新 key 命中旧产物"的静默错编。
+    """
+    global _QOTC_BIN_HASH
+    if _QOTC_BIN_HASH is None:
+        p = qotc_path()
+        _QOTC_BIN_HASH = file_hash(p) if p else 'absent'
+    return _QOTC_BIN_HASH
+
+
 def pipeline_fingerprint() -> str:
-    """前端/中端源文件指纹（L2 用）。任何管线源变化 → 前端缓存全体 miss。"""
+    """前端/中端管线指纹（L2 用）。任何管线源变化 → 前端缓存全体 miss。
+
+    P6 起：
+      * QOT_COMPILER=cpp（默认，qotc.exe 在场）→ 指纹 = C++ 源码树
+        （QOTC_FRONTEND_SOURCES）+ qotc.exe 二进制 hash（防"改源未重编"）；
+      * QOT_COMPILER=py 或 qotc 缺失 → 既有 Python 管线清单（回退链的
+        缓存自成一体，与 cpp 口径互不可见）。
+    """
     global _PIPELINE_FP
     if _PIPELINE_FP is None:
         h = hashlib.sha256()
         h.update(SEMANTIC_VERSION.encode('utf-8'))
-        for rel in PIPELINE_FILES:
-            p = os.path.join(_HERE, rel)
-            if os.path.exists(p):
-                h.update(rel.encode('utf-8'))
-                h.update(b'\0')
-                h.update(file_hash(p).encode('ascii'))
-                h.update(b'\0')
-            else:
-                h.update(rel.encode('utf-8'))
-                h.update(b'\0absent\0')
+        if compiler_is_cpp():
+            h.update(b'cppfront\0')
+            for rel in QOTC_FRONTEND_SOURCES:
+                p = os.path.join(_HERE, rel)
+                if os.path.exists(p):
+                    h.update(rel.encode('utf-8'))
+                    h.update(b'\0')
+                    h.update(file_hash(p).encode('ascii'))
+                    h.update(b'\0')
+                else:
+                    h.update(rel.encode('utf-8'))
+                    h.update(b'\0absent\0')
+            h.update(qotc_bin_hash().encode('ascii'))
+        else:
+            for rel in PIPELINE_FILES:
+                p = os.path.join(_HERE, rel)
+                if os.path.exists(p):
+                    h.update(rel.encode('utf-8'))
+                    h.update(b'\0')
+                    h.update(file_hash(p).encode('ascii'))
+                    h.update(b'\0')
+                else:
+                    h.update(rel.encode('utf-8'))
+                    h.update(b'\0absent\0')
         _PIPELINE_FP = h.hexdigest()
     return _PIPELINE_FP
 
@@ -234,6 +322,7 @@ def toolchain_key(*, c_text: str = None, c_path: str = None,
       form      目标形态（exe | obj | link）
       switches  18 个 QOT_NO_* + 清单/限额环境变量全集
       semver    本层语义版本（SEMANTIC_VERSION）
+      qotc_bin_hash  C++ 编译器二进制 hash（P6；'absent'=纯 Python 链）
       extra     调用方附加组件（如 link 的对象 hash 列表、TU 名）
     """
     if c_text is None and c_path is not None:
@@ -244,6 +333,7 @@ def toolchain_key(*, c_text: str = None, c_path: str = None,
         'compiler': compiler_id(),
         'flags': ' '.join(str(f) for f in flags),
         'switches': switch_fingerprint(),
+        'qotc_bin_hash': qotc_bin_hash(),
     }
     if c_text is not None:
         comps['csrc'] = text_hash(c_text)
@@ -619,7 +709,7 @@ def _opt_level() -> list:
 
     R0 实测斜率（tpl_v6 生成 C，compile-only）：
       -O2 = 52.6s | -O1 = 27.2s | -O1 -fno-inline = 8.5s | -O0 ≈ 5s
-    dev 档默认 -O0（业主裁决：优化全关）——唯一障碍是 runtime 头的
+    dev 档默认 -O0（：优化全关）——唯一障碍是 runtime 头的
     qot_sjmp/qot_ljmp asm 原语与 -O0 帧指针冲突，已在原语函数级钉死
     optimize("O2")（runtime 头 R0-O0）后解除。
     QOT_AOT_DEV_INLINE=1 → -O1（dev 期要近似 release 运行性能时的中间档，

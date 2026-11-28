@@ -64,7 +64,7 @@ CASE_SUITES = {
     'module': 'module',
 }
 ALL_SUITES = ['unit', 'cli', 'syntax', 'sema', 'interp', 'module',
-              'cpp', 'fuzz', 'native', 'perf', 'ci']
+              'cpp', 'fuzz', 'native', 'perf', 'ci', 'interp_s4']
 
 VM_ABANDONED = os.environ.get('QOT_VM_SUITE', '0') != '1'
 if not VM_ABANDONED:
@@ -774,7 +774,7 @@ def main(argv=None) -> int:
     for s in suites:
         if s not in ALL_SUITES:
             if s == 'vm' and VM_ABANDONED:
-                print('[提示] vm 套件已弃管（ 用户裁决：VM 线不碰不测、'
+                print('[提示] vm 套件已弃管（ ：VM 线不碰不测、'
                       '其报错不管）；考古比对请设 QOT_VM_SUITE=1', file=sys.stderr)
                 continue
             print('[错误] 未知套件: %s' % s, file=sys.stderr)
@@ -807,6 +807,18 @@ def main(argv=None) -> int:
                         results.append(Result(name, 'OK' if ok else 'FAIL', detail=detail))
                 elif s == 'native':
                     results += run_native(args.update_golden)
+                elif s == 'interp_s4':
+                    # 【S4】C++ 直译器 vs AOT：native 语料 80/80 逐行一致。
+                    # 语义单一真相源 = qotrt_*，这里钉的是「两个执行器同果」。
+                    cmd = [PY, os.path.join(ROOT, 'qotc', 'tools', 'interp_smoke.py'),
+                           '--suite', 'native', '--oracle', 'aot']
+                    p = subprocess.run(cmd, cwd=ROOT, capture_output=True,
+                                       text=True, encoding='utf-8', errors='replace',
+                                       timeout=1800)
+                    tail = (p.stdout or '').strip().splitlines()
+                    results.append(Result(
+                        's4_interp_parity', 'OK' if p.returncode == 0 else 'FAIL',
+                        detail=(tail[-1] if tail else (p.stderr or '')[-200:])))
                 elif s == 'ci':
                     # 【QOT-CI】编译管线 CI 套件（§9.5 验收面）：确定性/等价性/
                     # key 完备性/PCH 透明性/切分行为/增量/命中率（K1~K5、G3、G5）
