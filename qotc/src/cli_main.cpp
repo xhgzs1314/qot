@@ -17,6 +17,8 @@
 #include <direct.h>
 #include <process.h>
 #include <windows.h>
+#else
+#include <unistd.h>     // getpid / fork / exec
 #endif
 
 #include "qotc/ast.h"
@@ -914,6 +916,16 @@ std::string exeEnvStr(const char* name) {
     return v ? std::string(v) : std::string();
 }
 
+// 静态链接默认值：Windows 默认静态（PE 独立分发），POSIX 默认动态
+// （ELF 静态不支持 dlopen —— FFI/插件会解析不到符号）。
+bool exeStaticDefault() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
+
 std::string exeSelfDir() {
 #ifdef _WIN32
     char buf[4096];
@@ -922,7 +934,15 @@ std::string exeSelfDir() {
     std::filesystem::path p(buf);
     return p.parent_path().string();
 #else
-    return std::string(".");
+    // <qotc>/runtime 与仓库兜底都要先知道自己在哪：POSIX 用 /proc/self/exe
+    // （readlink 给出符号链接解析后的真实路径）。
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return std::string(".");
+    buf[n] = '\0';
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(buf, ec);
+    return p.parent_path().string();
 #endif
 }
 
@@ -972,10 +992,21 @@ struct ExeRtPaths {
     std::vector<std::string> guiObjs;
 };
 
+// 运行时静态库文件名（跟随平台 ABI 形态）。
+const char* exeRtLibName()
+{
+#ifdef _WIN32
+    return "qotrt.lib";
+#else
+    return "libqotrt.a";
+#endif
+}
+
 // 运行时资源定位：--rt-dir → <qotc>/runtime → 仓库开发树兜底。
 ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
     ExeRtPaths rt;
     const std::string exeD = exeSelfDir();
+    const std::string libName = exeRtLibName();
     std::vector<std::string> dirs;
     if (!rtDirOpt.empty()) dirs.push_back(rtDirOpt);
     dirs.push_back(exeD + "/runtime");
@@ -983,8 +1014,8 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
         if (rt.header.empty() && exeFileExists(d + "/qot_aot_runtime.h")) {
             rt.header = d + "/qot_aot_runtime.h";
         }
-        if (rt.lib.empty() && needLib && exeFileExists(d + "/qotrt.lib")) {
-            rt.lib = d + "/qotrt.lib";
+        if (rt.lib.empty() && needLib && exeFileExists(d + "/" + libName)) {
+            rt.lib = d + "/" + libName;
         }
         if (rt.guiObjs.empty()) {
             std::vector<std::string> objs;
@@ -1007,7 +1038,13 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
         if (exeFileExists(h)) rt.header = h;
     }
     if (needLib && rt.lib.empty()) {
+#ifdef _WIN32
         rt.lib = exeNewestFile(root + "/build", "qotrt_", ".lib");
+#else
+        // POSIX：仓库兜底也认 qotc/runtime/libqotrt.a（build.sh 打包位置）。
+        const std::string rl = exeD + "/runtime/libqotrt.a";
+        if (exeFileExists(rl)) rt.lib = rl;
+#endif
     }
     if (rt.guiObjs.empty()) {
         std::vector<std::string> objs;
@@ -1160,6 +1197,9 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         std::fprintf(stderr, "--emit=exe 需要 --out=<输出 .exe>\n");
         return 1;
     }
+/* SysV 形态已落地（native.cpp ABI 抽象 + qotc/runtime/libqotrt.a）：
+   POSIX 下 --native 走 SysV x64 汇编 + GNU as/ld，与 Windows 的
+   Win64 COFF + qotrt.lib 同源代码双 target。不再是 Windows-only。 */
     if (!inlineMode && exeSourceMentionsRequire(in)) inlineMode = true;
     std::error_code ec;
     std::filesystem::path outAbs = std::filesystem::absolute(out, ec);
@@ -1230,7 +1270,13 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         std::string v = exeEnvStr("QOT_STATIC");
         std::transform(v.begin(), v.end(), v.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
-        staticOn = !(v == "0" || v == "off" || v == "no" || v == "false");
+        if (v.empty()) {
+            // POSIX 默认**动态**：ELF 静态可执行文件不支持 dlopen（FFI/插件
+            // 拿不到符号），与 qot_cache.static_link_enabled 同口径。
+            staticOn = exeStaticDefault();
+        } else {
+            staticOn = !(v == "0" || v == "off" || v == "no" || v == "false");
+        }
     }
     std::vector<std::string> staticFlags;
     if (staticOn) {
@@ -1241,7 +1287,9 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
     const std::vector<std::string> netlibs = {"-lws2_32"};
 #else
     const std::vector<std::string> determinism = {"-Wl,--build-id=none"};
-    const std::vector<std::string> netlibs;
+    // libm：Ubuntu 的 --as-needed 会丢掉未被直接引用的 -lm，而运行时的
+    // sqrt/pow/fmod 走 FFI 解析，必须显式带上（否则符号解析失败）。
+    const std::vector<std::string> netlibs = {"-lm"};
 #endif
 
     // ---- 3) 资源 ----
@@ -1259,9 +1307,16 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         return 1;
     }
     if (gui && rt.guiObjs.empty()) {
+#ifdef _WIN32
         std::fprintf(stderr,
                      "GUI 程序需要 wingui 目标文件（gui_*.o）：查过 --rt-dir / "
                      "<qotc>/runtime / 仓库 build/\n");
+#else
+        // wingui 后端 = Direct2D/DirectWrite，POSIX 侧没有对应实现（不是缺文件）。
+        std::fprintf(stderr,
+                     "GUI 程序需要 wingui 后端（Direct2D/DirectWrite），POSIX 无该形态："
+                     "本程序里出现了 qotrt_vg_* 调用。\n");
+#endif
         return 1;
     }
 
@@ -1564,7 +1619,11 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
         std::string v = exeEnvStr("QOT_STATIC");
         std::transform(v.begin(), v.end(), v.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
-        staticOn = !(v == "0" || v == "off" || v == "no" || v == "false");
+        if (v.empty()) {
+            staticOn = exeStaticDefault();  // POSIX 默认动态（dlopen 前提）
+        } else {
+            staticOn = !(v == "0" || v == "off" || v == "no" || v == "false");
+        }
     }
     std::vector<std::string> linkFlags;
     if (staticOn) linkFlags = {"-static", "-static-libgcc", "-static-libstdc++"};
@@ -1573,7 +1632,7 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     std::vector<std::string> netlibs = {"-lws2_32"};
     linkFlags.push_back("-Wl,--no-insert-timestamp");
 #else
-    std::vector<std::string> netlibs;
+    std::vector<std::string> netlibs = {"-lm"};
     linkFlags.push_back("-Wl,--build-id=none");
 #endif
 
@@ -1760,11 +1819,19 @@ int buildDll(const std::string& in, const std::string& outDll, const SplitBuildO
         exeEnvStr("QOT_CXX").empty() ? std::string("g++") : exeEnvStr("QOT_CXX");
     const std::string rtDir = std::filesystem::path(rt.header).parent_path().string();
     std::vector<std::string> cmd = {gxx, "-std=c++17", "-O2", "-finput-charset=utf-8",
-                                    "-shared", "-static-libgcc", "-static-libstdc++",
-                                    "-I" + rtDir, cPath, "-o", outAbs.string()};
+                                    "-shared", "-static-libgcc", "-static-libstdc++"};
 #ifdef _WIN32
     cmd.push_back("-lws2_32");
+#else
+    // POSIX 的 .so 必须 -fPIC（默认非 PIC 会有 R_X86_64_32 重定位错误），
+    // 运行时的 sqrt/pow/fmod 走 FFI，-lm 也要显式带上。
+    cmd.push_back("-fPIC");
+    cmd.push_back("-lm");
 #endif
+    cmd.push_back("-I" + rtDir);
+    cmd.push_back(cPath);
+    cmd.push_back("-o");
+    cmd.push_back(outAbs.string());
     if (exeSpawnWait(cmd, buildDir) != 0 || !exeFileExists(outAbs.string())) {
         std::fprintf(stderr, "dll 链接失败（%s）\n", outAbs.string().c_str());
         return 1;

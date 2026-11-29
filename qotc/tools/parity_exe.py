@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe')
+QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
 WORK = os.path.join(ROOT, 'testing', '.artifacts', 'parity_exe')
 CASES = os.path.join(ROOT, 'testing', 'cases', 'native')
 GUI_CASES = os.path.join(ROOT, 'testing', 'gui')

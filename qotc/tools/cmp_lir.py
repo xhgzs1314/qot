@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe')
+QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
 LIR_PY = os.path.join(ROOT, 'qotc', 'tools', 'lir_py.py')
 WORK = os.path.join(ROOT, 'testing', '.artifacts', 'lircmp')
 

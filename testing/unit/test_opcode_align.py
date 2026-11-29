@@ -17,6 +17,12 @@ import unittest  # noqa: E402
 
 ART = os.path.join(TESTING, '.artifacts')
 
+# .qtc loader（bstrust run）活在 qotrun.dll 里 —— Windows VM 构建产物。
+# 没有它就只剩「格式字节」面可验；loader 失败面（bad magic / CRC / 版本）
+# 在非 Windows 平台无从触发，按环境缺失 SKIP 而不是判 FAIL。
+HAS_VM = os.path.exists(os.path.join(ROOT, 'qotrun.dll'))
+VM_SKIP = 'VM 不可用（无 qotrun.dll）：.qtc loader 属 Windows VM 面'
+
 
 class OpcodeAlignmentTest(unittest.TestCase):
     """T-12：bytecode.py 与 vm_types.h 的 opcode 必须逐项同名同值。
@@ -182,6 +188,7 @@ class QtcHeaderTest(unittest.TestCase):
         self.assertEqual(off + 4, len(data), '扩展段之后应只剩 4 字节 CRC')
         self.assertIn(flags, (0, 1), 'flags 当前只定义 bit0（AGGRESSIVE_OK）')
 
+    @unittest.skipUnless(HAS_VM, VM_SKIP)
     def test_v1_still_loads(self):
         """R6：v1 文件（无 CRC、带 funcsInfoLen 死字段）必须仍可被现役 DLL 执行。"""
         import struct
@@ -223,6 +230,7 @@ class QtcHeaderTest(unittest.TestCase):
         self.assertEqual(0, r.returncode, 'v1 文件应可运行: %s' % (r.stderr[-300:] if r.stderr else ''))
         self.assertIn('14.000000', r.stdout)
 
+    @unittest.skipUnless(HAS_VM, VM_SKIP)
     def test_corrupted_v2_rejected(self):
         """损坏的 v2 文件（CRC 不符）必须被拒绝且退出非 0（7.3-T-32 验收）。"""
         import subprocess
@@ -241,6 +249,7 @@ class QtcHeaderTest(unittest.TestCase):
         self.assertNotEqual(0, r.returncode, 'CRC 损坏文件必须运行失败')
         self.assertIn('CRC32', r.stderr, 'stderr 应指明 CRC 校验失败（loader 消息为 ASCII）')
 
+    @unittest.skipUnless(HAS_VM, VM_SKIP)
     def test_bad_magic_rejected(self):
         import subprocess
         bad = os.path.join(ART, '_unit_badmagic.qtc')
@@ -252,6 +261,7 @@ class QtcHeaderTest(unittest.TestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn('bad magic', r.stderr)
 
+    @unittest.skipUnless(HAS_VM, VM_SKIP)
     def test_future_version_rejected(self):
         import struct
         import subprocess

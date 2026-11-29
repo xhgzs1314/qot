@@ -64,6 +64,33 @@ const char* const kFraRegs[10] = {"%xmm6",  "%xmm7",  "%xmm8",  "%xmm9",
                                   "%xmm14", "%xmm15"};
 constexpr int kFraRegCount = 10;
 
+// ---------------------------------------------------------------- ABI
+// 汇编后端跟随 **qotc 运行平台** 的调用约定（asm 与 qotrt 库同机链接，
+// 跨 ABI 无意义）：Win64 = rcx/rdx/r8/r9 + 32(%rsp) 影子槽、rdi/rsi/xmm6-15
+// 为 callee-saved；SysV = rdi/rsi/rdx/rcx/r8（≤6 整参全在寄存器，本后端的
+// 调用面最深 5 整参 + xmm0/1，**无栈参**）、rdi/rsi/xmm 全 caller-saved。
+// SysV 的 xmm6-15 跨 call 保护由既有 caller-save 包装承担（fraCallLive_）；
+// try 函数不做 FRA（emitFunction 入口已排除），抛穿越不吃 RA 值。
+#if defined(_WIN32)
+constexpr bool kSysV = false;
+#else
+constexpr bool kSysV = true;
+#endif
+
+// 整数类实参寄存器（位置 0..4）。
+inline const char* aG64(int i)
+{
+    static const char* kW[4] = {"%rcx", "%rdx", "%r8", "%r9"};
+    static const char* kL[5] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8"};
+    return kSysV ? kL[i] : kW[i];
+}
+inline const char* aG32(int i)
+{
+    static const char* kW[4] = {"%ecx", "%edx", "%r8d", "%r9d"};
+    static const char* kL[5] = {"%edi", "%esi", "%edx", "%ecx", "%r8d"};
+    return kSysV ? kL[i] : kW[i];
+}
+
 uint64_t bitsOfDouble(double x) {
     uint64_t u = 0;
     std::memcpy(&u, &x, sizeof(u));
@@ -251,6 +278,10 @@ class NativeCg {
             out += lines_[k];
         }
         out.push_back('\n');
+        if constexpr (kSysV) {
+            // 声明无执行栈段（缺省可执行栈已被现代 ld 弃用）。
+            out += "\t.section .note.GNU-stack,\"\",@progbits\n";
+        }
         // 内部分相位（QOT_DBG_TIME=1 时打印；累加账本一次输出，P3.5 同款纪律）。
         if (dbgTimeOn()) {
             std::fprintf(stderr, "[time] %-12s %8.2f ms\n", "nat_plan",
@@ -643,8 +674,8 @@ class NativeCg {
         E("\tleaq %d(%s), %s", 8 + ix * 16, reg, reg);
         E("\tjmp %s", done.c_str());
         E("%s:", slow.c_str());
-        E("\tmovq %s, %%rcx", reg);
-        E("\tmovl $%d, %%edx", ix);
+        E("\tmovq %s, %s", reg, aG64(0));
+        E("\tmovl $%d, %s", ix, aG32(1));
         ES("\tcall qotrt_env_at");
         E("\tmovq %%rax, %s", reg);
         E("%s:", done.c_str());
@@ -797,37 +828,57 @@ class NativeCg {
         ES("");
         ES("\t.align 16");
         E("\t.globl %s", sym.c_str());
-        E("\t.def %s; .scl 2; .type 32; .endef", sym.c_str());
+        if constexpr (kSysV) {
+            E("\t.type %s, @function", sym.c_str());
+        } else {
+            E("\t.def %s; .scl 2; .type 32; .endef", sym.c_str());
+        }
         E("%s:", sym.c_str());
-        E("\t.seh_proc %s", sym.c_str());
+        if constexpr (!kSysV) {
+            E("\t.seh_proc %s", sym.c_str());
+        }
         if (lay.total > 4096) {
-            E("\tmovl $%d, %%eax", lay.subAmt);
-            // MinGW libgcc 的栈探测符号是三下划线（C 名 __chkstk_ms 前再补 _）
-            ES("\tcall ___chkstk_ms");
-            ES("\tsubq %rax, %rsp");
-            E("\t.seh_stackalloc %d", lay.subAmt);
+            if constexpr (kSysV) {
+                // Linux 内核按缺页自动长栈，无需要求栈探测。
+                E("\tsubq $%d, %%rsp", lay.subAmt);
+            } else {
+                E("\tmovl $%d, %%eax", lay.subAmt);
+                // MinGW libgcc 的栈探测符号是三下划线（C 名 __chkstk_ms 前再补 _）
+                ES("\tcall ___chkstk_ms");
+                ES("\tsubq %rax, %rsp");
+                E("\t.seh_stackalloc %d", lay.subAmt);
+            }
         } else {
             E("\tsubq $%d, %%rsp", lay.subAmt);
-            E("\t.seh_stackalloc %d", lay.subAmt);
+            if constexpr (!kSysV) {
+                E("\t.seh_stackalloc %d", lay.subAmt);
+            }
         }
-        ES("\t.seh_endprologue");
+        if constexpr (!kSysV) {
+            ES("\t.seh_endprologue");
+        }
         // 状态槽 —— retp 必须最先存（深度护栏重载 %ecx 会毁掉入口 ret 指针）。
-        E("\tmovq %%rcx, %d(%%rsp)", lay.retp);
-        E("\tmovq %%rdx, %d(%%rsp)", lay.argp);
-        E("\tmovl %%r8d, %d(%%rsp)", lay.argc);
+        E("\tmovq %s, %d(%%rsp)", aG64(0), lay.retp);
+        E("\tmovq %s, %d(%%rsp)", aG64(1), lay.argp);
+        E("\tmovl %s, %d(%%rsp)", aG32(2), lay.argc);
         if (!isMain) {
-            E("\tmovl %%r9d, %d(%%rsp)", lay.depth);
+            E("\tmovl %s, %d(%%rsp)", aG32(3), lay.depth);
             const std::string lOk = lab("depth_ok");
-            E("\tmovl %d(%%rsp), %%ecx", lay.depth);
-            ES("\tcmpl qotrt_max_depth(%rip), %ecx");
+            E("\tmovl %d(%%rsp), %s", lay.depth, aG32(0));
+            E("\tcmpl qotrt_max_depth(%rip), %s", aG32(0));
             E("\tjle %s", lOk.c_str());
-            E("\tmovl %d(%%rsp), %%ecx", lay.depth);
+            E("\tmovl %d(%%rsp), %s", lay.depth, aG32(0));
             ES("\tcall qotrt_fail_depth");
             E("%s:", lOk.c_str());
         }
         if (curHasEnv_) {
-            // envp = 第 5 参（被调视角 [入口rsp+40]；sub 后 = [rsp+sub_amt+40]）
-            E("\tmovq %d(%%rsp), %%rax", lay.subAmt + 40);
+            // envp = 第 5 参（Win64 被调视角 [入口rsp+40]，sub 后 =
+            // [rsp+sub_amt+40]；SysV 走 r8 寄存器）
+            if constexpr (kSysV) {
+                E("\tmovq %s, %%rax", aG64(4));
+            } else {
+                E("\tmovq %d(%%rsp), %%rax", lay.subAmt + 40);
+            }
             E("\tmovq %%rax, %d(%%rsp)", lay.envp);
             ES("\txorl %eax, %eax");
             E("\tmovq %%rax, %d(%%rsp)", lay.env0);
@@ -961,7 +1012,9 @@ class NativeCg {
         emitRetNull();
         E("\taddq $%d, %%rsp", lay.subAmt);
         ES("\tret");
-        ES("\t.seh_endproc");
+        if constexpr (!kSysV) {
+            ES("\t.seh_endproc");
+        }
     }
 
     void emitRetNull() {
@@ -1051,17 +1104,17 @@ class NativeCg {
         const std::string lStr = lab("apst");
         E("\tcmpb $%d, %s", VT_INT, slotMem(S).c_str());
         E("\tjne %s", lStr.c_str());
-        addrOf(rhs, "%r8");
-        E("\tcmpb $%d, (%%r8)", VT_INT);
+        addrOf(rhs, aG64(2));
+        E("\tcmpb $%d, (%s)", VT_INT, aG64(2));
         E("\tjne %s", lStr.c_str());
-        E("\tmovl $1, %%ecx");
-        E("\tleaq %s, %%rdx", slotMem(S).c_str());
-        E("\tleaq %s, %%r9", slotMem(S).c_str());
+        E("\tmovl $1, %s", aG32(0));
+        E("\tleaq %s, %s", slotMem(S).c_str(), aG64(1));
+        E("\tleaq %s, %s", slotMem(S).c_str(), aG64(3));
         ES("\tcall qotrt_arith");
         E("\tjmp %s", lDone.c_str());
         E("%s:", lStr.c_str());
-        E("\tleaq %s, %%rcx", slotMem(S).c_str());
-        addrOf(rhs, "%rdx");
+        E("\tleaq %s, %s", slotMem(S).c_str(), aG64(0));
+        addrOf(rhs, aG64(1));
         ES("\tcall qotrt_str_ipappend");
         E("%s:", lDone.c_str());
         return n;
@@ -1078,12 +1131,12 @@ class NativeCg {
         E("\tcmpq %d(%%rsp), %%rax", lay_.tkLim);
         E("\tjle %s", lOk.c_str());
         // 除数放 r11 —— cqto 会把符号扩展写进 rdx（idivq 除数勿放 rdx）。
-        E("\tmovq %d(%%rsp), %%rcx", lay_.tkLim);
-        ES("\tmovq %rcx, %rax");
+        E("\tmovq %d(%%rsp), %s", lay_.tkLim, aG64(0));
+        E("\tmovq %s, %%rax", aG64(0));
         ES("\tmovabsq $200000, %r11");
         ES("\tcqto");
         ES("\tidivq %r11");
-        ES("\tmovq %rax, %rcx");
+        E("\tmovq %rax, %s", aG64(0));
         ES("\tcall qotrt_fail_timeout");
         E("%s:", lOk.c_str());
     }
@@ -1196,13 +1249,13 @@ class NativeCg {
         fusedBrJcc(ai.pred, negate, tgt);
         // ---- 慢臂：qotrt_arith 原语义 → truthy → 分支 ----
         E("%s:", lSlow.c_str());
-        addrOf(ai.a, "%rdx");
-        addrOf(ai.b, "%r8");
-        addrOf(vd, "%r9");
-        E("\tmovl $%d, %%ecx", ai.pred);
+        addrOf(ai.a, aG64(1));
+        addrOf(ai.b, aG64(2));
+        addrOf(vd, aG64(3));
+        E("\tmovl $%d, %s", ai.pred, aG32(0));
         ES("\tcall qotrt_arith");
         needUnwindJump(br, pc + 1);
-        addrOf(vd, "%rcx");
+        addrOf(vd, aG64(0));
         ES("\tcall qotrt_truthy_str");
         ES("\ttestq %rax, %rax");
         E("\t%s %s", negate ? "je" : "jne", tgt.c_str());
@@ -1332,18 +1385,20 @@ class NativeCg {
         }
 
         if (op == LIR_ARITH_GEN) {
-            addrOf(i.a, "%rdx");
-            addrOf(i.b, "%r8");
-            addrOf(i.dst, "%r9");
-            E("\tmovl $%d, %%ecx", i.pred);
+            // qotrt_arith(op, l, r, out)
+            addrOf(i.a, aG64(1));
+            addrOf(i.b, aG64(2));
+            addrOf(i.dst, aG64(3));
+            E("\tmovl $%d, %s", i.pred, aG32(0));
             ES("\tcall qotrt_arith");
             return;
         }
 
         if (op == LIR_UNARY_GEN) {
-            addrOf(i.a, "%rdx");
-            addrOf(i.dst, "%r8");
-            E("\tmovl $%d, %%ecx", i.pred);
+            // qotrt_unary(op, a, out)
+            addrOf(i.a, aG64(1));
+            addrOf(i.dst, aG64(2));
+            E("\tmovl $%d, %s", i.pred, aG32(0));
             ES("\tcall qotrt_unary");
             return;
         }
@@ -1351,7 +1406,7 @@ class NativeCg {
         if (op == LIR_BR_IF_NOT || op == LIR_BR_IF) {
             emitBackedgeTick(i, pc);
             needUnwindJump(i, pc);
-            addrOf(i.a, "%rcx");
+            addrOf(i.a, aG64(0));
             ES("\tcall qotrt_truthy_str");
             ES("\ttestq %rax, %rax");
             E("\t%s %s", op == LIR_BR_IF_NOT ? "je" : "jne", tlab.c_str());
@@ -1426,39 +1481,39 @@ class NativeCg {
         }
 
         if (op == LIR_INDEX_GET) {
-            addrOf(i.a, "%rcx");
-            addrOf(i.b, "%rdx");
-            addrOf(i.dst, "%r8");
+            addrOf(i.a, aG64(0));
+            addrOf(i.b, aG64(1));
+            addrOf(i.dst, aG64(2));
             ES("\tcall qotrt_index_get");
             return;
         }
 
         if (op == LIR_INDEX_SET) {
-            addrOf(i.a, "%rcx");
-            addrOf(i.b, "%rdx");
-            addrOf(i.c, "%r8");
+            addrOf(i.a, aG64(0));
+            addrOf(i.b, aG64(1));
+            addrOf(i.c, aG64(2));
             ES("\tcall qotrt_index_set");
             return;
         }
 
         if (op == LIR_MAKE_ARRAY) {
             const int ret = siteAt(siteRet_, pc);
-            E("\tleaq %d(%%rsp), %%rcx", ret);
-            E("\tmovl $%d, %%edx", std::max(4, i.argc));
+            E("\tleaq %d(%%rsp), %s", ret, aG64(0));
+            E("\tmovl $%d, %s", std::max(4, i.argc), aG32(1));
             ES("\tcall qotrt_arr_new");
             copyVFromSite(ret, i.dst);
             for (int32_t s : i.args) {
-                // qotrt_arr_push((QArr*)dst.u.p, &s)：RCX=数组, RDX=元素槽址
+                // qotrt_arr_push((QArr*)dst.u.p, &s)
                 if (isRefSlot(i.dst)) {
                     addrOf(i.dst, "%r10", /*intoPayload=*/true);
-                    ES("\tmovq (%r10), %rcx");
+                    E("\tmovq (%r10), %s", aG64(0));
                 } else {
-                    E("\tmovq %s, %%rcx", slotMem(i.dst, 8).c_str());
+                    E("\tmovq %s, %s", slotMem(i.dst, 8).c_str(), aG64(0));
                 }
                 if (isRefSlot(s)) {
-                    addrOf(s, "%rdx");
+                    addrOf(s, aG64(1));
                 } else {
-                    E("\tleaq %s, %%rdx", slotMem(s).c_str());
+                    E("\tleaq %s, %s", slotMem(s).c_str(), aG64(1));
                 }
                 ES("\tcall qotrt_arr_push");
             }
@@ -1471,7 +1526,7 @@ class NativeCg {
         }
 
         if (op == LIR_THROW) {
-            addrOf(i.a, "%rcx");
+            addrOf(i.a, aG64(0));
             ES("\tcall qotrt_throw");
             return;
         }
@@ -1509,15 +1564,15 @@ class NativeCg {
                                   "' 不在闭包入口表中");
             }
             const int idx = it->second;
-            // qotrt_closure_new(fn, env) sret：RCX=&ret, RDX=idx, R8=env
+            // qotrt_closure_new(fn, env) sret：&ret, idx, env
             if (i.a >= 0) {
-                addrOf(i.a, "%r8", /*intoPayload=*/true);
-                ES("\tmovq (%r8), %r8");
+                addrOf(i.a, aG64(2), /*intoPayload=*/true);
+                E("\tmovq (%s), %s", aG64(2), aG64(2));
             } else {
-                ES("\txorl %r8d, %r8d");
+                E("\txorl %s, %s", aG32(2), aG32(2));
             }
-            E("\tmovl $%d, %%edx", idx);
-            ES("\tleaq (%rsp), %rcx");
+            E("\tmovl $%d, %s", idx, aG32(1));
+            E("\tleaq (%%rsp), %s", aG64(0));
             ES("\tcall qotrt_closure_new");
             ES("\tmovq (%rsp), %rax");
             ES("\tmovq 8(%rsp), %rdx");
@@ -1716,7 +1771,7 @@ class NativeCg {
         E("\tmovq %%rcx, %d(%%rsp)", ld + 64);
         ES("\tmovq %rax, qotrt_landings(%rip)");
         // qhit = qot_sjmp(&ld)
-        E("\tleaq %d(%%rsp), %%rcx", ld);
+        E("\tleaq %d(%%rsp), %s", ld, aG64(0));
         ES("\tcall qot_sjmp");
         // 恢复路径（eax≠0）：卸链 + 进 catch；直挂路径（eax==0）：顺行
         ES("\ttestl %eax, %eax");
@@ -1731,21 +1786,21 @@ class NativeCg {
         const int nCaps = i.a;
         // parent = envp（第 5 参传入的词法父环境；cgen 同律：envp if has_env else 0）
         if (nCaps == 0) {
-            // qotrt_env_link0(parent)：RCX=parent（单参！）
+            // qotrt_env_link0(parent)：单参
             if (curHasEnv_) {
-                E("\tmovq %d(%%rsp), %%rcx", lay_.envp);
+                E("\tmovq %d(%%rsp), %s", lay_.envp, aG64(0));
             } else {
-                ES("\txorl %ecx, %ecx");
+                E("\txorl %s, %s", aG32(0), aG32(0));
             }
             ES("\tcall qotrt_env_link0");
         } else {
-            // qotrt_env_new(n, parent)：RCX=n, RDX=parent
+            // qotrt_env_new(n, parent)
             if (curHasEnv_) {
-                E("\tmovq %d(%%rsp), %%rdx", lay_.envp);
+                E("\tmovq %d(%%rsp), %s", lay_.envp, aG64(1));
             } else {
-                ES("\txorl %edx, %edx");
+                E("\txorl %s, %s", aG32(1), aG32(1));
             }
-            E("\tmovl $%d, %%ecx", nCaps);
+            E("\tmovl $%d, %s", nCaps, aG32(0));
             ES("\tcall qotrt_env_new");
         }
         ES("\tmovq %rax, %rdx");
@@ -1781,11 +1836,12 @@ class NativeCg {
     }
 
     void emitDepthPlus1() {
+        // depth+1 落进「第 4 整参」寄存器（Win64 r9d / SysV ecx）。
         if (isMain_) {
-            ES("\tmovl $1, %r9d");
+            E("\tmovl $1, %s", aG32(3));
         } else {
-            E("\tmovl %d(%%rsp), %%r9d", lay_.depth);
-            ES("\taddl $1, %r9d");
+            E("\tmovl %d(%%rsp), %s", lay_.depth, aG32(3));
+            E("\taddl $1, %s", aG32(3));
         }
     }
 
@@ -1866,18 +1922,31 @@ class NativeCg {
         const uint8_t op = x.op;
         if (op == LIR_LOAD_F64) {
             const int32_t src = x.a;
-            const std::string lNum = lab("gnum");
+            const std::string lInt = lab("gint");
             const std::string lEnd = lab("gend");
             ES("\txorl %eax, %eax");
             E("\tmovq %%rax, %s", xmm);  // 预置 0.0
+            // 数值判定 = qotrt_is_num_tag 口径：VT_NUM 直载 double；
+            // VT_INT（S3 i64）必须 cvtsi2sd 转换（p22 实证：2^63 比较，
+            // 把 INT payload 当 tag≠NUM 归 0.0 会把真值比较成假）。
             if (isRefSlot(src)) {
                 addrOf(src, "%r10");
                 E("\tcmpb $%d, (%%r10)", VT_NUM);
+                E("\tje %s", lInt.c_str());
+                E("\tcmpb $%d, (%%r10)", VT_INT);
                 E("\tjne %s", lEnd.c_str());
+                E("\tcvtsi2sdq 8(%r10), %s", xmm);
+                E("\tjmp %s", lEnd.c_str());
+                E("%s:", lInt.c_str());
                 ES(std::string("\tmovsd 8(%r10), ") + xmm);
             } else {
                 E("\tcmpb $%d, %s", VT_NUM, slotMem(src).c_str());
+                E("\tje %s", lInt.c_str());
+                E("\tcmpb $%d, %s", VT_INT, slotMem(src).c_str());
                 E("\tjne %s", lEnd.c_str());
+                E("\tcvtsi2sdq %s, %s", slotMem(src, 8).c_str(), xmm);
+                E("\tjmp %s", lEnd.c_str());
+                E("%s:", lInt.c_str());
                 E("\tmovsd %s, %s", slotMem(src, 8).c_str(), xmm);
             }
             E("%s:", lEnd.c_str());
@@ -2092,17 +2161,17 @@ class NativeCg {
                 : builtinCore1().end();
         if (coreIt != builtinCore1().end()) {
             // N-05 单参快通道（cpp 后端同款）：直连核心入口。sret 形态：
-            // RCX=&ret, RDX=arg。
-            addrOf(i.args[0], "%rdx");
-            E("\tleaq %d(%%rsp), %%rcx", ret);
+            // &ret, &arg。
+            addrOf(i.args[0], aG64(1));
+            E("\tleaq %d(%%rsp), %s", ret, aG64(0));
             E("\tcall %s", coreIt->second.c_str());
             copyVFromSite(ret, i.dst);
             return;
         }
         if (i.op == LIR_CALL_BUILTIN && calleeSym_ == "qotrt_output") {
             // void qotrt_output(V16 *args, int argc)；dst = null
-            E("\tleaq %d(%%rsp), %%rcx", argsSite);
-            E("\tmovl $%d, %%edx", i.argc);
+            E("\tleaq %d(%%rsp), %s", argsSite, aG64(0));
+            E("\tmovl $%d, %s", i.argc, aG32(1));
             ES("\tcall qotrt_output");
             storeImmV(i.dst, VT_NULL, 0);
             return;
@@ -2115,14 +2184,20 @@ class NativeCg {
                 } else {
                     ES("\txorl %eax, %eax");
                 }
-                ES("\tmovq %rax, 32(%rsp)");
+                if constexpr (kSysV) {
+                    E("\tmovq %%rax, %s", aG64(4));  // SysV：第 5 参 = r8
+                } else {
+                    ES("\tmovq %rax, 32(%rsp)");
+                }
+            } else if constexpr (kSysV) {
+                ES("\txorl %r8d, %r8d");
             } else {
                 ES("\tmovq $0, 32(%rsp)");
             }
         }
-        E("\tleaq %d(%%rsp), %%rdx", argsSite);
-        E("\tmovl $%d, %%r8d", i.argc);
-        E("\tleaq %d(%%rsp), %%rcx", ret);
+        E("\tleaq %d(%%rsp), %s", argsSite, aG64(1));
+        E("\tmovl $%d, %s", i.argc, aG32(2));
+        E("\tleaq %d(%%rsp), %s", ret, aG64(0));
         E("\tcall %s", calleeSym_.c_str());
         copyVFromSite(ret, i.dst);
         if (!fastDone.empty()) {
@@ -2208,18 +2283,26 @@ class NativeCg {
 
         ES("");
         ES("\t.align 16");
-        E("\t.def %s; .scl 2; .type 32; .endef", sym.c_str());
+        if constexpr (kSysV) {
+            E("\t.type %s, @function", sym.c_str());
+        } else {
+            E("\t.def %s; .scl 2; .type 32; .endef", sym.c_str());
+        }
         E("%s:", sym.c_str());
-        E("\t.seh_proc %s", sym.c_str());
-        E("\tsubq $%d, %%rsp", frame);
-        E("\t.seh_stackalloc %d", frame);
-        ES("\t.seh_endprologue");
+        if constexpr (!kSysV) {
+            E("\t.seh_proc %s", sym.c_str());
+            E("\tsubq $%d, %%rsp", frame);
+            E("\t.seh_stackalloc %d", frame);
+            ES("\t.seh_endprologue");
+        } else {
+            E("\tsubq $%d, %%rsp", frame);
+        }
         E("\tmovl %%r10d, %d(%%rsp)", dep);
         // 深度护栏（cpp 同款）：qotrt_max_depth 是 int —— 必须 cmpl 32 位比较。
         const std::string lOk = lab("fdep");
         ES("\tcmpl qotrt_max_depth(%rip), %r10d");
         E("\tjle %s", lOk.c_str());
-        ES("\tmovl %r10d, %ecx");
+        E("\tmovl %r10d, %s", aG32(0));
         ES("\tcall qotrt_fail_depth");
         E("%s:", lOk.c_str());
         // q 槽清零 + 形参绑定（cpp：double q=0.0; q_k=p_k —— 防御性一致）
@@ -2240,7 +2323,9 @@ class NativeCg {
         E("%s:", lEp.c_str());
         E("\taddq $%d, %%rsp", frame);
         ES("\tret");
-        ES("\t.seh_endproc");
+        if constexpr (!kSysV) {
+            ES("\t.seh_endproc");
+        }
     }
 
     void emitFastInstr(const LirInstr& i, const std::function<std::string(int)>& q,
@@ -2445,30 +2530,34 @@ class NativeCg {
         }
         // 0 <= c->fn < ntab（边界 → fail(VT_CLOSURE)）
         ES("\tmovq 8(%rax), %r11");
-        ES("\tmovq %r11, 32(%rsp)");
+        if constexpr (kSysV) {
+            E("\tmovq %%r11, %s", aG64(4));  // env = 第 5 参（r8）
+        } else {
+            ES("\tmovq %r11, 32(%rsp)");
+        }
         ES("\tmovslq (%rax), %rax");
         ES("\ttestl %eax, %eax");
         E("\tjs %s", lFailBnd.c_str());
         E("\tcmpl $%d, %%eax", ntab);
         E("\tjge %s", lFailBnd.c_str());
-        // 装配：RCX=&ret, RDX=args, R8D=argc, R9D=depth+1, [rsp+32]=c->env
+        // 装配：&ret, args, argc, depth+1, c->env
         emitDepthPlus1();
-        E("\tleaq %d(%%rsp), %%rdx", argsSite);
-        E("\tmovl $%d, %%r8d", i.argc);
-        E("\tleaq %d(%%rsp), %%rcx", ret);
+        E("\tleaq %d(%%rsp), %s", argsSite, aG64(1));
+        E("\tmovl $%d, %s", i.argc, aG32(2));
+        E("\tleaq %d(%%rsp), %s", ret, aG64(0));
         ES("\tleaq qot_clo_fns(%rip), %r10");
         ES("\tcall *(%r10,%rax,8)");
         copyVFromSite(ret, i.dst);
         E("\tjmp %s", lDone.c_str());
         E("%s:", lFailBnd.c_str());
-        E("\tmovl $%d, %%ecx", VT_CLOSURE);
+        E("\tmovl $%d, %s", VT_CLOSURE, aG32(0));
         ES("\tcall qotrt_fail_not_callable");
         E("%s:", lFailTag.c_str());
         if (isRefSlot(cloSlot)) {
             addrOf(cloSlot, "%r10");
-            ES("\tmovzbl (%r10), %ecx");
+            E("\tmovzbl (%r10), %s", aG32(0));
         } else {
-            E("\tmovzbl %s, %%ecx", slotMem(cloSlot).c_str());
+            E("\tmovzbl %s, %s", slotMem(cloSlot).c_str(), aG32(0));
         }
         ES("\tcall qotrt_fail_not_callable");
         E("%s:", lDone.c_str());
@@ -2538,8 +2627,8 @@ class NativeCg {
 
     void emitMakeDict(const LirInstr& i, int pc) {
         const int ret = siteAt(siteRet_, pc);
-        // d = qotrt_dict_new()（内部版无参 V16 → sret：RCX=&ret）
-        E("\tleaq %d(%%rsp), %%rcx", ret);
+        // d = qotrt_dict_new()（内部版无参 V16 → sret：&ret）
+        E("\tleaq %d(%%rsp), %s", ret, aG64(0));
         ES("\tcall qotrt_dict_new");
         copyVFromSite(ret, i.dst);
         for (int k = 0; k < i.argc; k++) {
@@ -2555,30 +2644,30 @@ class NativeCg {
                 E("\tcmpb $%d, %s", VT_STR, slotMem(keyS).c_str());
                 E("\tjne %s", lDone.c_str());
             }
-            // hash = qotrt_vhash(&key)（先算 —— 调用破坏 rcx/rdx/r8）
+            // hash = qotrt_vhash(&key)（先算 —— 调用破坏实参寄存器）
             if (isRefSlot(keyS)) {
-                addrOf(keyS, "%rcx");
+                addrOf(keyS, aG64(0));
             } else {
-                E("\tleaq %s, %%rcx", slotMem(keyS).c_str());
+                E("\tleaq %s, %s", slotMem(keyS).c_str(), aG64(0));
             }
             ES("\tcall qotrt_vhash");
-            ES("\tmovq %rax, %r9");  // hash
-            // rcx = (QDict*)dst.u.p
+            E("\tmovq %%rax, %s", aG64(3));  // hash = 第 4 参
+            // 第 1 参 = (QDict*)dst.u.p
             if (isRefSlot(i.dst)) {
                 addrOf(i.dst, "%r10", /*intoPayload=*/true);
-                ES("\tmovq (%r10), %rcx");
+                E("\tmovq (%r10), %s", aG64(0));
             } else {
-                E("\tmovq %s, %%rcx", slotMem(i.dst, 8).c_str());
+                E("\tmovq %s, %s", slotMem(i.dst, 8).c_str(), aG64(0));
             }
-            // rdx = kk->s, r8d = kk->len（QStr：len@0, cap@4, s@8, hash@16）
+            // 第 2/3 参 = kk->s, kk->len（QStr：len@0, cap@4, s@8, hash@16）
             if (isRefSlot(keyS)) {
                 addrOf(keyS, "%r10", /*intoPayload=*/true);
                 ES("\tmovq (%r10), %r10");
             } else {
                 E("\tmovq %s, %%r10", slotMem(keyS, 8).c_str());
             }
-            ES("\tmovq 8(%r10), %rdx");
-            ES("\tmovl 0(%r10), %r8d");
+            E("\tmovq 8(%r10), %s", aG64(1));
+            E("\tmovl 0(%r10), %s", aG32(2));
             ES("\tcall qotrt_dict_at");
             // *rax = val（16B）
             if (isRefSlot(valS)) {
@@ -2616,11 +2705,15 @@ class NativeCg {
         ES("\ttestq %r11, %r11");
         E("\tje %s", onone.c_str());
         // 调 mfns[mid](&ret, args, argc, depth+1, 0)
-        ES("\tmovq $0, 32(%rsp)");
+        if constexpr (kSysV) {
+            ES("\txorl %r8d, %r8d");  // env = 0（第 5 参寄存器）
+        } else {
+            ES("\tmovq $0, 32(%rsp)");
+        }
         emitDepthPlus1();
-        E("\tleaq %d(%%rsp), %%rdx", argsSite);
-        E("\tmovl $%d, %%r8d", i.argc);
-        E("\tleaq %d(%%rsp), %%rcx", ret);
+        E("\tleaq %d(%%rsp), %s", argsSite, aG64(1));
+        E("\tmovl $%d, %s", i.argc, aG32(2));
+        E("\tleaq %d(%%rsp), %s", ret, aG64(0));
         ES("\tcall *%r11");
         copyVFromSite(ret, i.dst);
         E("\tjmp %s", lDone.c_str());
@@ -2636,14 +2729,14 @@ class NativeCg {
         const char* suffix = aotBuiltinSymbol(nm);
         if (suffix != nullptr) {
             if (nm == "output") {
-                E("\tleaq %d(%%rsp), %%rcx", argsSite);
-                E("\tmovl $%d, %%edx", i.argc);
+                E("\tleaq %d(%%rsp), %s", argsSite, aG64(0));
+                E("\tmovl $%d, %s", i.argc, aG32(1));
                 ES("\tcall qotrt_output");
                 storeImmV(i.dst, VT_NULL, 0);
             } else {
-                E("\tleaq %d(%%rsp), %%rcx", ret);
-                E("\tleaq %d(%%rsp), %%rdx", argsSite);
-                E("\tmovl $%d, %%r8d", i.argc);
+                E("\tleaq %d(%%rsp), %s", ret, aG64(0));
+                E("\tleaq %d(%%rsp), %s", argsSite, aG64(1));
+                E("\tmovl $%d, %s", i.argc, aG32(2));
                 E("\tcall qotrt_%s", suffix);
                 copyVFromSite(ret, i.dst);
             }
@@ -2669,14 +2762,20 @@ class NativeCg {
                     } else {
                         ES("\txorl %eax, %eax");
                     }
-                    ES("\tmovq %rax, 32(%rsp)");
+                    if constexpr (kSysV) {
+                        E("\tmovq %%rax, %s", aG64(4));
+                    } else {
+                        ES("\tmovq %rax, 32(%rsp)");
+                    }
+                } else if constexpr (kSysV) {
+                    ES("\txorl %r8d, %r8d");
                 } else {
                     ES("\tmovq $0, 32(%rsp)");
                 }
                 emitDepthPlus1();
-                E("\tleaq %d(%%rsp), %%rdx", argsSite);
-                E("\tmovl $%d, %%r8d", i.argc);
-                E("\tleaq %d(%%rsp), %%rcx", ret);
+                E("\tleaq %d(%%rsp), %s", argsSite, aG64(1));
+                E("\tmovl $%d, %s", i.argc, aG32(2));
+                E("\tleaq %d(%%rsp), %s", ret, aG64(0));
                 E("\tcall qot_u_%s", cSanitizeName(nm).c_str());
                 copyVFromSite(ret, i.dst);
             }
@@ -2689,47 +2788,70 @@ class NativeCg {
         ES("");
         ES("\t.text");
         ES("\t.globl main");
-        ES("\t.def main; .scl 2; .type 32; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type main, @function");
+        } else {
+            ES("\t.def main; .scl 2; .type 32; .endef");
+        }
         ES("main:");
-        ES("\t.seh_proc main");
-        ES("\tpushq %rbp");
-        ES("\t.seh_pushreg %rbp");
-        ES("\tmovq %rsp, %rbp");
-        ES("\t.seh_setframe %rbp, 0");
-        ES("\tsubq $48, %rsp");
-        ES("\t.seh_stackalloc 48");
-        ES("\t.seh_endprologue");
-        // qotrt_init_args(argc, argv)
-        ES("\tmovl %ecx, %ecx");
-        ES("\tcall qotrt_init_args");
+        if constexpr (kSysV) {
+            // SysV main：edi=argc, rsi=argv（qotrt_init_args 同参序，寄存器直通）。
+            ES("\tpushq %rbp");
+            ES("\tmovq %rsp, %rbp");
+            ES("\tsubq $48, %rsp");
+            ES("\tmovl %edi, %edi");
+            ES("\tcall qotrt_init_args");
+        } else {
+            ES("\t.seh_proc main");
+            ES("\tpushq %rbp");
+            ES("\t.seh_pushreg %rbp");
+            ES("\tmovq %rsp, %rbp");
+            ES("\t.seh_setframe %rbp, 0");
+            ES("\tsubq $48, %rsp");
+            ES("\t.seh_stackalloc 48");
+            ES("\t.seh_endprologue");
+            // qotrt_init_args(argc, argv)：Win64 main 的 ecx/rdx 直通。
+            ES("\tmovl %ecx, %ecx");
+            ES("\tcall qotrt_init_args");
+        }
         ES("\tcall qotrt_init_limits");
         ES("\tcall qotrt_init_consts");
         // qot_main(&r, 0, 0)
-        ES("\tleaq 32(%rsp), %rcx");
-        ES("\txorl %edx, %edx");
-        ES("\txorl %r8d, %r8d");
+        E("\tleaq 32(%%rsp), %s", aG64(0));
+        E("\txorl %s, %s", aG32(1), aG32(1));
+        E("\txorl %s, %s", aG32(2), aG32(2));
         ES("\tcall qot_main");
         ES("\txorl %eax, %eax");
         // leave 等价 —— ret 弹 [rbp+8] 返回地址
         ES("\tmovq %rbp, %rsp");
         ES("\tpopq %rbp");
         ES("\tret");
-        ES("\t.seh_endproc");
+        if constexpr (!kSysV) {
+            ES("\t.seh_endproc");
+        }
     }
 
     void emitInitConsts() {
         ES("");
         ES("\t.text");
         ES("\t.globl qotrt_init_consts");
-        ES("\t.def qotrt_init_consts; .scl 2; .type 32; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type qotrt_init_consts, @function");
+        } else {
+            ES("\t.def qotrt_init_consts; .scl 2; .type 32; .endef");
+        }
         ES("qotrt_init_consts:");
-        ES("\t.seh_proc qotrt_init_consts");
-        ES("\tsubq $56, %rsp");
-        ES("\t.seh_stackalloc 56");
-        ES("\t.seh_endprologue");
+        if constexpr (kSysV) {
+            ES("\tsubq $56, %rsp");
+        } else {
+            ES("\t.seh_proc qotrt_init_consts");
+            ES("\tsubq $56, %rsp");
+            ES("\t.seh_stackalloc 56");
+            ES("\t.seh_endprologue");
+        }
         E("\tmovl $%d, qotrt_nconsts(%%rip)", (int)consts_.size());
-        E("\tmovl $%d, %%ecx",
-          std::max(16, (int)consts_.size() * 16));
+        E("\tmovl $%d, %s",
+          std::max(16, (int)consts_.size() * 16), aG32(0));
         ES("\tcall qotrt_xalloc");
         ES("\tmovq %rax, qotrt_consts(%rip)");
         ES("\tmovq %rax, %r10");  // 池基址
@@ -2762,11 +2884,11 @@ class NativeCg {
             } else if (v.kind == LirConstVal::Kind::Str) {
                 std::string lid;
                 rdataQ(v.s + std::string(1, '\0'), 1, &lid);
-                // qotrt_str_shared(s, len, 0) sret：RCX=&tmp, RDX=s, R8=len, R9=0
-                ES("\tmovq $0, %r9");
-                E("\tmovl $%d, %%r8d", (int)v.s.size());
-                E("\tleaq %s(%%rip), %%rdx", lid.c_str());
-                ES("\tleaq 32(%rsp), %rcx");  // tmp（shadow 上方）
+                // qotrt_str_shared(s, len, 0) sret：&tmp, s, len, 0
+                E("\tmovq $0, %s", aG64(3));
+                E("\tmovl $%d, %s", (int)v.s.size(), aG32(2));
+                E("\tleaq %s(%%rip), %s", lid.c_str(), aG64(1));
+                E("\tleaq 32(%%rsp), %s", aG64(0));  // tmp（帧内暂存）
                 ES("\tcall qotrt_str_shared");
                 ES("\tmovq 32(%rsp), %rax");
                 ES("\tmovq 40(%rsp), %rdx");
@@ -2781,7 +2903,9 @@ class NativeCg {
         }
         ES("\taddq $56, %rsp");
         ES("\tret");
-        ES("\t.seh_endproc");
+        if constexpr (!kSysV) {
+            ES("\t.seh_endproc");
+        }
     }
 
     void emitTables() {
@@ -2790,11 +2914,19 @@ class NativeCg {
         ES("\t.data");
         ES("\t.align 8");
         ES("\t.globl qotrt_clo_count");
-        ES("\t.def qotrt_clo_count; .scl 2; .type 4; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type qotrt_clo_count, @object");
+        } else {
+            ES("\t.def qotrt_clo_count; .scl 2; .type 4; .endef");
+        }
         ES("qotrt_clo_count:");
         E("\t.long %d", (int)cloIndex_.size());
         ES("\t.globl qot_clo_fns");
-        ES("\t.def qot_clo_fns; .scl 2; .type 21; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type qot_clo_fns, @object");
+        } else {
+            ES("\t.def qot_clo_fns; .scl 2; .type 21; .endef");
+        }
         ES("\t.align 8");
         ES("qot_clo_fns:");
         if (!cloIndex_.empty()) {
@@ -2804,13 +2936,24 @@ class NativeCg {
         } else {
             ES("\t.quad 0");
         }
-        // ---- qotrt_types / qotrt_ntypes（.rdata）----
+        // ---- qotrt_types / qotrt_ntypes（只读数据）----
+        // SysV：qotrt_types 内含 mfns 指针、mfns 内含函数地址 —— PIE 下
+        // .rodata 的 R_X86_64_64 会造 TEXTREL（加载即崩），须落
+        // .data.rel.ro（链接后只读、加载期可重定位）。
         const bool hasMeta = prog_->hasObjMeta;
         const size_t nClasses = hasMeta ? prog_->objmeta.classes.size() : 0;
         ES("");
-        ES("\t.section .rdata,\"dr\"");
+        if constexpr (kSysV) {
+            ES("\t.section .data.rel.ro");
+        } else {
+            ES("\t.section .rdata,\"dr\"");
+        }
         ES("\t.globl qotrt_ntypes");
-        ES("\t.def qotrt_ntypes; .scl 2; .type 4; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type qotrt_ntypes, @object");
+        } else {
+            ES("\t.def qotrt_ntypes; .scl 2; .type 4; .endef");
+        }
         ES("\t.align 4");
         ES("qotrt_ntypes:");
         E("\t.long %d", (int)nClasses);
@@ -2818,7 +2961,11 @@ class NativeCg {
             std::string empty;
             rdataQ(std::string(1, '\0'), 1, &empty);
             ES("\t.globl qotrt_types");
-            ES("\t.def qotrt_types; .scl 2; .type 21; .endef");
+            if constexpr (kSysV) {
+                ES("\t.type qotrt_types, @object");
+            } else {
+                ES("\t.def qotrt_types; .scl 2; .type 21; .endef");
+            }
             ES("\t.align 8");
             ES("qotrt_types:");
             E("\t.quad %s", empty.c_str());
@@ -2861,7 +3008,11 @@ class NativeCg {
             }
             // 方法指针条目经重定位 → 文本 .quad（as 处理 ADDR64）
             const std::string mlid = lab("MFNS");
-            ES("\t.section .rdata,\"dr\"");
+            if constexpr (kSysV) {
+                ES("\t.section .data.rel.ro");
+            } else {
+                ES("\t.section .rdata,\"dr\"");
+            }
             ES("\t.align 8");
             E("%s:", mlid.c_str());
             for (const std::string& x : row) {
@@ -2873,7 +3024,11 @@ class NativeCg {
             nameLabels.push_back(nlid);
         }
         ES("\t.globl qotrt_types");
-        ES("\t.def qotrt_types; .scl 2; .type 21; .endef");
+        if constexpr (kSysV) {
+            ES("\t.type qotrt_types, @object");
+        } else {
+            ES("\t.def qotrt_types; .scl 2; .type 21; .endef");
+        }
         ES("\t.align 8");
         ES("qotrt_types:");
         for (size_t k = 0; k < meta.classes.size(); k++) {
@@ -2888,7 +3043,11 @@ class NativeCg {
     void emitRdata() {
         if (rdata_.empty()) return;
         ES("");
-        ES("\t.section .rdata,\"dr\"");
+        if constexpr (kSysV) {
+            ES("\t.section .rodata");
+        } else {
+            ES("\t.section .rdata,\"dr\"");
+        }
         for (const auto& rd : rdata_) {
             E("\t.align %d", std::max(1, rd.align));
             E("%s:", rd.lid.c_str());

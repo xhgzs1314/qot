@@ -61,6 +61,11 @@ class ShellcodeLoader:
     INFINITE = 0xFFFFFFFF
 
     def __init__(self):
+        # Windows 专属能力（VirtualAlloc/CreateThread）；非 Windows 平台
+        # 只有调用 shellcode 内建时才报错，模块本身保持可导入。
+        if os.name != 'nt':
+            self.kernel32 = None
+            return
         self.kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
         self._setup_api_types()
 
@@ -133,6 +138,8 @@ class ShellcodeLoader:
         pass
 
     def load_shellcode(self, shellcode_path: str) -> ShellcodeInstance:
+        if self.kernel32 is None:
+            raise RuntimeError('shellcode 内建（ScLoad/ScExec/ScSweep）仅支持 Windows')
         if not os.path.exists(shellcode_path):
             print(f"BIN文件未找到: {shellcode_path}")
             return None

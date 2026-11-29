@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>   // std::function（POSIX libstdc++ 不间接包含）
 
 #include "qotc/builtins.h"
 

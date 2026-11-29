@@ -231,11 +231,22 @@ def switch_fingerprint() -> dict:
 
 
 def qotc_path():
-    """qotc/qotc.exe 路径（进程内缓存）；不存在返回 None（自动回落 Python）。"""
+    """qotc 二进制路径（进程内缓存）；不存在返回 None（自动回落 Python）。
+
+    Windows 产物 = qotc/qotc.exe；POSIX（qotc/build.sh）= qotc/qotc（无后缀）。
+    两个都探一遍：同目录里同时存在时按平台优先，跨平台拷贝（比如把 Windows
+    树挂到 WSL 里）也能找到对的那一个。
+    """
     global _QOTC_PATH
     if _QOTC_PATH is None:
-        p = os.path.join(_HERE, 'qotc', 'qotc.exe')
-        _QOTC_PATH = p if os.path.exists(p) else ''
+        cands = (['qotc.exe', 'qotc'] if os.name == 'nt' else ['qotc', 'qotc.exe'])
+        found = ''
+        for name in cands:
+            p = os.path.join(_HERE, 'qotc', name)
+            if os.path.exists(p):
+                found = p
+                break
+        _QOTC_PATH = found
     return _QOTC_PATH or None
 
 
@@ -735,7 +746,16 @@ def static_link_enabled() -> bool:
     if dev_mode():
         explicit = os.environ.get('QOT_STATIC', '').strip().lower()
         return explicit in ('1', 'true', 'yes', 'on')
-    return os.environ.get('QOT_STATIC', '1').strip().lower() not in ('0', 'off', 'no', 'false')
+    explicit = os.environ.get('QOT_STATIC', '').strip().lower()
+    if explicit:
+        return explicit not in ('0', 'off', 'no', 'false')
+    # ELF 静态可执行文件**不支持 dlopen**（glibc 的 static dlopen 会把
+    # libc 再加载一份，FFI/插件拿到的是另一套状态，实测 ffi_sym 丢符号）。
+    # Windows 侧静态链接只影响 DLL 依赖，不冲突 —— 平台默认分叉：
+    # POSIX 默认动态（显式 QOT_STATIC=1 仍可强制）。
+    if os.name != 'nt':
+        return False
+    return True
 
 
 def _static_link_flags() -> list:

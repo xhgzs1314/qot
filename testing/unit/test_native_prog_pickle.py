@@ -17,7 +17,14 @@ if ROOT not in sys.path:
 
 SRC = os.path.join(ROOT, 'testing', 'cases', 'native', 'expr_ternary.qot')
 
+# QOTNative 的 x64 发射面是 Win64 ABI + COFF（GNU as 的 .scl/.def 段指令
+# 只有 PE 目标才认）。POSIX 的 ELF 汇编器直接报 unknown pseudo-op，属未移植
+# 面 —— 在这条后端落地前，本测试在非 Windows 平台跳过而不是伪装失败。
+NATIVE_ASM_SUPPORTED = sys.platform == 'win32'
 
+
+@unittest.skipUnless(NATIVE_ASM_SUPPORTED,
+                     'native x64 后端仅 COFF/Win64（POSIX 未移植）')
 class TestNativeProgPickle(unittest.TestCase):
     """prog CAS 命中路径的 K1：往返后 asm 逐字节一致。"""
 

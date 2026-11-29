@@ -20,7 +20,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe')
+QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
 SRC = os.path.join(ROOT, 'examples', 'crypto', 'selftest.qot')
 WORK = os.path.join(ROOT, 'testing', '.artifacts', 'crypto_selftest')
 EXPECTED = 26
@@ -58,10 +58,16 @@ def main():
     results.append(('interp', r.returncode, clean(r.stdout), dt))
 
     # ---- 2) AOT cpp ----
+    # Windows：qotc build（自带编排 + exe 级 CAS）；POSIX：qotc 的 build 形态
+    # 尚未移植（Win64 静态运行时 + PE 链接），改走 index.py 的 Python 编排
+    # + g++ —— 发射面仍是同一个 qotc --emit=cpp。
     exe = os.path.join(WORK, 'selftest_cpp.exe')
     if os.path.exists(exe):
         os.remove(exe)
-    rc_c, _ = run([QOTC, 'build', SRC, '-o', exe])
+    if os.name == 'nt':
+        rc_c, _ = run([QOTC, 'build', SRC, '-o', exe])
+    else:
+        rc_c, _ = run([sys.executable, 'index.py', 'aot', SRC, exe])
     if rc_c.returncode == 0 and os.path.exists(exe):
         rexe, dt = run([exe])
         results.append(('aot-cpp', rexe.returncode, clean(rexe.stdout), dt))
@@ -71,13 +77,22 @@ def main():
         return 1
 
     # ---- 3) AOT native ----
-    exe_n = os.path.join(WORK, 'selftest_native.exe')
-    if os.path.exists(exe_n):
+    # native 后端 = Win64 机器码直写（COFF + qotrt.lib），只有 Windows 形态。
+    if os.name != 'nt':
+        print('[SKIP] AOT-native：native 后端仅 Win64（COFF + qotrt.lib），POSIX 无此形态')
+        exe_n = None
+    else:
+        exe_n = os.path.join(WORK, 'selftest_native.exe')
+    if exe_n is not None and os.path.exists(exe_n):
         os.remove(exe_n)
-    rc_n, _ = run([QOTC, 'build', SRC, '-o', exe_n, '--native'])
-    if rc_n.returncode == 0 and os.path.exists(exe_n):
+    rc_n = None
+    if exe_n is not None:
+        rc_n, _ = run([QOTC, 'build', SRC, '-o', exe_n, '--native'])
+    if rc_n is not None and rc_n.returncode == 0 and os.path.exists(exe_n):
         rexe, dt = run([exe_n])
         results.append(('aot-native', rexe.returncode, clean(rexe.stdout), dt))
+    elif rc_n is None:
+        pass  # POSIX：已在上面显式 SKIP（不是回归）
     else:
         print('[FAIL] AOT-native 编译失败：')
         print((rc_n.stderr or '')[-1500:])

@@ -86,6 +86,7 @@ public:
         qotrt_init_args(argc, argv);
         qotrt_init_limits();
         prepareTypeTables();
+        prepareGlobals();
         g_interp = this;
         call(&p_.main, {}, 0, nullptr);
         return 0;
@@ -164,6 +165,39 @@ private:
 
     static bool isGlobal(int32_t s) { return (s & (int32_t)LIR_GLOBAL_BIT) != 0; }
     static bool isUpval(int32_t s) { return (s & (int32_t)LIR_UPVAL_BIT) != 0; }
+
+    // 全局槽**一次性预铺**（与 prepareTypeTables 的 reserve 同款纪律）。
+    // slot() 对 global 槽是「按需 resize」，而运行期任何一次 resize 都可能
+    // 让先前取到的 V16& 引用悬垂 —— `slot(dst) = cslot(src)` 这种复制会读到
+    // 已释放内存。g++ -O2（Linux）上实测直接读到 tag=16 的野值，表现为
+    // 「数组 for-in 首循环零次」（t13_foreach），MinGW（Windows）侥幸存活。
+    void prepareGlobals() {
+        size_t mx = 0;
+        bool any = false;
+        auto note = [&](int32_t s) {
+            if (s < 0) return; // -1 = 空操作数哨兵（CONST_VAL 的 const[-1] 也用）
+            if (!isGlobal(s)) return;
+            const size_t k = (size_t)plain(s);
+            if (!any || k > mx) {
+                mx = k;
+                any = true;
+            }
+        };
+        auto scan = [&](const LirFunction &f) {
+            for (const auto &ins : f.instrs) {
+                note(ins.dst);
+                note(ins.a);
+                note(ins.b);
+                note(ins.c);
+                for (int32_t s : ins.args) note(s);
+            }
+            for (const auto &g : f.entry_guards) note(g.first);
+            for (const auto &kv : f.slot_forms) note(kv.first);
+        };
+        scan(p_.main);
+        for (const auto &kv : p_.funcs) scan(kv.second);
+        if (any) globals_.assign(mx + 1, qotrt_none_v());
+    }
     static int32_t plain(int32_t s) {
         return s & ~((int32_t)LIR_GLOBAL_BIT | (int32_t)LIR_UPVAL_BIT);
     }
@@ -172,8 +206,11 @@ private:
         if (isGlobal(s)) {
             const int32_t k = plain(s);
             if (k < 0 || k > 1000000) throw InterpError("bad global slot");
+            // 运行期禁止扩容：resize 会让此前取到的 V16& 悬垂（= 静默 UB）。
+            // prepareGlobals() 已按 LIR 元数据铺满，越界即是预扫漏项 —— 报错
+            // 比读到野值强。
             if ((size_t)k >= globals_.size())
-                globals_.resize((size_t)k + 1, qotrt_none_v());
+                throw InterpError("bad global slot（未预分配，检查 prepareGlobals 扫描面）");
             return globals_[(size_t)k];
         }
         if (isUpval(s)) {
@@ -282,15 +319,29 @@ private:
                     slot(i.dst, fr) = cv ? constVal(*cv) : qotrt_null_v();
                     break;
                 }
-                case LIR_MOV_V:
-                    slot(i.dst, fr) = cslot(i.a, fr);
+                case LIR_MOV_V: {
+                    const V16 src = cslot(i.a, fr);
+                    slot(i.dst, fr) = src;
+#ifdef QOT_S4_TRACE
+                    if (std::getenv("QOT_S4_TRACE"))
+                        std::fprintf(stderr, "[s4] MOV dst=%d src=%d t=%d p=%p\n",
+                                     (int)i.dst, (int)i.a, (int)src.t, src.u.p);
+#endif
                     break;
+                }
                 case LIR_MOV_F:
                     fr.d[(size_t)i.dst] = fr.d[(size_t)i.a];
                     break;
                 case LIR_ARITH_GEN: {
                     V16 a = cslot(i.a, fr), b = cslot(i.b, fr), out;
                     qotrt_arith(i.pred, &a, &b, &out);
+#ifdef QOT_S4_TRACE
+                    if (std::getenv("QOT_S4_TRACE"))
+                        std::fprintf(stderr, "[s4] ARITH op=%d a(t=%d i=%lld d=%g) b(t=%d i=%lld d=%g) -> t=%d i=%lld d=%g\n",
+                                     (int)i.pred, (int)a.t, (long long)a.u.i, a.u.d,
+                                     (int)b.t, (long long)b.u.i, b.u.d,
+                                     (int)out.t, (long long)out.u.i, out.u.d);
+#endif
                     slot(i.dst, fr) = out;
                     break;
                 }
@@ -345,6 +396,13 @@ private:
                 case LIR_BR_IF: {
                     V16 a = cslot(i.a, fr);
                     const bool t = qotrt_truthy_str(&a) != nullptr;
+#ifdef QOT_S4_TRACE
+                    if (std::getenv("QOT_S4_TRACE"))
+                        std::fprintf(stderr, "[s4] BR%s slot=%d t=%d i=%lld d=%g truthy=%d -> %d\n",
+                                     (i.op == LIR_BR_IF) ? "IF" : "IF_NOT", (int)i.a,
+                                     (int)a.t, (long long)a.u.i, a.u.d, (int)t,
+                                     (t == (i.op == LIR_BR_IF)) ? i.target : -1);
+#endif
                     if (t == (i.op == LIR_BR_IF)) fr.pc = i.target;
                     break;
                 }
@@ -372,6 +430,14 @@ private:
                     const int n = (int)i.args.size() > 64 ? 64 : (int)i.args.size();
                     for (int k = 0; k < n; k++) as[k] = cslot(i.args[(size_t)k], fr);
                     slot(i.dst, fr) = fn(as, n);
+#ifdef QOT_S4_TRACE
+                    if (std::getenv("QOT_S4_TRACE")) {
+                        const V16 r = slot(i.dst, fr);
+                        std::fprintf(stderr, "[s4] CALL %s argc=%d tag0=%d -> t=%d i=%lld d=%g p=%p\n",
+                                     nm.c_str(), n, n > 0 ? (int)as[0].t : -1,
+                                     (int)r.t, (long long)r.u.i, r.u.d, r.u.p);
+                    }
+#endif
                     break;
                 }
                 case LIR_ENV_NEW: {
@@ -473,6 +539,12 @@ private:
                         qotrt_arr_push((QArr *)out.u.p, v);
                     }
                     slot(i.dst, fr) = out;
+#ifdef QOT_S4_TRACE
+                    if (std::getenv("QOT_S4_TRACE"))
+                        std::fprintf(stderr, "[s4] ARRNEW dst=%d t=%d p=%p len=%d\n",
+                                     (int)i.dst, (int)out.t, out.u.p,
+                                     (int)((QArr *)out.u.p)->len);
+#endif
                     break;
                 }
                 case LIR_MAKE_DICT: {

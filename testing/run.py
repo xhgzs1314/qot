@@ -47,6 +47,9 @@ GOLDEN_LOG = os.path.join(GOLDEN, 'CHANGES.log')
 
 PY = sys.executable
 DLL = os.path.join(ROOT, 'qotrun.dll')
+# VM 运行时是 Windows 构建产物（ctypes.CDLL）；非 Windows 平台没有它，
+# 依赖 VM 的路径改为 SKIP，不让「环境缺失」伪装成用例失败。
+HAS_DLL = os.path.exists(DLL)
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
@@ -204,6 +207,16 @@ class Result:
         self.actual = actual
 
 
+def _shell_cmd(cmd: str) -> str:
+    """用例 json 的 setup/prerun 钩子命令：`{PY}` 展开为当前解释器路径。
+
+    历史上这些钩子写死 `python ...`（Windows 上存在 python 启动器），
+    Linux 只有 python3 —— 写死即平台分叉。{PY} 让同一份用例跨平台可跑。
+    """
+    py = '"%s"' % PY if ' ' in PY else PY
+    return (cmd or '').replace('{PY}', py)
+
+
 def _start_setup(case: Case):
     """case json 顶层 "setup": [shell 命令] —— 后台进程（网络用例的本地
     服务器等）。【P1030-4】与 oracle 裁判的 setup/teardown 同构；失败即止
@@ -212,7 +225,7 @@ def _start_setup(case: Case):
     for cmd in case.meta.get('setup') or []:
         try:
             procs.append(subprocess.Popen(
-                cmd, cwd=ROOT, shell=True,
+                _shell_cmd(cmd), cwd=ROOT, shell=True,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         except Exception:
             break
@@ -238,7 +251,7 @@ def _prerun(case: Case):
     非零退出 → 返回错误文本（调用方判 FAIL）。【M7 · 】"""
     for cmd in case.meta.get('prerun') or []:
         try:
-            p = subprocess.run(cmd, cwd=ROOT, shell=True, capture_output=True,
+            p = subprocess.run(_shell_cmd(cmd), cwd=ROOT, shell=True, capture_output=True,
                                text=True, encoding='utf-8', errors='replace',
                                timeout=180)
         except Exception as e:
@@ -293,8 +306,10 @@ def _run_case_inner(case: Case, update_golden: bool) -> Result:
     actual_lines = None
     checked = []
 
-    # --- VM 路径 ---
-    if case.runs_on in ('vm', 'both'):
+    # --- VM 路径（没有 qotrun.dll 的平台整段跳过）---
+    if case.runs_on == 'vm' and not HAS_DLL:
+        return Result(case.name, 'SKIP', detail='VM 不可用（无 %s）' % DLL)
+    if case.runs_on in ('vm', 'both') and HAS_DLL:
         ok, cp = do_compile(case)
         if not ok:
             return Result(case.name, 'FAIL',
@@ -448,6 +463,12 @@ class _StringSink:
 # ---------------------------------------------------------------- fuzz（S-01）
 def run_fuzz_suite(count: int, native_sample: int, seed_base: int):
     """fuzz 差分套件（S-01）：interp × VM × native(抽样)。委托 fuzz/run_fuzz.py。"""
+    if not HAS_DLL:
+        # 三方差分的期望源是 VM（qotrun.dll + _vm_batch.py）。没有 VM 就没有
+        # 裁判 —— 硬跑只会把「VM 无输出」误分类成已知白名单（假覆盖）。
+        return [Result('fuzz_suite', 'SKIP',
+                       detail='fuzz 为 interp×VM×native 三方差分：期望源 VM '
+                              '不可用（无 qotrun.dll），Linux/无 DLL 环境跳过')]
     import subprocess as _sp
     results = []
     cmd = [PY, os.path.join(HERE, 'fuzz', 'run_fuzz.py'),
@@ -627,6 +648,8 @@ def _startup_noise(repeat=5):
 
 
 def run_perf(repeat: int, report: str, update: bool):
+    if not os.path.exists(DLL):
+        return [Result('perf', 'SKIP', detail='VM 不可用（无 %s），perf 套件跳过' % DLL)]
     base_path = os.path.join(PERF, 'perf.json')
     base = load_json(base_path) if os.path.exists(base_path) else {}
     noise = _startup_noise()
@@ -765,11 +788,6 @@ def main(argv=None) -> int:
     os.makedirs(ARTIFACTS, exist_ok=True)
     os.makedirs(GOLDEN, exist_ok=True)
 
-    # 环境检查
-    if not os.path.exists(DLL):
-        print('[错误] 缺少 %s（先跑 ot-asset/c/vmcshit/build.ps1）' % DLL, file=sys.stderr)
-        return 3
-
     suites = ALL_SUITES if args.suite == 'all' else [s.strip() for s in args.suite.split(',')]
     for s in suites:
         if s not in ALL_SUITES:
@@ -780,6 +798,18 @@ def main(argv=None) -> int:
             print('[错误] 未知套件: %s' % s, file=sys.stderr)
             return 2
     suites = [s for s in suites if s in ALL_SUITES]
+
+    # 环境检查：qotrun.dll 是 VM/perf 的 Windows 专属件（ctypes.CDLL 加载）。
+    # 缺失时只跳过依赖它的套件，其余（syntax/sema/interp/module/native/cpp/
+    # unit/ci/fuzz）不依赖 VM，Linux 上照跑。
+    if not os.path.exists(DLL):
+        needs_dll = [s for s in suites if s in ('perf', 'vm')]
+        if needs_dll and args.suite != 'all':
+            print('[错误] 套件 %s 需要 %s（Windows VM 构建产物）'
+                  % (','.join(needs_dll), DLL), file=sys.stderr)
+            return 3
+        print('[提示] 未找到 %s：跳过 perf/vm 套件' % DLL, file=sys.stderr)
+        suites = [s for s in suites if s not in ('perf', 'vm')]
 
     results = []
     try:
@@ -810,6 +840,15 @@ def main(argv=None) -> int:
                 elif s == 'interp_s4':
                     # 【S4】C++ 直译器 vs AOT：native 语料 80/80 逐行一致。
                     # 语义单一真相源 = qotrt_*，这里钉的是「两个执行器同果」。
+                    import qot_cache as _qcb
+                    qotc_bin = _qcb.qotc_path()
+                    if not qotc_bin:
+                        # 直译器住在 qotc 二进制里（Windows: build.bat → qotc.exe；
+                        # POSIX: qotc/build.sh → qotc）。缺失 = 环境缺失，不是回归。
+                        results.append(Result(
+                            's4_interp_parity', 'SKIP',
+                            detail='qotc 二进制缺失（%s）：C++ 直译器未构建' % qotc_bin))
+                        continue
                     cmd = [PY, os.path.join(ROOT, 'qotc', 'tools', 'interp_smoke.py'),
                            '--suite', 'native', '--oracle', 'aot']
                     p = subprocess.run(cmd, cwd=ROOT, capture_output=True,

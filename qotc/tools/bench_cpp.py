@@ -30,7 +30,7 @@ from frontend_const_bench import _gen_modproj  # noqa: E402
 
 sys.argv = _ARGV
 
-QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe')
+QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
 LIR_PY = os.path.join(ROOT, 'qotc', 'tools', 'lir_py.py')
 CGEN_PY = os.path.join(ROOT, 'qotc', 'tools', 'cgen_py.py')
 

@@ -1580,25 +1580,40 @@ class NativeCg(object):
         return False
 
     def _emit_f_group_operand(self, x, xmm):
-        """组头操作数 → xmm（LOAD_F64 带 0.0 确定性硬化：非 NUM 落 0.0，
-        不再保留陈旧槽值）。返回 False = 非组头形态。"""
+        """组头操作数 → xmm（LOAD_F64 带确定性硬化）。返回 False = 非组头形态。
+
+        数值判定 = qotrt_is_num_tag 口径：VT_NUM 直载 double；VT_INT（S3
+        i64）必须 cvtsi2sd 转换（p22 实证：2^63 比较，把 INT payload 当
+        tag≠NUM 归 0.0 会把真值比较成假——native 行为闸门抓到的真 bug，
+        与 cpp 侧 native.cpp 逐字同修）。
+        """
         e = self.e
         e2 = self.e2
         op = x.op
         if op == LOAD_F64:
             src = x.a
-            l_num = self.lab('gnum')
+            l_int = self.lab('gint')
             l_end = self.lab('gend')
             e('\txorl %eax, %eax')
             e2('\tmovq %%rax, %s', xmm)          # 预置 0.0
             if self._is_ref_slot(src):
                 self._addr_of(src, '%r10')
                 e2('\tcmpb $%d, (%%r10)', VT_NUM)
+                e2('\tje %s', l_int)
+                e2('\tcmpb $%d, (%%r10)', VT_INT)
                 e2('\tjne %s', l_end)
+                e('\tcvtsi2sdq 8(%r10), ' + xmm)
+                e2('\tjmp %s', l_end)
+                e2('%s:', l_int)
                 e('\tmovsd 8(%r10), ' + xmm)
             else:
                 e2('\tcmpb $%d, %s', VT_NUM, self._slot_mem(src))
+                e2('\tje %s', l_int)
+                e2('\tcmpb $%d, %s', VT_INT, self._slot_mem(src))
                 e2('\tjne %s', l_end)
+                e('\tcvtsi2sdq ' + self._slot_mem(src, 8) + ', ' + xmm)
+                e2('\tjmp %s', l_end)
+                e2('%s:', l_int)
                 e2('\tmovsd %s, %s', self._slot_mem(src, 8), xmm)
             e2('%s:', l_end)
             return True

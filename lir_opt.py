@@ -531,8 +531,14 @@ def infer_f64(prog):
         # 【S3】整数常量不得把槽拖进 F64 集：否则 `2 + 3` / `i = i + 1` 会被
         # 特化成裸 double（结果变 VT_NUM，2^53 以上失精），整数语义被吃掉。
         # 关闭开关（QOT_NUM_LEGACY=1）时整数本就按 double 产，恢复旧行为。
+        #
+        # 例外：**超出 i64 的整数字面量**。它按 S3 的溢出提升只能是 VT_NUM
+        # （double）—— 运行期根本不存在对应的 VT_INT，因此把它计入数值常量
+        # 不会吃掉任何整数语义（cpp 侧 cgen isNumConst 同此口径；两侧不齐的话
+        # p22 的 `bit_shl(1,63) == -9223372036854775808` 会被一边特化一边不特化，
+        # cmp_cpp/cmp_lir 直接红）。
         if isinstance(v, int) and not _num_legacy():
-            return False
+            return not (-(2 ** 63) <= v < 2 ** 63)
         return True
 
     def key_of(slot, fi):

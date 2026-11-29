@@ -32,6 +32,12 @@ if ROOT not in sys.path:
 PY = sys.executable
 ART = os.path.join(HERE, '.artifacts', 'oracle_diff')
 
+
+def _shell_cmd(cmd):
+    """用例 json 钩子命令：{PY} → 当前解释器（Linux 只有 python3，无 python）。"""
+    py = '"%s"' % PY if ' ' in PY else PY
+    return (cmd or '').replace('{PY}', py)
+
 # 显式差异登记制：'(case, 行号从0)': ('工单', '原因')。
 # 空表 = 本批用例全零分歧；新增登记必须同时给出不可消除的理由。
 # 【M3 】for_in_unified 第 4 行（字典 for-in 键序）：native 槽序
@@ -138,7 +144,7 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
         for cmd in cmds:
             try:
                 procs.append(subprocess.Popen(
-                    cmd, cwd=ROOT, shell=True,
+                    _shell_cmd(cmd), cwd=ROOT, shell=True,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             except Exception:
                 break
@@ -167,7 +173,7 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
             with open(meta, 'r', encoding='utf-8') as f:
                 cmds = _json.load(f).get('prerun') or []
         for cmd in cmds:
-            p = subprocess.run(cmd, cwd=ROOT, shell=True, capture_output=True,
+            p = subprocess.run(_shell_cmd(cmd), cwd=ROOT, shell=True, capture_output=True,
                                text=True, encoding='utf-8', errors='replace',
                                timeout=180)
             if p.returncode != 0:

@@ -87,6 +87,25 @@ std::string stem(const std::string& p) {
     return p.substr(0, dot);
 }
 
+// 换行归一化：与 SourceFile::fromText / Python 文本模式同律（\r\n 与孤立 \r
+// 都归一为 \n）。不归一的话，同一份 CRLF 检出的源在 POSIX 上内联结果每行多
+// 一个 \r —— cmp_inline 实测差 78 字节（= 行数），Windows 侧因 C++ 文本模式
+// 恰好等价而看不出来。
+static std::string normalizeNewlines(const std::string& s) {
+    if (s.find('\r') == std::string::npos) return s;
+    std::string out;
+    out.reserve(s.size());
+    for (size_t k = 0; k < s.size(); k++) {
+        if (s[k] == '\r') {
+            out.push_back('\n');
+            if (k + 1 < s.size() && s[k + 1] == '\n') k++;
+        } else {
+            out.push_back(s[k]);
+        }
+    }
+    return out;
+}
+
 std::string readFile(const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return std::string();
@@ -95,7 +114,7 @@ std::string readFile(const std::string& path) {
     size_t n;
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
     std::fclose(f);
-    return out;
+    return normalizeNewlines(out);
 }
 
 bool fileExists(const std::string& path) {

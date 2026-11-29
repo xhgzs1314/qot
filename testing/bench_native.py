@@ -660,7 +660,21 @@ def _slope(xs, ys):
 
 
 def _rss_kb(pid):
-    """读进程私有内存（PrivateUsage）。Windows 无 psutil 时的最小实现。"""
+    """读进程私有内存（PrivateUsage）。Windows 无 psutil 时的最小实现。
+
+    POSIX 走 /proc/<pid>/status 的 VmRSS（口径差：VmRSS 含共享页，Windows
+    侧 PrivateUsage 是私有提交量 —— 长跑判读只看**趋势/斜率**，不看绝对值，
+    两平台因此仍可比）。
+    """
+    if sys.platform != 'win32':
+        try:
+            with open('/proc/%d/status' % int(pid), 'r') as f:
+                for line in f:
+                    if line.startswith('VmRSS:'):
+                        return int(line.split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        return None
     import ctypes
     from ctypes import wintypes
 

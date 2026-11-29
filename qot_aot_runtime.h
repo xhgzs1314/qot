@@ -24,6 +24,9 @@
 #include <cmath>
 #include <cstddef>
 #include <setjmp.h>
+#if !defined(_WIN32)
+#include <csignal>
+#endif
 
 
 #if defined(_MSC_VER)
@@ -2700,6 +2703,12 @@ static void qotrt_init_limits()
         if (dv > 0)
             qotrt_max_depth = dv;
     }
+#if !defined(_WIN32)
+    // POSIX 语义对齐：对已关闭对端写 socket 默认发 SIGPIPE 直接杀进程，
+    // 而 Windows 的 send() 只回错误码。网络原语的失败面必须是「返回错误」，
+    // 不是进程崩溃（std_net 差分实测：exit -13 = SIGPIPE）。
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 }
 
 static void qotrt_tick()
@@ -3252,9 +3261,17 @@ static bool qrt_lock(FILE *f, const char *mode, int32_t mlen)
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/file.h>   /* POSIX: flock / LOCK_SH|LOCK_EX|LOCK_UN（qrt_lock 用到） */
+#include <cerrno>
 static FILE *qrt_fopen(const char *path, int32_t plen, const char *mode)
 {
     (void)plen;
+    // 语义对齐：Windows 的 _wfopen 对目录一律失败；POSIX 的 fopen 在只读
+    // 模式对目录会**成功**返回 FILE*（首次读取才 EISDIR）——file_open()
+    // 的契约是「打不开 → null」，这里显式拦目录，避免平台分叉。
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+        return nullptr;
     return std::fopen(path, mode);
 }
 static int qrt_remove(const char *path, int32_t plen)
@@ -8645,16 +8662,18 @@ static QrtProc *qrt_proc_spawn_impl(const char *exe, int32_t elen, const char **
     CloseHandle(pi.hThread);
     return p;
 #else
-    (void)elen;
     int outfd[2] = {-1, -1};
     int errfd[2] = {-1, -1};
-    if (pipe(outfd) != 0 || pipe(errfd) != 0)
+    int execfd[2] = {-1, -1}; // CLOEXEC 报错管：exec 成功即 EOF，失败写 errno
+    if (pipe(outfd) != 0 || pipe(errfd) != 0 || pipe(execfd) != 0)
     {
         if (outfd[0] >= 0) { close(outfd[0]); close(outfd[1]); }
         if (errfd[0] >= 0) { close(errfd[0]); close(errfd[1]); }
+        if (execfd[0] >= 0) { close(execfd[0]); close(execfd[1]); }
         qotrt_xfree(p, sizeof(QrtProc));
         return nullptr;
     }
+    fcntl(execfd[1], F_SETFD, FD_CLOEXEC);
     int devnull = open("/dev/null", O_RDONLY);
     pid_t pid = fork();
     if (pid < 0)
@@ -8662,28 +8681,68 @@ static QrtProc *qrt_proc_spawn_impl(const char *exe, int32_t elen, const char **
         if (devnull >= 0) close(devnull);
         close(outfd[0]); close(outfd[1]);
         close(errfd[0]); close(errfd[1]);
+        close(execfd[0]); close(execfd[1]);
         qotrt_xfree(p, sizeof(QrtProc));
         return nullptr;
     }
     if (pid == 0)
     {
+        close(execfd[0]);
         dup2(devnull >= 0 ? devnull : open("/dev/null", O_RDONLY), 0);
         dup2(outfd[1], 1);
         dup2(errfd[1], 2);
         close(outfd[0]); close(outfd[1]);
         close(errfd[0]); close(errfd[1]);
+        // POSIX 铁律：execvp 只拿 argv[0] 当「程序看到的自己的名字」，
+        // QOT 的 proc_run(exe, args) 语义是 args **不含** 程序名 —— 必须
+        // 自己把 exe 顶到 argv[0]。漏了这一步，`python -c '...'` 会被
+        // python 理解成「脚本名是 -c」（Windows 的 CreateProcess 拼命令行
+        // 天然带程序名，所以这处分叉只在 POSIX 显形）。
+        char exebuf[4096];
+        int32_t el = elen;
+        if (el <= 0 || el > 4095)
+            el = static_cast<int32_t>(std::strlen(exe));
+        std::memcpy(exebuf, exe, static_cast<size_t>(el));
+        exebuf[el] = 0;
         char *argv2[4096];
         int32_t n = ac < 4095 ? ac : 4095;
-        for (int32_t i = 0; i < n; i++)
-            argv2[i] = const_cast<char *>(argv[i]);
-        argv2[n] = nullptr;
-        execvp(exe, argv2);
+        // 契约：argv **不含**程序名（proc_run 的实参数组语义）。proc_shell
+        // 内部已经自己带上了 "/bin/sh"，两处都补会变成 `sh sh -c ...`
+        // （sh 会把 argv[1] 当脚本文件打开）——以 argv[0] 是否等于 exe 判重。
+        int32_t off = (n > 0 && std::strcmp(argv[0], exebuf) == 0) ? 0 : 1;
+        if (off)
+            argv2[0] = exebuf;
+        for (int32_t i = 0; i < n && i + off < 4095; i++)
+            argv2[i + off] = const_cast<char *>(argv[i]);
+        argv2[n + off > 4095 ? 4095 : n + off] = nullptr;
+        execvp(exebuf, argv2);
+        {
+            int e = errno; // 执行失败：报给父进程（Windows 侧 CreateProcess 失败=null）
+            ssize_t wr = write(execfd[1], &e, sizeof(e));
+            (void)wr;
+        }
         _exit(127);
     }
     if (devnull >= 0)
         close(devnull);
     close(outfd[1]);
     close(errfd[1]);
+    close(execfd[1]);
+    {
+        // exec 报错管：读到数据 = 子进程 exec 失败（父侧语义必须是 null）。
+        int child_errno = 0;
+        ssize_t en = read(execfd[0], &child_errno, sizeof(child_errno));
+        close(execfd[0]);
+        if (en > 0)
+        {
+            int st0 = 0;
+            waitpid(pid, &st0, 0);
+            close(outfd[0]);
+            close(errfd[0]);
+            qotrt_xfree(p, sizeof(QrtProc));
+            return nullptr;
+        }
+    }
     // 非阻塞：等待循环用 poll 驱动，read 永不卡死主线程
     fcntl(outfd[0], F_SETFL, fcntl(outfd[0], F_GETFL) | O_NONBLOCK);
     fcntl(errfd[0], F_SETFL, fcntl(errfd[0], F_GETFL) | O_NONBLOCK);
@@ -9686,6 +9745,21 @@ static V16 qotrt_ffi_load(V16 *args, int argc)
     pathz[b.len] = 0;
     qotrt_prim_bytes_free(&b);
     void *m = dlopen(pathz, RTLD_NOW | RTLD_LOCAL);
+    if (!m && (std::strcmp(pathz, "msvcrt.dll") == 0 ||
+               std::strcmp(pathz, "msvcrt") == 0 ||
+               std::strcmp(pathz, "ucrtbase.dll") == 0 ||
+               std::strcmp(pathz, "libcmt") == 0))
+    {
+        // CRT 别名：Windows 侧统一用 msvcrt.dll 指代 C 运行时，POSIX 的
+        // 等价物是 glibc（libc.so.6）。名字命中即回落，让跨平台用例共享
+        // 同一份 ffi 调用面（sqrt/strlen/atoi/ldexp 符号全在 libc）。
+        // libm 用 RTLD_GLOBAL 常驻：glibc 把 math 家族拆在 libm.so.6，
+        // 而 Ubuntu 默认 --as-needed 会把未被直接引用的 -lm 丢出 DT_NEEDED，
+        // ffi_sym 的 RTLD_DEFAULT 回落就找不到 sqrt/pow/fmod。
+        void *lm = dlopen("libm.so.6", RTLD_NOW | RTLD_GLOBAL);
+        (void)lm;
+        m = dlopen("libc.so.6", RTLD_NOW | RTLD_GLOBAL);
+    }
     qotrt_xfree(pathz, static_cast<size_t>(b.len) + 1);
     if (!m)
     {
@@ -9729,6 +9803,13 @@ static V16 qotrt_ffi_sym(V16 *args, int argc)
     void *fn = reinterpret_cast<void *>(GetProcAddress(lib->mod, name));
 #else
     void *fn = dlsym(lib->mod, name);
+    if (!fn)
+    {
+        // 符号回落：glibc 把 math 家族拆在 libm（不随 libc 句柄），而
+        // 「msvcrt.dll」别名只指向 libc —— CRT 用例里的 sqrt/pow/fmod
+        // 走这里查全局已加载符号（libm 由链接期 -lm 或 exe 自身带入）。
+        fn = dlsym(RTLD_DEFAULT, name);
+    }
 #endif
     if (!fn)
     {
@@ -10835,6 +10916,20 @@ static V16 qotrt_plugin_load(V16 *args, int argc)
     pathz[b.len] = 0;
     qotrt_prim_bytes_free(&b);
     void *m = dlopen(pathz, RTLD_NOW | RTLD_LOCAL);
+    if (!m && b.len > 4 && std::strcmp(pathz + b.len - 4, ".dll") == 0)
+    {
+        // 扩展名别名：用例与工程代码统一写 Windows 的 .dll，POSIX 的产物
+        // 是 .so —— 命中 .dll 后缀时换 .so 再试一次（同 CRT 别名的思路，
+        // 让同一份用例跨平台可跑而不必改源）。
+        char *alt = static_cast<char *>(qotrt_xalloc(static_cast<size_t>(b.len) + 1));
+        std::memcpy(alt, pathz, static_cast<size_t>(b.len) - 4);
+        alt[b.len - 4] = '.';
+        alt[b.len - 3] = 's';
+        alt[b.len - 2] = 'o';
+        alt[b.len - 1] = 0;
+        m = dlopen(alt, RTLD_NOW | RTLD_LOCAL);
+        qotrt_xfree(alt, static_cast<size_t>(b.len) + 1);
+    }
     qotrt_xfree(pathz, static_cast<size_t>(b.len) + 1);
     if (!m)
     {

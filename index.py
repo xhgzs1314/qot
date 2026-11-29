@@ -1987,9 +1987,13 @@ def _write_qtc(code, output_file: str, aggressive: bool = False, lir_blob: bytes
 
 
 def _find_qotc():
-    """C++ 前端可执行（qotc/qotc.exe）。不存在返回 None（自动回落 Python）。"""
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'qotc', 'qotc.exe')
-    return p if os.path.exists(p) else None
+    """C++ 前端可执行（qotc/qotc.exe | qotc/qotc）。不存在返回 None（回落 Python）。
+
+    解析口径单点在 qot_cache.qotc_path()：路径/平台探测与缓存 key 组件
+    （qotc_bin_hash）必须看同一份二进制，否则会出现「用 A 编译、按 B 记 key」。
+    """
+    import qot_cache
+    return qot_cache.qotc_path()
 
 
 def _qotc_emit(emit: str, compile_src: str, out_path: str, enable_opt: bool,
@@ -2372,7 +2376,11 @@ def _qotc_orch_once(source_file: str, out_exe: str, enable_opt: bool,
     返回 csrc 路径（供 CLI 打"C 源"消息）；未接管返回 None。
     失败**不回落**（与 P6 编译器接线同纪律）：qotc 报错即终止。
     """
-    if os.environ.get('QOT_ORCH', 'cpp') == 'py':
+    # 两侧都默认 qotc 编排（P6.7）：POSIX 的 build 现已可用 —— 运行时是
+    # 头文件单态（无需 qotrt.lib）、链接 flag 走 -lm/动态、GUI 明确拒绝。
+    # Linux native 套件 46/46 与 Python 链一致；QOT_ORCH=py 仍可回退。
+    _default_orch = 'cpp'
+    if os.environ.get('QOT_ORCH', _default_orch) == 'py':
         return None
     qotc = _find_qotc()
     if not qotc:
@@ -2679,7 +2687,10 @@ def _aot_compile(source_file: str, out_exe: str, enable_opt: bool,
     os.makedirs(build_dir, exist_ok=True)
     rt_src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'ot-asset', 'c', 'aot', 'qot_aot_runtime.h')
-    netlibs = ['-lws2_32'] if os.name == 'nt' else []
+    # POSIX 侧：显式 -lm。glibc 把 math 家族拆在 libm.so.6（不随 libc 导出），
+    # FFI 的 CRT 别名（msvcrt.dll → libc）靠 dlsym(RTLD_DEFAULT) 取 sqrt/pow，
+    # 前提是 libm 已进 DT_NEEDED —— 否则 ffi_sym("sqrt") 在 Linux 上必然空。
+    netlibs = ['-lws2_32'] if os.name == 'nt' else ['-lm']
 
     use_gcc = _qcc.compiler_id()['kind'] == 'gcc'
 

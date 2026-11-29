@@ -2799,6 +2799,37 @@ _FFI_PTRS = []    # ffi_ptr 缓冲（进程生命周期持有，镜像 native �
 _FFI_NEXT = [1]
 _FFI_ERR = ['']
 
+# CRT 别名（镜像 native 运行时 qotrt_ffi_load 的同名回落）：Windows 侧统一
+# 用 msvcrt.dll 指代 C 运行时，POSIX 的等价物 = 进程全局符号表（CDLL(None)
+# 走 RTLD_DEFAULT，libc 与随进程加载的 libm 都可解析）。
+_FFI_CRT_NAMES = ('msvcrt.dll', 'msvcrt', 'ucrtbase.dll', 'libcmt')
+_FFI_DLNONE = [None]
+
+
+def _ffi_crt_alias(path):
+    """CRT 名 → 进程全局符号表句柄；非 CRT 名返回 None。"""
+    import ctypes
+    if sys.platform == 'win32':
+        return None
+    if path.strip().lower() not in _FFI_CRT_NAMES:
+        return None
+    if _FFI_DLNONE[0] is None:
+        _FFI_DLNONE[0] = ctypes.CDLL(None)
+    return _FFI_DLNONE[0]
+
+
+def _dlclose(handle):
+    """POSIX 卸载库：句柄是 64 位指针，必须显式 c_void_p。
+
+    不设 argtypes 时 ctypes 按 c_int 传参 → 高位截断 → dlclose 收到野指针
+    直接段错误（p21 插件用例实测 -11；与 Windows 侧 FreeLibrary 同类坑）。
+    """
+    import ctypes
+    dl = ctypes.CDLL(None)
+    dl.dlclose.argtypes = [ctypes.c_void_p]
+    dl.dlclose.restype = ctypes.c_int
+    return dl.dlclose(ctypes.c_void_p(handle))
+
 
 def _ffi_err_set(msg):
     _FFI_ERR[0] = msg
@@ -2840,14 +2871,16 @@ def ffi_load_handler(*args):
     if not path:
         _ffi_err_set('ffi_load: empty path')
         return None
-    try:
-        lib = ctypes.CDLL(path)
-    except Exception:
-        if sys.platform == 'win32':
-            _ffi_err_set('ffi_load: LoadLibrary failed')
-        else:
-            _ffi_err_set('ffi_load: dlopen failed')
-        return None
+    lib = _ffi_crt_alias(path)
+    if lib is None:
+        try:
+            lib = ctypes.CDLL(path)
+        except Exception:
+            if sys.platform == 'win32':
+                _ffi_err_set('ffi_load: LoadLibrary failed')
+            else:
+                _ffi_err_set('ffi_load: dlopen failed')
+            return None
     h = _FFI_NEXT[0]
     _FFI_NEXT[0] += 1
     _FFI_LIBS[h] = lib
@@ -2871,8 +2904,18 @@ def ffi_sym_handler(*args):
     try:
         fn = getattr(lib, name)
     except AttributeError:
-        _ffi_err_set('ffi_sym: symbol not found')
-        return None
+        # POSIX 回落：glibc 把 math 家族拆在 libm —— CRT 别名句柄是 libc，
+        # 从全局符号表（RTLD_DEFAULT）再查一次（镜像 native 侧同名回落）。
+        if sys.platform != 'win32' and _ffi_crt_alias('msvcrt.dll') is not None:
+            try:
+                fn = getattr(_ffi_crt_alias('msvcrt.dll'), name)
+            except AttributeError:
+                fn = None
+        else:
+            fn = None
+        if fn is None:
+            _ffi_err_set('ffi_sym: symbol not found')
+            return None
     h = _FFI_NEXT[0]
     _FFI_NEXT[0] += 1
     _FFI_SYMS[h] = (fn, int(args[0]) if not isinstance(args[0], bool)
@@ -3046,10 +3089,15 @@ def ffi_free_handler(*args):
         except Exception:
             done = False
     else:
-        try:
-            ctypes.CDLL(None).dlclose(lib._handle)
-        except Exception:
-            done = False
+        # CDLL(None)（CRT 别名用的进程全局符号表）没有可卸载的库：
+        # dlopen(NULL) 的句柄 dlclose 会段错误（实测 -11，p19 FFI 用例）。
+        if not lib._handle or lib is _FFI_DLNONE[0]:
+            done = True
+        else:
+            try:
+                _dlclose(lib._handle)
+            except Exception:
+                done = False
     for k in [k for k, (_, lid) in _FFI_SYMS.items() if lid == h]:
         del _FFI_SYMS[k]
     _FFI_LIBS.pop(h, None)
@@ -3488,6 +3536,15 @@ def plugin_load_handler(*args):
     try:
         lib = ctypes.CDLL(path)
     except Exception:
+        lib = None
+    if lib is None and sys.platform != 'win32' and path.lower().endswith('.dll'):
+        # 扩展名别名（镜像 native 侧同名回落）：用例/工程统一写 .dll，
+        # POSIX 产物是 .so。命中 .dll 后缀就换 .so 再试一次。
+        try:
+            lib = ctypes.CDLL(path[:-4] + '.so')
+        except Exception:
+            lib = None
+    if lib is None:
         _ffi_err_set('plugin_load: LoadLibrary failed' if sys.platform == 'win32'
                      else 'plugin_load: dlopen failed')
         return None
@@ -3587,7 +3644,8 @@ def plugin_free_handler(*args):
             done = False
     else:
         try:
-            ctypes.CDLL(None).dlclose(lib._handle)
+            if lib._handle:
+                _dlclose(lib._handle)
         except Exception:
             done = False
     _PLUGIN_LIBS.pop(h, None)

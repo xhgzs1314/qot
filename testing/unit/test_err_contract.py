@@ -40,6 +40,9 @@ def _has_cxx():
 
 
 HAS_CXX = _has_cxx()
+# 三方裁判里的 VM 侧只有 Windows 构建产物（qotrun.dll）。缺失时用例仍要
+# 覆盖 AOT↔interp 两方，但涉及 vm 断言的部分走 SkipTest（环境缺失 ≠ 回归）。
+HAS_VM = os.path.exists(os.path.join(ROOT, 'qotrun.dll'))
 
 
 def _run(args, timeout=180):
@@ -73,6 +76,10 @@ class Engine:
         return _run([self.exe], timeout=120)
 
     def vm(self):
+        # 无 VM 时返回 None（而不是抛 SkipTest）：只断言 vm 的几个用例自己
+        # 显式 skipTest —— 其余用例仍要覆盖 AOT↔interp 两方，不能被拖下水。
+        if not HAS_VM:
+            return None
         if os.path.exists(self.qtc):
             os.remove(self.qtc)
         _run([sys.executable, 'index.py', 'bstrust', 'compile', self.qot, self.qtc])
@@ -92,6 +99,8 @@ class ErrContractTest(unittest.TestCase):
 
     # ---------------- 1. 已一致：字典缺键（三侧都是静默 null） ----------------
     def test_dict_missing_key_agrees(self):
+        if not HAS_VM:
+            self.skipTest('VM 不可用（无 qotrun.dll）：本钉断言三方同律')
         a, v, i = self._three('ec_dict_missing',
                               'var d = &< "a": 1 >&;\noutput(d["zz"]);\n')
         for tag, r in (('aot', a), ('vm', v), ('interp', i)):
@@ -102,6 +111,8 @@ class ErrContractTest(unittest.TestCase):
     # ---------------- 2. 既定定价：发布面静默、开发面硬错 ----------------
     def test_oob_read_pricing_release_engines_silent(self):
         """README 21.4 的既定定价：越界读在 VM/AOT 得 null 且不中断。"""
+        if not HAS_VM:
+            self.skipTest('VM 不可用（无 qotrun.dll）：本钉断言 AOT↔VM 定价')
         a, v, _ = self._three('ec_oob_read',
                               'var a = [1, 2, 3];\noutput(a[10]);\n')
         self.assertEqual(a[0], 0)
