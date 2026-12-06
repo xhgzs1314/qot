@@ -407,7 +407,29 @@ MValuePtr MacroExpander::callBuiltin(const std::string& name,
     if (name == "str") return mvStr(displayStr(arg(0)));
     if (name == "int_to_str") return mvStr(std::to_string(toInt(arg(0))));
     if (name == "to_num") return mvFloat(toNum(arg(0)));
-    if (name == "str_to_num") return mvFloat(toNum(arg(0)));
+    if (name == "str_to_num") {
+        // 整数形态保留：纯整数字面量 → Int，与 qotrt_str_to_num 同律。
+        if (arg(0)->kind == MValue::Kind::String) {
+            const std::string& s = arg(0)->s;
+            size_t p = 0;
+            while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' ||
+                                    s[p] == '\r' || s[p] == '\v' || s[p] == '\f')) p++;
+            size_t e = s.size();
+            while (e > p && (s[e-1] == ' ' || s[e-1] == '\t' || s[e-1] == '\n' ||
+                             s[e-1] == '\r' || s[e-1] == '\v' || s[e-1] == '\f')) e--;
+            size_t q = p;
+            if (q < e && (s[q] == '+' || s[q] == '-')) q++;
+            bool plain = q < e;
+            for (size_t k = q; k < e; k++)
+                if (s[k] < '0' || s[k] > '9') { plain = false; break; }
+            if (plain) {
+                char* end = nullptr;
+                long long iv = std::strtoll(s.substr(p, e - p).c_str(), &end, 10);
+                if (end && *end == '\0') return mvInt(iv);
+            }
+        }
+        return mvFloat(toNum(arg(0)));
+    }
     if (name == "type_of") {
         switch (arg(0)->kind) {
             case MValue::Kind::Null: return mvStr("null");
@@ -544,6 +566,8 @@ MValuePtr MacroExpander::eval(uint32_t exprId, Env* env) {
             const std::string op = ast_->strAt(e.f[0].idx);
             MValuePtr a = eval(e.f[1].idx, env);
             MValuePtr b = eval(e.f[2].idx, env);
+            // 【F-SUGAR】空值合并（宏是编译期纯表达式，无副作用，可先求值两侧）。
+            if (op == "??") return a->kind == MValue::Kind::Null ? b : a;
             if (op == "&&") return mvBool(truthy(a) && truthy(b));
             if (op == "||") return mvBool(truthy(a) || truthy(b));
             if (op == "==") {

@@ -2,6 +2,7 @@
 
 用法:
   python testing/run.py --suite all|unit|cli|syntax|sema|vm|interp|module|native|perf
+  python testing/run.py --suite perf_s4                     # C++ 直译器性能（qotc run）
   python testing/run.py --case testing/cases/native/t01_arith.qot
   python testing/run.py --suite native --case t08_dict      # 只跑一条（快检通道）
 
@@ -67,7 +68,7 @@ CASE_SUITES = {
     'module': 'module',
 }
 ALL_SUITES = ['unit', 'cli', 'syntax', 'sema', 'interp', 'module',
-              'cpp', 'fuzz', 'native', 'perf', 'ci', 'interp_s4']
+              'cpp', 'fuzz', 'native', 'perf', 'perf_s4', 'ci', 'interp_s4']
 
 VM_ABANDONED = os.environ.get('QOT_VM_SUITE', '0') != '1'
 if not VM_ABANDONED:
@@ -796,7 +797,10 @@ def main(argv=None) -> int:
     os.makedirs(ARTIFACTS, exist_ok=True)
     os.makedirs(GOLDEN, exist_ok=True)
 
-    suites = ALL_SUITES if args.suite == 'all' else [s.strip() for s in args.suite.split(',')]
+    # 'perf-s4' 是文档里的写法，内部套件名统一用下划线（与 interp_s4 一致）。
+    suites = (ALL_SUITES if args.suite == 'all' else
+              [s.strip().replace('perf-s4', 'perf_s4')
+               for s in args.suite.split(',')])
     for s in suites:
         if s not in ALL_SUITES:
             if s == 'vm' and VM_ABANDONED:
@@ -845,8 +849,38 @@ def main(argv=None) -> int:
                         results.append(Result(name, 'OK' if ok else 'FAIL', detail=detail))
                 elif s == 'native':
                     results += run_native(args.update_golden)
+                elif s == 'perf_s4':
+                    # 【S4-PERF】C++ 直译器专用性能套件。测的是 `qotc run`
+                    # 本身（不是 index.py 求值器、也不是 VM），基线落
+                    # testing/perf/perf_s4.json（判定用 exec 最小值）。
+                    import qot_cache as _qcb
+                    qotc_bin = _qcb.qotc_path()
+                    if not qotc_bin:
+                        results.append(Result(
+                            's4_perf', 'SKIP',
+                            detail='qotc 二进制缺失：C++ 直译器未构建'))
+                        continue
+                    # 阈值：工具默认 1.15×（独占机器口径，方案文档的验收线）；
+                    # 套件里放宽到 1.5× —— 这台共享 Windows 开发机的 ambient
+                    # 噪声实测可达 ±30%（同一二进制同一负载 min 从 79ms 到
+                    # 115ms），1.15 会频繁假红。要严格比对请直接跑
+                    # `python testing/perf/bench_s4.py`（它按 1.15 判定），
+                    # 或在独占机器上重测。
+                    cmd = [PY, os.path.join(PERF, 'bench_s4.py'),
+                           '--repeat', str(max(15, args.repeat)),
+                           '--regress-ratio', '1.5']
+                    p = subprocess.run(cmd, cwd=ROOT, capture_output=True,
+                                       text=True, encoding='utf-8', errors='replace',
+                                       timeout=1800)
+                    tail = [ln for ln in (p.stdout or '').splitlines()
+                            if ln.strip().startswith('| s4_')]
+                    detail = '; '.join(' '.join(ln.split('|')[1:4]).strip()
+                                       for ln in tail) or (p.stderr or '')[-200:]
+                    results.append(Result(
+                        's4_perf', 'OK' if p.returncode == 0 else 'FAIL',
+                        detail=detail))
                 elif s == 'interp_s4':
-                    # 【S4】C++ 直译器 vs AOT：native 语料 80/80 逐行一致。
+                    # 【S4】C++ 直译器 vs AOT：native 语料逐行一致。
                     # 语义单一真相源 = qotrt_*，这里钉的是「两个执行器同果」。
                     import qot_cache as _qcb
                     qotc_bin = _qcb.qotc_path()

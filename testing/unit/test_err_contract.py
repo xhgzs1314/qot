@@ -11,9 +11,11 @@ VM 弃管后（）本文件收敛为 **AOT ↔ 解释器两方** 裁判（CP-N3/
      差异形状本身：错形状 = FAIL（防止"既定分歧"变成"未定义行为"）；
   3. 作废钉 —— VM 相关（M2-EC1~4），skip 保留考古。
 
-【 CP-N3 交付】S-10 对齐落地：两侧递归深度上限同律（5000，
-QOT_MAX_DEPTH 覆盖）、同文案（`[错误] [2000] 递归深度超限（depth=N，上限 M）`）、
-同退出码（124）。另修复：interp 语法错误曾 exit 0（静默落空）→ 现在 exit 1。
+【 CP-N3 交付 / 统一错误契约】S-10 对齐落地：两条路径递归深度上限同律
+（5000，QOT_MAX_DEPTH 覆盖）、同文案（`[错误] [2000] 递归深度超限（depth=N，
+上限 M）`）、同退出码（3）。退出码分区见 qot_error_contract.h：0 正常 /
+1 用法 / 2 编译 / 3 运行期错 / 4 未捕获异常 / 5 超时 —— 无任何一项占用
+GNU timeout(1) 的 124。另修复：interp 语法错误曾 exit 0（静默落空）→ exit 1。
 """
 import os
 import subprocess
@@ -88,7 +90,16 @@ class Engine:
         return _run([sys.executable, 'index.py', 'bstrust', 'run', self.qtc])
 
     def interp(self):
+        # legacy Python 解释器（oracle）：保留既有「登记定价钉」的差异语义。
         return _run([sys.executable, 'index.py', 'run', self.qot])
+
+    def interpCpp(self):
+        """产品面 C++ 直译器（qotc run）：退出码契约钉专用。"""
+        import qot_cache
+        qotc = qot_cache.qotc_path()
+        if not qotc:
+            raise unittest.SkipTest('qotc 不在场，无法做 AOT↔C++直译器契约裁判')
+        return _run([qotc, 'run', self.qot])
 
 
 @unittest.skipUnless(HAS_CXX, '无 C++ 编译器，跳过三侧错误契约裁判')
@@ -154,21 +165,17 @@ class ErrContractTest(unittest.TestCase):
     # ---------------- 6. M2-EC4（= S-10）：递归深度上限三方一致 ----------------
     @unittest.skip('VM 线已弃管（）：本钉作废')
     def test_recursion_depth_limit_agrees(self):
-        """契约：深度上限 = AOT 的 5000（超限 exit 124 + [2000]），三侧一致。
-
-        现状：AOT exit 124 + `[错误] [2000] 递归深度超限`；VM 无上限照常跑完；
-        解释器撞 Python 栈（~200 层）报 RecursionError。
-        """
+        """契约（作废钉，VM 已弃管）：深度上限 5000 + exit 3 + [2000]。"""
         src = ('number_t func f(k) {\n'
                '    if (k > 6000) { return 0; }\n'
                '    return f(k + 1) + 1;\n'
                '}\n'
                'output(f(0));\n')
         a, v, i = self._three('ec_deep_rec', src)
-        self.assertEqual(a[0], 124, 'AOT 超限应 exit 124')
+        self.assertEqual(a[0], 3, 'AOT 超限应 exit 3')
         self.assertIn('[2000]', a[2])
-        self.assertEqual(v[0], 124, 'VM 也应当在同上限处 exit 124，实际 %s' % v[0])
-        self.assertEqual(i[0], 124, '解释器也应当是同一个确定性契约')
+        self.assertEqual(v[0], 3, 'VM 也应当在同上限处 exit 3，实际 %s' % v[0])
+        self.assertEqual(i[0], 3, '解释器也应当是同一个确定性契约')
 
     # ---------------- 7. AOT 的既有契约不许退化（正向钉） ----------------
     def test_aot_depth_limit_contract_holds(self):
@@ -179,7 +186,7 @@ class ErrContractTest(unittest.TestCase):
                '}\n'
                'output(f(0));\n')
         a, _, _ = self._three('ec_deep_rec2', src)
-        self.assertEqual(a[0], 124)
+        self.assertEqual(a[0], 3)
         self.assertIn('[2000]', a[2])
         self.assertIn('递归深度超限', a[2])
 
@@ -190,18 +197,19 @@ class ErrContractTest(unittest.TestCase):
         return e.aot(), e.interp()
 
     def test_recursion_depth_limit_agrees_two_party(self):
-        """【S-10 终结钉】两侧递归深度契约逐位一致：exit 124 +
-        `[错误] [2000] 递归深度超限（depth=N，上限 5000）`。
-        interp 侧曾以 Python 栈实限（~200 层）+ 英文文案 + exit 1 兜底 ——
-         对齐（求值器 QOT 级计数 + 大栈工作线程）。"""
+        """【S-10 终结钉 / 统一错误契约】两条路径递归深度契约逐位一致：
+        exit 3 + `[错误] [2000] 递归深度超限（depth=N，上限 5000）`。
+        直译器侧曾以 500 上限 + 英文文案 + exit 1 兜底 —— 现已对齐
+        （QOT 级计数 + 64MB 大栈工作线程 + 单一错误契约）。"""
         src = ('number_t func f(k) {\n'
                '    if (k > 6000) { return 0; }\n'
                '    return f(k + 1) + 1;\n'
                '}\n'
                'output(f(0));\n')
-        a, i = self._two('ec_depth_agree', src)
-        self.assertEqual(a[0], 124, 'AOT 深度超限应 exit 124')
-        self.assertEqual(i[0], 124, '解释器应与 AOT 同退出码，实际 %s' % i[0])
+        e = Engine('ec_depth_agree', src)
+        a, i = e.aot(), e.interpCpp()
+        self.assertEqual(a[0], 3, 'AOT 深度超限应 exit 3')
+        self.assertEqual(i[0], 3, '解释器应与 AOT 同退出码，实际 %s' % i[0])
         self.assertIn('[错误] [2000] 递归深度超限（depth=5001，上限 5000）', a[2])
         self.assertIn('[错误] [2000] 递归深度超限（depth=5001，上限 5000）', i[2],
                       '解释器文案必须与 native 逐位一致')

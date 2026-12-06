@@ -1,0 +1,53 @@
+// 临时压力：递归中的闭包 + upvalue 逐层捕获（env 缓存 / 帧池交互）
+number_t func build(n) {
+    var tag = n;
+    number_t func pick() {
+        return tag * 2;
+    }
+    if (n <= 0) {
+        return pick();
+    }
+    return pick() + build(n - 1);
+}
+output(build(5));
+
+// 闭包里套闭包 + 递归调用
+number_t func outer(n) {
+    var a = n;
+    number_t func mid(m) {
+        var b = m;
+        number_t func inner(k) {
+            return a + b + k;
+        }
+        return inner(1);
+    }
+    if (n <= 0) { return mid(0); }
+    return mid(n) + outer(n - 1);
+}
+output(outer(4));
+
+// 闭包在循环里创建并立刻调用
+var total = 0;
+for(i in 5) {
+    number_t func grab() { return i; }
+    total = total + grab();
+}
+output(total);
+
+// 异常穿过多层闭包
+number_t func boom(n) {
+    number_t func bang() {
+        if (n > 0) { throw "deep"; }
+        return n;
+    }
+    return bang();
+}
+var caught = 0;
+for(j in 3) {
+    try {
+        boom(j);
+    } catch (e) {
+        caught = caught + 1;
+    }
+}
+output(caught);

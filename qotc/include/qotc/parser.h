@@ -108,6 +108,10 @@ class Parser {
     Slot parsePrimary();
     Slot parsePostfix(Slot base);
     Slot parsePrimaryBase();
+    // 【F-SUGAR】下标/切片后缀：base[idx] / base[a:b]（含省略边界）。
+    // 切片脱糖为 str_slice 内建调用；普通下标沿用 ArrayIndex/Chain。
+    Slot parseBracketSuffix(Slot base, uint32_t line);
+    Slot sliceCall(Slot base, Slot start, Slot end, uint32_t line);
     bool parseExprListOpt(std::vector<Slot>* out);
     std::vector<Slot> parseDictEntries();
 

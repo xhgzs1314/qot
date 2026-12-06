@@ -69,4 +69,12 @@ int coalesceF(LirProgram* prog);
 // 开关：QOT_NO_ARENA=1。
 int arenaLoops(LirProgram* prog);
 
+// 【S4-PERF】调用图递归性判定，供 `qotc run --stage=auto` 决定「哪些函数
+// 不该做 F64 拆分 / SSA 槽合并」。返回与 LirProgram::allFuncs() 同序的标记
+// （1 = 处在调用环上，含自环）。
+//
+// **纯启发式**：结论只影响优化档位选择，不参与任何 pass 的语义 —— 判错
+// 只损失性能，不会产生错误产物。边口径见实现注释（CALL_DYNAMIC 保守展开）。
+std::vector<uint8_t> recursiveFuncs(const LirProgram& prog);
+
 }  // namespace qotc

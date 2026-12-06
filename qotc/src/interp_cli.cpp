@@ -13,15 +13,21 @@ int s4EmitLir(const std::string &in, const std::string &out, bool opt, bool inli
 
 int runSource(int argc, char **argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "用法: qotc run <源.qot> [--stage=lower] [--inline] [--opt]\n");
+        std::fprintf(stderr,
+                     "用法: qotc run <源.qot> [--stage=auto|lower|inline|promote|f64|"
+                     "peeph|unbox|passes|ssa] [--inline] [--opt] [--no-color]\n");
         return 2;
     }
     const std::string in = argv[2];
-    bool inlineMode = false, opt = false, color = true;
-    std::string stage = "lower";
+    bool opt = false, color = true;
+    // 【S4-PERF】默认档 = auto：生产全链优化 + 递归函数回滚。逐档对照见
+    // cli_main.emitLir 的 stage=="auto" 分支注释；--stage=lower 仍是「裸
+    // lower 产物」的原口径，用于 A/B 归因。
+    std::string stage = "auto";
     for (int k = 3; k < argc; k++) {
         const std::string a(argv[k]);
-        if (a == "--inline") inlineMode = true;
+        // --inline 恒开（下方注释），保留该开关只为 CLI 兼容旧脚本。
+        if (a == "--inline") continue;
         else if (a == "--opt") opt = true;
         else if (a == "--no-color") color = false;
         else if (a.rfind("--stage=", 0) == 0) stage = a.substr(8);

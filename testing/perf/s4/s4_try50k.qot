@@ -1,0 +1,15 @@
+// S4 直译器基准 · 异常热路径：5 万次 throw/catch（帧内 landing 点）
+// 直译器把「本帧能接住的 THROW」做成就地派发，不构造异常对象。
+// 末行输出纯执行毫秒（程序内 time_now_ms 计时）。
+var hits = 0;
+var t0 = time_now_ms();
+for(i in 50000){
+    try {
+        throw i;
+    } catch (e) {
+        hits = hits + 1;
+    }
+}
+var t1 = time_now_ms();
+output(hits);
+output(t1 - t0);

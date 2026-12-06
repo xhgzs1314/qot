@@ -17,6 +17,28 @@
 //     因此 (ptr,len) 视角永恒有效 —— 字典槽直接借用键缓冲（不再 strdup）。
 // ============================================================================
 #pragma once
+// ---- QOT 统一错误契约（内联副本；与 qot_error_contract.h 数值必须一致）----
+#ifndef QOT_ERR_SYNTAX
+#define QOT_ERR_SYNTAX            1000
+#define QOT_ERR_LEX               2000
+#define QOT_ERR_RUNTIME           2000
+#define QOT_ERR_UNCAUGHT          2001
+#define QOT_ERR_TYPE_MISMATCH     2002
+#define QOT_ERR_NOT_CALLABLE      2013
+#define QOT_ERR_IO                3000
+#define QOT_ERR_FILE_NOT_FOUND    3001
+#define QOT_ERR_COMPILE           4000
+#define QOT_ERR_COMPILE_TYPE      4001
+#define QOT_ERR_QTC               4005
+#define QOT_ERR_SYSTEM            9000
+#define QOT_EXIT_OK               0
+#define QOT_EXIT_USAGE            1
+#define QOT_EXIT_COMPILE          2
+#define QOT_EXIT_RUNTIME          3
+#define QOT_EXIT_UNCAUGHT         4
+#define QOT_EXIT_TIMEOUT          5
+#define QOT_DEFAULT_MAX_DEPTH     5000
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -907,7 +929,7 @@ static void qotrt_obj_set(V16 obj, int fid, V16 value)
 // 契约：
 //   * 正常路径零开销 —— 无 try 的程序不触碰这里的任何全局；
 //   * throw 经最近的着陆点 longjmp；被抛值放 qotrt_thrown（跨 longjmp 存活）；
-//   * 未捕获 = 确定性致命：stderr [2001] + exit 124（与深度/超时同档）；
+//   * 未捕获 = 确定性致命：stderr [2001] + exit 4（错误码/退出码见 qot_error_contract.h）；
 //   * 深度/超时上限不可被 catch（它们是资源契约，不是用户错误）；
 //   * throw 放弃的堆对象按 arena-free 定价由池持有（README 21.4 记账），
 //     不做回收 —— 修复它的 scope-arena 登记（路线图 F3 坑点）等 GC 决策一起动。
@@ -1003,9 +1025,9 @@ static V16 qotrt_thrown;
 static void qotrt_fail_not_callable(uint8_t t)
 {
     std::fprintf(stderr,
-                 "[错误] [2013] 该值不可调用（类型 %u）：只有函数/闭包可被调用\n",
-                 (unsigned)t);
-    std::exit(124);
+                 "[错误] [%d] 该值不可调用（类型 %u）：只有函数/闭包可被调用\n",
+                 QOT_ERR_NOT_CALLABLE, (unsigned)t);
+    std::exit(QOT_EXIT_RUNTIME);
 }
 
 // qotrt_throw 定义在 qotrt_to_str_value 之后（未捕获文案要字符串化被抛值）
@@ -1846,11 +1868,11 @@ static void qotrt_throw(V16 v)
         qotrt_thrown = v;
         QBuf b = {nullptr, 0, 0};
         qotrt_to_str_value(&qotrt_thrown, &b);
-        std::fprintf(stderr, "[错误] [2001] 未捕获的 throw: %s\n",
-                     b.p ? b.p : "null");
+        std::fprintf(stderr, "[错误] [%d] 未捕获的 throw: %s\n",
+                     QOT_ERR_UNCAUGHT, b.p ? b.p : "null");
         if (b.p)
             qotrt_xfree(b.p, b.cap);
-        std::exit(124);
+        std::exit(QOT_EXIT_UNCAUGHT);
     }
     qotrt_thrown = v;
     QotrtLanding *top = qotrt_landings;
@@ -2655,7 +2677,7 @@ static V16 qotrt_const(int idx)
 
 // ---------------------------------------------------------------- 资源上限（S-03）
 // QOT_TIMEOUT_MS：回跳计数预算（main() 里读环境变量，0/未设 = 不限）。
-// 每次循环回边（JMP/BR 目标 ≤ 当前 pc）计数一次；超限 → stderr [2000] + exit 124。
+// 每次循环回边（JMP/BR 目标 ≤ 当前 pc）计数一次；超限 → stderr [2000] + exit 5（超时档）。
 // 粒度是粗校准（TICKS_PER_MS 为经验常数），目的是兜底死循环而非精确计时。
 #ifdef QOT_RT_SPLIT
 extern long long qotrt_ticks;
@@ -2670,21 +2692,21 @@ static long long qotrt_tick_limit = -1;   // -1 = 未初始化；INT64_MAX = 不
 #ifdef QOT_RT_SPLIT
 extern int qotrt_max_depth;
 #else
-static int qotrt_max_depth = 5000;        // 递归深度上限（QOT_MAX_DEPTH 可覆盖）
+static int qotrt_max_depth = QOT_DEFAULT_MAX_DEPTH; // 递归深度上限（QOT_MAX_DEPTH 可覆盖）
 #endif
 
 static void qotrt_fail_timeout(long long ms)
 {
-    std::fprintf(stderr, "[错误] [2000] 执行超时（QOT_TIMEOUT_MS=%lld，回跳计数超限）\n",
-                 ms);
-    std::exit(124);
+    std::fprintf(stderr, "[错误] [%d] 执行超时（QOT_TIMEOUT_MS=%lld，回跳计数超限）\n",
+                 QOT_ERR_RUNTIME, ms);
+    std::exit(QOT_EXIT_TIMEOUT);
 }
 
 static void qotrt_fail_depth(int depth)
 {
-    std::fprintf(stderr, "[错误] [2000] 递归深度超限（depth=%d，上限 %d）\n",
-                 depth, qotrt_max_depth);
-    std::exit(124);
+    std::fprintf(stderr, "[错误] [%d] 递归深度超限（depth=%d，上限 %d）\n",
+                 QOT_ERR_RUNTIME, depth, qotrt_max_depth);
+    std::exit(QOT_EXIT_RUNTIME);
 }
 
 static void qotrt_init_limits()
@@ -5372,14 +5394,37 @@ static double qrt_parse_num(const char *s, int32_t len, bool *ok)
     return good ? d : 0.0;
 }
 
+// 【整数形态保留】纯整数字面量（可含 +/-，无小数点与指数）且在 i64 域内
+// → VT_INT，打印为 "1" 而非 "1.000000"；其余仍 VT_NUM。失败哨兵保持 -1.0。
+static bool qrt_is_plain_int(const char *p, int32_t n)
+{
+    int32_t i = 0;
+    if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+    if (i >= n) return false;
+    for (; i < n; i++)
+        if (p[i] < '0' || p[i] > '9') return false;
+    return true;
+}
+
 static V16 qotrt_str_to_num(V16 *args, int argc)
 {
     if (argc < 1)
         return qotrt_num(-1.0);
     QrtBytes b;
     qotrt_prim_bytes(&args[0], &b);
+    // 裁空白（与 qrt_parse_num 同口径），用于判定纯整数形态。
+    int32_t i = 0, j = b.len;
+    while (i < j && qrt_is_ws(b.p[i])) i++;
+    while (j > i && qrt_is_ws(b.p[j - 1])) j--;
+    const bool plain = qrt_is_plain_int(b.p + i, j - i);
     bool ok;
     double d = qrt_parse_num(b.p, b.len, &ok);
+    if (ok && plain && d >= -9223372036854775808.0 && d < 9223372036854775808.0)
+    {
+        long long iv = (long long)d;
+        qotrt_prim_bytes_free(&b);
+        return qotrt_int(iv);
+    }
     qotrt_prim_bytes_free(&b);
     return ok ? qotrt_num(d) : qotrt_num(-1.0);
 }

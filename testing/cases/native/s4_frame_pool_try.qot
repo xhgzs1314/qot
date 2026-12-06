@@ -1,0 +1,75 @@
+// 临时压力：递归 + try/finally + throw 捕获（帧池 + 处理器栈截断回归）
+var finCount = 0;
+
+number_t func deep(n) {
+    if (n <= 0) { throw "bottom"; }
+    try {
+        return deep(n - 1) + 1;
+    } finally {
+        finCount = finCount + 1;
+    }
+}
+
+number_t func guarded(n) {
+    try {
+        return deep(n) + 1;
+    } catch (e) {
+        return 1000 + n;
+    }
+}
+
+var t = 0;
+for(k in 5) {
+    t = t + guarded(30 + k);
+}
+output(t);
+output(finCount);
+
+// 深度递归后立刻再来一轮（帧池复用 + 处理器栈清零）
+number_t func rec_sum(n) {
+    if (n <= 0) { return 0; }
+    return n + rec_sum(n - 1);
+}
+output(rec_sum(2000));
+output(rec_sum(2000));
+
+// 循环里的 try/finally（每轮都进入 + 每轮都收尾）
+var acc = 0;
+for(i in 6) {
+    try {
+        if (i != 3) {
+            acc = acc + i;
+        }
+    } finally {
+        acc = acc + 100;
+    }
+}
+output(acc);
+
+// 嵌套 try，异常由外两层接住
+number_t func nest(n) {
+    try {
+        try {
+            if (n > 0) { throw n; }
+            return 0;
+        } finally {
+            acc = acc + 1;
+        }
+    } catch (e) {
+        return e;
+    }
+}
+output(nest(7));
+output(nest(0));
+
+// 递归内的 try 每层都有 catch（每层都就地接住）
+number_t func catcher(n) {
+    try {
+        if (n == 0) { throw 99; }
+        return catcher(n - 1) + 1;
+    } catch (e) {
+        return e;
+    }
+}
+output(catcher(9));
+output(catcher(50));

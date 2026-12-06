@@ -1152,7 +1152,16 @@ def _parse_full_num(v):
 def str_to_num_handler(*args):
     _need_args(args, 1)
     v, ok = _parse_full_num(args[0])
-    return v if ok else -1
+    if not ok:
+        return -1
+    # 整数形态保留：纯整数字面量且落在 i64 域内 → int，打印为 "1" 而非
+    # "1.000000"；其余仍 float。与 C++ qotrt_str_to_num 逐位同律。
+    t = _prim_bytes(args[0]).decode('ascii', 'ignore').strip(_WS)
+    if re.fullmatch(r'[+-]?\d+', t):
+        iv = int(t)
+        if -(1 << 63) <= iv < (1 << 63):
+            return iv
+    return v
 
 
 def num_is_valid_handler(*args):

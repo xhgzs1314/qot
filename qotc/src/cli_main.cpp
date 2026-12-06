@@ -47,18 +47,19 @@ void usage() {
     std::printf(
         "qotc 0.1.0 -- QOT 编译器\n"
         "用法:\n"
-        "  qotc run <源.qot> [--stage=lower] [--inline] [--opt] [--no-color]\n"
+        "  qotc run <源.qot> [--stage=auto] [--inline] [--opt] [--no-color]\n"
         "  qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--no-cache] [-v]\n"
         "  qotc --in=<file.qot> --emit=tokens|ast|astopt|qtc|lir|cpp|asm|cppsplit|merged\n"
         "       [--out=<file|dir>] [--sema] [--opt] [--inline] [--dll]\n"
-        "       [--stage=lower|inline|promote|f64|peeph|unbox|passes|ssa] [--no-color]\n"
+        "       [--stage=auto|lower|inline|promote|f64|peeph|unbox|passes|ssa] [--no-color]\n"
         "  qotc --version | --help\n"
         "说明:\n"
         "  --emit=tokens  输出词法 token 序列（对拍基线，见 qotc/tools/tokens_py.py）\n"
         "  --emit=ast     解析 AST（--sema 附带语义检查）\n"
         "  --emit=astopt  strip + astcomopt 后的 AST（--opt 路径对拍）\n"
         "  --emit=qtc     .qtc 字节码（--opt 启用 astcomopt，--inline 内联 require）\n"
-        "  --emit=lir     LIR（--stage=lower|inline|promote|f64|peeph|unbox|passes|ssa）\n"
+        "  --emit=lir     LIR（--stage=auto|lower|inline|promote|f64|peeph|unbox|\n"
+        "                 passes|ssa；auto = 生产全链 + 递归函数回滚，`qotc run` 缺省档）\n"
         "  --emit=cpp     自包含 C++ 源（生产管线全链；--dll 发宿主导出桥）\n"
         "  --emit=asm     x64 GAS 汇编（native 后端，生产管线全链）\n"
         "  --emit=exe     直接产可执行文件（--out=<x.exe>；[--native] 走 x64 后端，\n"
@@ -478,6 +479,18 @@ int emitLir(const std::string& in, const std::string& out, bool opt, bool inline
             fn();
             dbgPhase(nm, s);
         };
+        // Python optimize_f64 收尾自检（失败即抛，两侧一致不产产物）。
+        const auto selfCheckLir = [&] {
+            const std::vector<std::string> errs = prog->verify();
+            if (errs.empty()) return;
+            std::string first5;
+            const int m = (int)std::min<size_t>(5, errs.size());
+            for (int k = 0; k < m; k++) {
+                if (k) first5 += "; ";
+                first5 += errs[(size_t)k];
+            }
+            cfgFail("N-02 优化后 LIR 自检失败: " + first5);
+        };
         if (stage == "inline") {
             P("inline_v2", [&] { inlineCallsV2(prog.get()); });
         } else if (stage == "promote") {
@@ -512,23 +525,46 @@ int emitLir(const std::string& in, const std::string& out, bool opt, bool inline
             P("peephole", [&] { peepholeStage(prog.get()); });
             P("unbox", [&] { unboxLoops(prog.get()); });
             P("coalesce_f", [&] { coalesceF(prog.get()); });
-            P("verify", [&] {
-                // Python optimize_f64 收尾自检（失败即抛，两侧一致不产产物）。
-                const std::vector<std::string> errs = prog->verify();
-                if (!errs.empty()) {
-                    std::string first5;
-                    const int m = (int)std::min<size_t>(5, errs.size());
-                    for (int k = 0; k < m; k++) {
-                        if (k) first5 += "; ";
-                        first5 += errs[(size_t)k];
-                    }
-                    cfgFail("N-02 优化后 LIR 自检失败: " + first5);
-                }
-            });
+            P("verify", [&] { selfCheckLir(); });
             if (stage == "ssa") {
                 P("ssa", [&] { ssaRegalloc(prog.get()); });
                 P("arena", [&] { arenaLoops(prog.get()); });
             }
+        } else if (stage == "auto") {
+            // 【S4-PERF】`qotc run` 的默认档：生产全链优化 + 递归函数回滚。
+            //
+            // 依据（testing/perf/s4，同机同源实测）：F64 拆分与 SSA 槽合并
+            // 对**递归**函数是净损失 —— 每层调用都要多跑几条 LOAD_F64 /
+            // STORE_F64 与块间跳转，而递归函数本来就不可能靠内联消掉调用；
+            // 反过来，非递归的直线循环与小函数收益极大（loop 150 万、call
+            // 20 万档都是数量级差异）。
+            //
+            // 因此回滚粒度取**函数**而不是程序：先按生产链全量优化（内联已
+            // 把非递归被调体搬进调用方，这部分收益保留），再把「处在调用环
+            // 上」的函数整体还原到「内联 + 全局提升」形态。同一程序里递归
+            // 部分不退化、非递归部分照拿收益。
+            //
+            // 注意：`--stage=passes|ssa` 两个档位的产物一字未改（回滚只发生
+            // 在这个新档位里），`--emit=*` 的既有阶段因此逐字节不变。
+            P("inline_v2", [&] { inlineCallsV2(prog.get()); });
+            P("promote", [&] { promoteGlobals(prog.get()); });
+            std::vector<LirFunction> base;
+            for (const LirFunction* f : prog->allFuncs()) base.push_back(*f);
+            P("infer_f64", [&] { inferF64(prog.get()); });
+            P("peephole", [&] { peepholeStage(prog.get()); });
+            P("unbox", [&] { unboxLoops(prog.get()); });
+            P("coalesce_f", [&] { coalesceF(prog.get()); });
+            P("ssa", [&] { ssaRegalloc(prog.get()); });
+            P("arena", [&] { arenaLoops(prog.get()); });
+            P("reroll", [&] {
+                const std::vector<uint8_t> rec = recursiveFuncs(*prog);
+                std::vector<LirFunction*> cur = prog->allFuncsMut();
+                const size_t m = std::min(cur.size(), base.size());
+                for (size_t k = 0; k < m; k++) {
+                    if (rec[k]) *cur[k] = base[k];
+                }
+            });
+            P("verify", [&] { selfCheckLir(); });
         } else if (stage == "v2") {
             std::string payload;
             for (const LirFunction* f : prog->allFuncs()) {

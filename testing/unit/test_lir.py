@@ -3,6 +3,7 @@
 
 由 testing/run.py --suite unit 调度。
 """
+import json
 import os
 import sys
 import unittest
@@ -19,6 +20,25 @@ from lir import LirProgram, LirFunction, LirInstr  # noqa: E402
 import lir_lower  # noqa: E402
 
 ART = os.path.join(TESTING, '.artifacts')
+
+
+def python_frontend_handles(qot_path):
+    """该用例是否属于 Python 前端（grammar + bytecode）的语言面。
+
+    【口径】`qotc-only` 标记的用例是「Python 前端已退役后由 qotc 单独落地」
+    的语法（字符串切片 s[a:b]、??/?./??=/&&=/||= 等）。本测试类走的是
+    Python 前端，遇到这些用例只能跳过，不能报「解析失败」——那不是回归，
+    是用例语言面与前端口径不匹配。
+    """
+    meta = os.path.splitext(qot_path)[0] + '.json'
+    if not os.path.exists(meta):
+        return True
+    try:
+        with open(meta, 'r', encoding='utf-8') as f:
+            tags = json.load(f).get('tags') or []
+    except Exception:
+        return True
+    return 'qotc-only' not in tags
 
 
 def compile_qot_to_vmcode(qot_path):
@@ -210,6 +230,8 @@ class LirLowerTest(unittest.TestCase):
         for fn in sorted(os.listdir(vm_dir)):
             if not fn.endswith('.qot'):
                 continue
+            if not python_frontend_handles(os.path.join(vm_dir, fn)):
+                continue  # qotc-only 用例：Python 前端语言面外（见 helper 说明）
             code = compile_qot_to_vmcode(os.path.join(vm_dir, fn))
             prog = lir_lower.lower_program(code)
             self.assertEqual(prog.verify(), [], '%s: LIR 自检失败' % fn)
@@ -376,7 +398,10 @@ class LirLowerTest(unittest.TestCase):
         for fn in sorted(os.listdir(os.path.join(TESTING, 'cases', 'native'))):
             if not fn.endswith('.qot'):
                 continue
-            code = compile_qot_to_vmcode(os.path.join(TESTING, 'cases', 'native', fn))
+            full = os.path.join(TESTING, 'cases', 'native', fn)
+            if not python_frontend_handles(full):
+                continue  # qotc-only 用例：Python 前端语言面外（见 helper 说明）
+            code = compile_qot_to_vmcode(full)
             prog = lir_lower.lower_program(code)
             for f in prog.all_funcs():
                 seen.update(i.op for i in f.instrs)

@@ -63,7 +63,7 @@ class S03LimitsTest(unittest.TestCase):
 
     def test_timeout_kills_deadloop(self):
         p = self._build_and_run(DEADLOOP, env={'QOT_TIMEOUT_MS': '50'})
-        self.assertEqual(p.returncode, 124, p.stderr[-200:])
+        self.assertEqual(p.returncode, 5, p.stderr[-200:])
         self.assertIn('[2000]', p.stderr)
         self.assertIn('超时', p.stderr)
 
@@ -75,7 +75,7 @@ class S03LimitsTest(unittest.TestCase):
     def test_depth_limit_kills_runaway_recursion(self):
         p = self._build_and_run(DEEPREC, env={'QOT_MAX_DEPTH': '1000'},
                                 run_timeout=60)
-        self.assertEqual(p.returncode, 124, p.stderr[-200:])
+        self.assertEqual(p.returncode, 3, p.stderr[-200:])
         self.assertIn('[2000]', p.stderr)
         self.assertIn('递归深度', p.stderr)
 

@@ -1,0 +1,30 @@
+{
+ "name": "s4_frame_pool_try",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "5160",
+   "160",
+   "2001000",
+   "2001000",
+   "612",
+   "7",
+   "0",
+   "108",
+   "149"
+  ]
+ },
+ "tags": [
+  "qotc-only",
+  "interp",
+  "frame-pool",
+  "try"
+ ],
+ "note": "qotc-only（try/finally 属 qotc 语言面）。S4 直译器帧池 + 处理器栈回归钉：递归每层都 push landing 点（深度 30..34 × 5 轮），每层 finally 都必须执行（finCount=160）；紧接着的两轮 rec_sum(2000) 检验帧池复用与处理器栈在深递归返回后归零；嵌套 try 的异常由外两层接住；递归内每层自带 catch 的链式传播（catcher 108/149）。期望值可手工推演：finCount=Σ(30..34)=160，t=5×1000+160=5160，acc=Σ(0..5 除 3)+6×100=612。"
+}

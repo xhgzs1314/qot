@@ -1,0 +1,22 @@
+{
+ "name": "err_depth_limit",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 3,
+  "stdout": [],
+  "stderr_empty": false,
+  "stderr_contains": [
+   "[错误] [2000] 递归深度超限（depth=5001，上限 5000）"
+  ]
+ },
+ "tags": [
+  "error-contract",
+  "depth",
+  "qotc-only"
+ ],
+ "note": "统一错误契约：递归超限 = [2000] + exit 3（避开 GNU timeout 的 124）。与 qotc run 直译器、C 后端共用 qotrt_max_depth（QOT_MAX_DEPTH 可覆盖）；三路径文案与退出码一致，由 unit 契约钉交叉验证。"
+}

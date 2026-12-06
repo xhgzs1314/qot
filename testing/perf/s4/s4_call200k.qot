@@ -1,0 +1,12 @@
+// S4 直译器基准 · 非递归小函数调用：20 万次
+// 末行输出纯执行毫秒（程序内 time_now_ms 计时）。
+number_t func add(a, b){
+    return a + b;
+}
+
+var s = 0;
+var t0 = time_now_ms();
+for(i in 200000){ s = add(s, i); }
+var t1 = time_now_ms();
+output(s);
+output(t1 - t0);

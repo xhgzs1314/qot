@@ -1,0 +1,92 @@
+{
+ "s4_fib30": {
+  "exec_ms_median": 586.0,
+  "exec_ms_min": 565.0,
+  "wall_ms_median": 620.215,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ },
+ "s4_loop15m": {
+  "exec_ms_median": 114.0,
+  "exec_ms_min": 91.0,
+  "wall_ms_median": 147.82,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ },
+ "s4_call200k": {
+  "exec_ms_median": 16.0,
+  "exec_ms_min": 9.0,
+  "wall_ms_median": 47.165,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ },
+ "s4_closure200k": {
+  "exec_ms_median": 48.0,
+  "exec_ms_min": 36.0,
+  "wall_ms_median": 82.202,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ },
+ "s4_array500k": {
+  "exec_ms_median": 101.0,
+  "exec_ms_min": 80.0,
+  "wall_ms_median": 131.524,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ },
+ "s4_try50k": {
+  "exec_ms_median": 5.0,
+  "exec_ms_min": 4.0,
+  "wall_ms_median": 35.654,
+  "repeat": 15,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "056199e",
+   "date": "2026-12-07 02:39:48",
+   "qotc": "qotc\\qotc.exe"
+  }
+ }
+}

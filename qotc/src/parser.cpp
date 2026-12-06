@@ -951,8 +951,9 @@ Slot Parser::parseIdentStatement() {
     Slot lhs = parsePrimary();
     const Node& ln = ast_->nodeAt(lhs.idx);
 
+    // 【F-SUGAR】逻辑赋值 ??= / &&= / ||= 归入复合赋值族。
     const bool isCompound = isOp("+=") || isOp("-=") || isOp("*=") || isOp("/=") ||
-                            isOp("%=");
+                            isOp("%=") || isOp("??=") || isOp("&&=") || isOp("||=");
     if (isOp("=") || isCompound) {
         const std::string op = cur_.text;
         const Token opTok = cur_;
@@ -1001,9 +1002,16 @@ Slot Parser::parseIdentStatement() {
             if (op == "=") {
                 return mk(NodeKind::Assignment, first.line, {strSlot(name), rhs});
             }
-            const char opChar = op[0];
-            char opBuf[2] = {opChar, '\0'};
+            // 【F-SUGAR】逻辑赋值脱糖：x ??= rhs → x = (x ?? rhs) 等。
+            // ?? 在 bytecode 层短路且左侧只求值一次；&&/|| 沿用既有用法。
             Slot left = mk(NodeKind::Identifier, first.line, {strSlot(name)});
+            std::string binOp = op.substr(0, op.size() - 1);  // 去尾部 '='
+            if (op == "&&=" || op == "||=" || op == "??=") {
+                Slot bin = mk(NodeKind::BinaryOp, first.line,
+                              {strSlot(binOp), left, rhs});
+                return mk(NodeKind::Assignment, first.line, {strSlot(name), bin});
+            }
+            char opBuf[2] = {op[0], '\0'};
             Slot bin = mk(NodeKind::BinaryOp, first.line,
                           {strSlot(std::string(opBuf)), left, rhs});
             return mk(NodeKind::Assignment, first.line, {strSlot(name), bin});
@@ -1022,10 +1030,12 @@ Slot Parser::parseIdentStatement() {
             if (op == "=") {
                 return mk(NodeKind::FieldAssignment, 0, {obj, member, rhs});
             }
-            const char opChar = op[0];
-            char opBuf[2] = {opChar, '\0'};
+            // 【F-SUGAR】字段逻辑赋值：obj->f ??= rhs → obj->f = (obj->f ?? rhs)。
+            std::string binOp = (op == "??=" || op == "&&=" || op == "||=")
+                                    ? op.substr(0, op.size() - 1)
+                                    : std::string(1, op[0]);
             Slot bin = mk(NodeKind::BinaryOp, 0,
-                          {strSlot(std::string(opBuf)), lhs, rhs});
+                          {strSlot(binOp), lhs, rhs});
             return mk(NodeKind::FieldAssignment, 0, {obj, member, bin});
         }
         fail(opTok);
@@ -1096,6 +1106,14 @@ Slot Parser::parseExpressionFromPrimary(Slot base) {
     base = parseBitXorFrom(base);
     base = parseBitOrFrom(base);
     base = parseLogicalFrom(base);
+    // 【F-SUGAR】空值合并 `??`（右结合，优先级低于 ||、高于三元）：
+    // 保持为 BinaryOp("??")，由 bytecode 层特判生成短路代码（a 只求值一次）。
+    // 右侧递归走完整优先级链，天然实现 a ?? b ?? c → a ?? (b ?? c)。
+    if (isOp("??")) {
+        advance();
+        Slot rhs = parseExpression();
+        base = mk(NodeKind::BinaryOp, 0, {strSlot("??"), base, rhs});
+    }
     // ternary（右结合）
     if (isOp("?")) {
         advance();
@@ -1246,22 +1264,81 @@ Slot Parser::parsePrimary() {
     return parsePostfix(parsePrimaryBase());
 }
 
+// 【F-SUGAR】切片脱糖：slice(base, start, end) → str_slice(base, start, end)。
+// 省略起点用 0；省略终点用 INT_MAX（runtime 的 str_slice 会把超长截到 len，
+// 因此 base 只求值一次，无需 str_len(base)）。
+Slot Parser::sliceCall(Slot base, Slot start, Slot end, uint32_t line) {
+    std::vector<Slot> args{base, start, end};
+    return mk(NodeKind::FunctionCall, line,
+              {strSlot("str_slice"), listSlot(std::move(args))});
+}
+
+// 【F-SUGAR】下标/切片后缀统一解析。
+//   base[idx]       → ArrayIndex（Ident 首次）/ ArrayIndexChain（其余）
+//   base[a:b]       → str_slice(base, a, b)
+//   base[:b]/[a:]/[:] → 省略边界的 str_slice
+Slot Parser::parseBracketSuffix(Slot base, uint32_t line) {
+    // 调用前 cur_ == '['
+    advance();
+    Slot start;
+    bool startOmitted = isColon();
+    if (!startOmitted) start = parseExpression();
+    if (isColon()) {
+        advance();
+        // 省略边界必须是 Literal **节点**（不是裸 Slot::ofInt）——sema 的
+        // visitFunctionCall 只统计 Node 参数，裸整数会被当成无形参跳过。
+        Slot end = mk(NodeKind::Literal, line, {Slot::ofInt(2147483647)});
+        if (!isPunct("]")) end = parseExpression();
+        expectPunct("]");
+        if (startOmitted) start = mk(NodeKind::Literal, line, {Slot::ofInt(0)});
+        return sliceCall(base, start, end, line);
+    }
+    expectPunct("]");
+    const Node& nb = ast_->nodeAt(base.idx);
+    if (nb.kind == NodeKind::Identifier) {
+        return mk(NodeKind::ArrayIndex, line, {nb.f[0], start});
+    }
+    return mk(NodeKind::ArrayIndexChain, line, {base, start});
+}
+
 Slot Parser::parsePostfix(Slot base) {
     for (;;) {
-        if (!isOp("->")) break;
-        advance();
-        const std::string member = expectIdent();
-        if (isPunct("(")) {
+        if (isOp("->")) {
             advance();
-            std::vector<Slot> args;
-            const bool nonEmpty = parseExprListOpt(&args);
-            expectPunct(")");
-            base = mk(NodeKind::MethodCall, 0,
-                      {base, strSlot(member),
-                       nonEmpty ? listSlot(std::move(args)) : Slot::null()});
-        } else {
-            base = mk(NodeKind::FieldAccess, 0, {base, strSlot(member)});
+            const std::string member = expectIdent();
+            if (isPunct("(")) {
+                advance();
+                std::vector<Slot> args;
+                const bool nonEmpty = parseExprListOpt(&args);
+                expectPunct(")");
+                base = mk(NodeKind::MethodCall, 0,
+                          {base, strSlot(member),
+                           nonEmpty ? listSlot(std::move(args)) : Slot::null()});
+            } else {
+                base = mk(NodeKind::FieldAccess, 0, {base, strSlot(member)});
+            }
+            continue;
         }
+        // 【F-SUGAR】可选链 `?.`：`a?.b` → `a == null ? null : a->b`。
+        // base 存入合成临时槽只求值一次；TernaryExpr 在 bytecode 层短路。
+        if (isOp("?.")) {
+            advance();
+            const std::string member = expectIdent();
+            const std::string tmp = freshSynthetic("oc");
+            pendingStatements_.push_back(
+                mk(NodeKind::VarDeclaration, 0, {strSlot(tmp), base}));
+            Slot tmpId = mk(NodeKind::Identifier, 0, {strSlot(tmp)});
+            Slot nil = mk(NodeKind::Literal, 0, {Slot::null()});
+            Slot cond = mk(NodeKind::BinaryOp, 0, {strSlot("=="), tmpId, nil});
+            Slot fa = mk(NodeKind::FieldAccess, 0, {tmpId, strSlot(member)});
+            Slot nil2 = mk(NodeKind::Literal, 0, {Slot::null()});
+            base = mk(NodeKind::TernaryExpr, 0, {cond, nil2, fa});
+            continue;
+        }
+        // 注意：通用 `expr[..]` 后缀刻意不在这里支持——`g()[0]`（函数调用
+        // 结果直接下标）是既有负例契约（err_call_result_index.qot）。切片
+        // 只在 Ident/FieldAccess 等可寻址位置由 parsePrimaryBase 分支处理。
+        break;
     }
     return base;
 }
@@ -1365,15 +1442,12 @@ Slot Parser::parsePrimaryBase() {
                            nonEmpty ? listSlot(std::move(args)) : Slot::null()});
             }
             if (isPunct("[")) {
-                advance();
-                Slot idx = parseExpression();
-                expectPunct("]");
-                Slot base = mk(NodeKind::ArrayIndex, t.line, {strSlot(name), idx});
+                // 【F-SUGAR】统一走后缀解析：普通索引保持 ArrayIndex/Chain
+                // 原形状（对拍不变），含 `:` 时脱糖为 str_slice。
+                Slot base = mk(NodeKind::Identifier, t.line, {strSlot(name)});
+                base = parseBracketSuffix(base, t.line);
                 while (isPunct("[")) {
-                    advance();
-                    Slot i2 = parseExpression();
-                    expectPunct("]");
-                    base = mk(NodeKind::ArrayIndexChain, 0, {base, i2});
+                    base = parseBracketSuffix(base, 0);
                 }
                 return base;
             }

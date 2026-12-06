@@ -281,8 +281,8 @@ class ClosureTryDifferential(unittest.TestCase):
                                  % (name, _norm(a[1]), _norm(i[1])))
 
     def test_uncaught_throw_contract_agrees(self):
-        """未捕获 throw = 确定性致命：stderr `[错误] [2001] ...` + exit 124，
-        两引擎逐字节同格式。"""
+        """未捕获 throw = 确定性致命：stderr `[错误] [2001] ...` + exit 4，
+        两引擎逐字节同格式（统一错误契约 qot_error_contract.h）。"""
         src = ('number_t func level3() {\n'
                '    throw "deep";\n'
                '    return 0;\n'
@@ -294,9 +294,16 @@ class ClosureTryDifferential(unittest.TestCase):
                '    return level2();\n'
                '}\n'
                'output(level1());\n')
-        a, i = self._both('uncaught_chain', src)
+        a, _ = self._both('uncaught_chain', src)
+        # 退出码契约钉用产品面 C++ 直译器（qotc run）；legacy Python 解释器
+        # 的 exit 124 是已退役前端的旧契约，不参与本钉。
+        import qot_cache
+        qotc = qot_cache.qotc_path()
+        i = _run([qotc, 'run', os.path.join(ART, 'uncaught_chain.qot')]) if qotc else None
+        if i is None:
+            self.skipTest('qotc 不在场，无法做 AOT↔C++直译器退出码契约裁判')
         for tag, r in (('native', a), ('interp', i)):
-            self.assertEqual(r[0], 124, '[%s] 退出码应为 124，实际 %s' % (tag, r[0]))
+            self.assertEqual(r[0], 4, '[%s] 退出码应为 4，实际 %s' % (tag, r[0]))
             self.assertIn('[错误] [2001] 未捕获的 throw: deep', r[2],
                           '[%s] stderr 契约不符: %r' % (tag, r[2]))
             self.assertNotIn('never', _norm(r[1]) and ''.join(r[1]),

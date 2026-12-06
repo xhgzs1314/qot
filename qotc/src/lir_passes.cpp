@@ -1765,4 +1765,96 @@ int inlineCallsV2(LirProgram* prog) {
     return total;
 }
 
+// ---------------------------------------------------------------- S4-PERF
+// 调用图递归性判定。边口径：
+//   * CALL_USER    —— name_table[func_idx] 精确解析；
+//   * CALL_OMETHOD —— 先按 name_table[name_idx]（直译器的函数回退路径），
+//                     再按 pred(= 全局 mid) 反查所有同名方法函数（运行期
+//                     按 (类, mid) 派发，同 mid 的都可能被命中）；
+//   * CALL_DYNAMIC —— 闭包目标运行期才定，保守展开成「全部 MAKE_CLOSURE 目标」。
+// 高估（多判递归）只会少做优化，不会出错，故不需要更精细的点到分析。
+std::vector<uint8_t> recursiveFuncs(const LirProgram& prog) {
+    const std::vector<const LirFunction*> fs = prog.allFuncs();
+    const size_t n = fs.size();
+    std::vector<uint8_t> rec(n, 0);
+    if (n == 0) return rec;
+
+    std::unordered_map<std::string, size_t> id;
+    for (size_t k = 0; k < n; k++) id.emplace(fs[k]->name, k);
+
+    auto nameAt = [](const LirFunction& f, int idx) -> const std::string* {
+        if (idx < 0 || idx >= (int)f.name_table.size()) return nullptr;
+        return &f.name_table[(size_t)idx];
+    };
+
+    // 闭包目标全集（CALL_DYNAMIC 的出边）
+    std::vector<size_t> cloAll;
+    for (size_t k = 0; k < n; k++) {
+        for (const LirInstr& ins : fs[k]->instrs) {
+            if (ins.op != LIR_MAKE_CLOSURE) continue;
+            const std::string* nm = nameAt(*fs[k], ins.func_idx);
+            if (nm == nullptr) continue;
+            auto it = id.find(*nm);
+            if (it != id.end()) cloAll.push_back(it->second);
+        }
+    }
+
+    std::vector<std::vector<size_t>> adj(n);
+    for (size_t k = 0; k < n; k++) {
+        std::vector<size_t>& out = adj[k];
+        for (const LirInstr& ins : fs[k]->instrs) {
+            if (ins.op == LIR_CALL_USER || ins.op == LIR_CALL_OMETHOD) {
+                const std::string* nm = nameAt(
+                    *fs[k], ins.op == LIR_CALL_USER ? ins.func_idx : ins.name_idx);
+                if (nm != nullptr) {
+                    auto it = id.find(*nm);
+                    if (it != id.end()) out.push_back(it->second);
+                }
+                if (ins.op == LIR_CALL_OMETHOD) {
+                    for (const auto& cls : prog.objmeta.classes) {
+                        for (const auto& mv : cls.methods) {
+                            auto mid = prog.objmeta.methodIds.find(mv.first);
+                            if (mid == prog.objmeta.methodIds.end()) continue;
+                            if (mid->second != ins.pred) continue;
+                            auto it = id.find(mv.second);
+                            if (it != id.end()) out.push_back(it->second);
+                        }
+                    }
+                }
+            } else if (ins.op == LIR_CALL_DYNAMIC) {
+                for (size_t t : cloAll) out.push_back(t);
+            }
+        }
+    }
+
+    // 「从 k 出发能否回到 k」。函数数在单文件量级，逐源点 DFS 足够。
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<size_t> stack;
+    for (size_t s = 0; s < n; s++) {
+        for (size_t t : adj[s]) {
+            if (t == s) {
+                rec[s] = 1;
+                break;
+            }
+        }
+        if (rec[s]) continue;
+        std::fill(seen.begin(), seen.end(), 0);
+        stack.clear();
+        seen[s] = 1;
+        for (size_t t : adj[s]) stack.push_back(t);
+        while (!stack.empty()) {
+            const size_t cur = stack.back();
+            stack.pop_back();
+            if (cur == s) {
+                rec[s] = 1;
+                break;
+            }
+            if (seen[cur]) continue;
+            seen[cur] = 1;
+            for (size_t t : adj[cur]) stack.push_back(t);
+        }
+    }
+    return rec;
+}
+
 }  // namespace qotc

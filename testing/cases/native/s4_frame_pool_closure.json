@@ -1,0 +1,25 @@
+{
+ "name": "s4_frame_pool_closure",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "30",
+   "25",
+   "10",
+   "2"
+  ]
+ },
+ "tags": [
+  "qotc-only",
+  "interp",
+  "frame-pool",
+  "closure"
+ ],
+ "note": "qotc-only 对齐 tag（与同批 S4 回归钉一致）。S4 直译器帧池 + upvalue 词法层缓存回归钉：递归里逐层建闭包并读 upvalue（build=30）、闭包套闭包三层捕获（outer=25）、循环内建闭包按引用捕获（total=10）、异常穿过多层闭包（caught=2）。均为可手工推演的定点值：build(5)=2Σ(1..5)=30；outer(n)=2n+1+outer(n-1)，outer(0)=1；Σ(0..4)=10。"
+}

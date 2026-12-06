@@ -1388,6 +1388,45 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
         }
         case NodeKind::BinaryOp: {
             const std::string op = n.f[0].tag == Slot::Tag::Str ? ast_->strAt(n.f[0].idx) : "";
+            // 【F-SUGAR】空值合并 `a ?? b`：a 为 null 时取 b，否则取 a。
+            // 短路且 a 只求值一次（存入临时槽），用现有 VM 指令实现，
+            // 三后端（interp/C/native）自动获得同一语义。
+            if (op == "??") {
+                ternCounter_++;
+                const std::string tmpA = "__coalesce_a_" + std::to_string(ternCounter_);
+                const std::string tmpR = "__coalesce_r_" + std::to_string(ternCounter_);
+                const int slotA = varOperand(code, tmpA, true);
+                const int slotR = varOperand(code, tmpR, true);
+                compileValueSlot(n.f[1], code);          // push a
+                { VmInstr st; st.op = VM_STORE_VAR; st.kind = VmInstr::ArgKind::Int;
+                  st.i1 = slotA; code->instructions.push_back(st); }  // tmpA = a
+                { VmInstr p; p.op = VM_PUSH_VAR; p.kind = VmInstr::ArgKind::Int;
+                  p.i1 = slotA; code->instructions.push_back(p); }    // push a
+                { VmInstr p; p.op = VM_PUSH_CONST; p.kind = VmInstr::ArgKind::None;
+                  code->instructions.push_back(p); }                  // push null
+                { VmInstr b; b.op = VM_BINARY_OP; b.kind = VmInstr::ArgKind::Int;
+                  b.i1 = 11 /* OP_EQ */; code->instructions.push_back(b); }  // a == null
+                const int jfPos = (int)code->instructions.size();
+                { VmInstr j; j.op = VM_JUMP_IF_FALSE; j.kind = VmInstr::ArgKind::Int;
+                  j.i1 = 0; code->instructions.push_back(j); }        // not null -> else
+                compileValueSlot(n.f[2], code);          // push b
+                { VmInstr st; st.op = VM_STORE_VAR; st.kind = VmInstr::ArgKind::Int;
+                  st.i1 = slotR; code->instructions.push_back(st); }  // tmpR = b
+                const int jmpPos = (int)code->instructions.size();
+                { VmInstr j; j.op = VM_JUMP; j.kind = VmInstr::ArgKind::Int;
+                  j.i1 = 0; code->instructions.push_back(j); }
+                const int elsePos = (int)code->instructions.size();
+                code->instructions[jfPos].i1 = elsePos;
+                { VmInstr p; p.op = VM_PUSH_VAR; p.kind = VmInstr::ArgKind::Int;
+                  p.i1 = slotA; code->instructions.push_back(p); }    // push a
+                { VmInstr st; st.op = VM_STORE_VAR; st.kind = VmInstr::ArgKind::Int;
+                  st.i1 = slotR; code->instructions.push_back(st); }  // tmpR = a
+                const int endPos = (int)code->instructions.size();
+                code->instructions[jmpPos].i1 = endPos;
+                { VmInstr p; p.op = VM_PUSH_VAR; p.kind = VmInstr::ArgKind::Int;
+                  p.i1 = slotR; code->instructions.push_back(p); }    // push result
+                break;
+            }
             compileValueSlot(n.f[1], code);
             compileValueSlot(n.f[2], code);
             static const std::unordered_map<std::string, int> kMap = {
