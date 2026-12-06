@@ -67,6 +67,7 @@ enum class NodeKind : uint16_t {
     WhileStatement,
     StopStatement,
     ContinueStatement,
+    TryFinallyStatement,
     KindCount
 };
 
@@ -172,6 +173,17 @@ class Ast {
 
     uint32_t add(NodeKind kind, uint32_t line);
     void set(uint32_t node, int index, Slot v);
+    // 【F-PARAMS】影子字段：索引 >= kindFieldCount 的槽位。**不进 dump、不进
+    // 结构比较**（dump 只遍历 nfields），因此对拍闸门零影响；只承载编译期
+    // 元数据（形参表的可变参下标 / 必填个数）。节点被重建时必须显式搬运
+    // （astopt 的 optFunc/optClass、macro 的 rewriteNode 已处理）。
+    void setShadow(uint32_t node, int index, Slot v) {
+        if (index >= 0 && index < 6) nodes_[node].f[index] = v;
+    }
+    Slot shadow(uint32_t node, int index) const {
+        if (index < 0 || index >= 6) return Slot::null();
+        return nodes_[node].f[index];
+    }
     void setLine(uint32_t node, uint32_t line) { nodes_[node].line = line; }
     uint32_t list(std::vector<Slot> items);
     uint32_t intern(const std::string& s);

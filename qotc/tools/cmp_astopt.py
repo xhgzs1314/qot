@@ -13,9 +13,26 @@
 """
 import argparse
 import glob
+import io
 import os
 import subprocess
 import sys
+
+
+# ---------------------------------------------------------------- qotc-only 用例
+# 首行注释含 `qotc-only` 的用例：新语言特性只在 qotc 落地（Python 前端已退场），
+# 与退休前端的逐字节对拍对它没有判据意义 → 显式 SKIP（计数可见，不静默吞掉）。
+QOTC_ONLY_MARK = 'qotc-only'
+
+
+def is_qotc_only(path):
+    try:
+        with io.open(path, encoding='utf-8') as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return QOTC_ONLY_MARK in head
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
@@ -68,6 +85,10 @@ def main():
     skipped = []
     for i, path in enumerate(files):
         rel = os.path.relpath(path, ROOT)
+        if is_qotc_only(path):
+            skipped.append((rel, 'qotc-only 用例：Python 前端已退场'))
+            print('SKIP %s（qotc-only 用例：Python 前端已退场）' % rel)
+            continue
         out_py = os.path.join(WORK, 'py_%05d.txt' % i)
         out_cpp = os.path.join(WORK, 'cpp_%05d.txt' % i)
         has_req = False

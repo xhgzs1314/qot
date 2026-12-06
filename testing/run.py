@@ -288,6 +288,14 @@ def run_case(case: Case, update_golden: bool, suite: str = '') -> Result:
 def _run_case_inner(case: Case, update_golden: bool) -> Result:
     expect = case.expect
 
+    # --- native 口径用例（非 native 套件里也会出现：module/syntax 等目录）---
+    # 旧实现只认 interp/vm/both：runs_on='native' 的用例在非 native 套件里
+    # **一条分支都不进**，actual=[] → golden 写成空、比对恒等 —— 门形同虚设。
+    if case.runs_on == 'native':
+        aot_dir = os.path.join(ARTIFACTS, 'aot')
+        os.makedirs(aot_dir, exist_ok=True)
+        return run_native_case(case, aot_dir, update_golden)
+
     # --- 只验证编译失败的负例 ---
     if case.runs_on == 'none':
         ok, p = do_compile(case)

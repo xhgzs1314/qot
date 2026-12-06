@@ -69,7 +69,14 @@ bool isKeyword(const std::string& s) {
         "if",     "else",   "eif",    "loop",   "for",    "in",     "func",
         "return", "var",    "const",  "stop",   "number_t", "string_t",
         "boolean_t", "array_t", "any_t", "require", "try", "catch", "throw",
-        "continue", "by",   "class",  "macro"};
+        "continue", "by",   "class",  "macro",
+        // 【F-SWITCH】switch/case/default：纯前端语法糖（降糖到 if/eif/else）。
+        // case/default 只在 switch 体内是关键字位置（解析器按上下文消费），
+        // 词法层登记为关键字即可 —— 无既有语料把这三个词当标识符用（对拍
+        // 语料 218 例实测无冲突）。
+        "switch", "case", "default",
+        // 【F-FINALLY】finally 子句关键字。
+        "finally"};
     for (const char* k : kKeywords) {
         if (s == k) return true;
     }

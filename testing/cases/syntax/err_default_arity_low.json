@@ -1,0 +1,12 @@
+{
+ "name": "err_default_arity_low",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["至少需要"],
+  "artifact": null
+ },
+ "tags": ["sema", "negative", "default-args"],
+ "note": "实参少于必填下限 → 语义致命（G-10 同款：静态可判错不放行）。"
+}

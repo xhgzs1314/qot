@@ -118,15 +118,31 @@ class BlockLower {
                 ir_.emit(LirInstr(LIR_STOP));
             }
         }
+        // 【F-JUMPEND】末尾兜底之后，最后一条指令必然是 RET/STOP —— 记住它的
+        // LIR 下标，供「跳到字节码流末尾」的挂起跳转回填。
+        endLir_ = (int)ir_.instrs.size() - 1;
     }
 
+    // 【F-JUMPEND】跳到「字节码流末尾」（target_pc == 指令条数）是结构化字节码
+    // 的合法形态：if 链 / loop 的 break 落在函数体最后一条语句时，收尾跳转的
+    // 目标正是「没有下一条指令」。旧实现把它当越界直接报错 —— 于是
+    // `func f(n) { if (a) { return 1; } else { return 2; } }` 这类**函数体以
+    // if 结尾**的写法在 AOT/LIR 链上编译失败（Python 链 lir_lower 同源同病）。
+    // 语义上跳到流末尾 = 落进函数尾（user = 返回 null 的 RET，main = STOP），
+    // 因此回填到 endLir_ 即可；栈快照不受影响（末尾不压值）。
     void resolvePending() {
+        const int endPc = (int)code_->instructions.size();
         for (const auto& p : pending_) {
             auto it = b2l_.find(p.second);
-            if (it == b2l_.end()) {
-                lowerFail("跳转目标 pc" + std::to_string(p.second) + " 未落到任何指令（pc 越界？）");
+            if (it != b2l_.end()) {
+                ir_.instrs[(size_t)p.first].target = it->second;
+                continue;
             }
-            ir_.instrs[(size_t)p.first].target = it->second;
+            if (p.second >= endPc && endLir_ >= 0) {
+                ir_.instrs[(size_t)p.first].target = endLir_;
+                continue;
+            }
+            lowerFail("跳转目标 pc" + std::to_string(p.second) + " 未落到任何指令（pc 越界？）");
         }
         pending_.clear();
     }
@@ -189,6 +205,7 @@ class BlockLower {
     std::vector<LirConstVal> pool_;
     int nBase_ = 0;
     int tmp_ = 0;
+    int endLir_ = -1;  // 【F-JUMPEND】末尾 epilogue 的 LIR 下标
 };
 
 void BlockLower::one(const VmInstr& ins, int pc) {

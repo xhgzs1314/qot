@@ -202,6 +202,72 @@ std::vector<std::string> LirFunction::verify() const {
     return errs;
 }
 
+// 【F-EXDEPTH】运行期着陆点深度（见 lir.h 注释）。
+std::vector<int> LirFunction::runtimeDepths() const {
+    const int n = (int)instrs.size();
+    std::vector<int> d((size_t)n + 1, -1);
+    if (n <= 0) return d;
+    std::vector<int> work;
+    d[0] = 0;
+    work.push_back(0);
+    auto relax = [&](int pc, int v) {
+        if (pc < 0 || pc > n) return;
+        const int cur = d[(size_t)pc];
+        if (cur < 0) {
+            d[(size_t)pc] = v;
+            work.push_back(pc);
+        } else if (v < cur) {
+            d[(size_t)pc] = v;
+            work.push_back(pc);
+        }
+    };
+    while (!work.empty()) {
+        const int pc = work.back();
+        work.pop_back();
+        const int out = d[(size_t)pc];
+        if (pc >= n) continue;
+        const LirInstr& i = instrs[(size_t)pc];
+        switch (i.op) {
+            case LIR_TRY_PUSH:
+                relax(pc + 1, out + 1);
+                relax(i.target, out);  // 异常边：landing 处本帧已被摘除
+                break;
+            case LIR_TRY_POP:
+                relax(pc + 1, out > 0 ? out - 1 : 0);
+                break;
+            case LIR_JMP:
+                relax(i.target, out);
+                break;
+            case LIR_BR_IF_NOT:
+            case LIR_BR_IF:
+            case LIR_BR_F:
+            case LIR_GUARD_NUM:
+            case LIR_GUARD_TYPE:
+                relax(i.target, out);
+                relax(pc + 1, out);
+                break;
+            case LIR_RET_V:
+            case LIR_RET_F:
+            case LIR_STOP:
+            case LIR_THROW:
+                break;  // 无顺序后继（THROW 由 TRY_PUSH 的异常边建模）
+            default:
+                relax(pc + 1, out);
+                break;
+        }
+    }
+    // 不可达指令回填线性深度（与旧模型逐字一致，死代码零差异）。
+    int lin = 0;
+    for (int pc = 0; pc <= n; pc++) {
+        if (d[(size_t)pc] < 0) d[(size_t)pc] = lin;
+        if (pc < n) {
+            if (instrs[(size_t)pc].op == LIR_TRY_PUSH) lin++;
+            else if (instrs[(size_t)pc].op == LIR_TRY_POP && lin > 0) lin--;
+        }
+    }
+    return d;
+}
+
 std::vector<const LirFunction*> LirProgram::allFuncs() const {
     std::vector<const LirFunction*> out;
     out.push_back(&main);

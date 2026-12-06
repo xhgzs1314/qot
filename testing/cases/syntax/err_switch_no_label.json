@@ -1,0 +1,12 @@
+{
+ "name": "err_switch_no_label",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "case"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "switch"],
+ "note": "switch 体内没有 case/default 标签 → 语法错误（明确诊断，不静默跳过）。"
+}

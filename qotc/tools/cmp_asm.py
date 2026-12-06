@@ -12,9 +12,26 @@
 """
 import argparse
 import glob
+import io
 import os
 import subprocess
 import sys
+
+
+# ---------------------------------------------------------------- qotc-only 用例
+# 首行注释含 `qotc-only` 的用例：新语言特性只在 qotc 落地（Python 前端已退场），
+# 与退休前端的逐字节对拍对它没有判据意义 → 显式 SKIP（计数可见，不静默吞掉）。
+QOTC_ONLY_MARK = 'qotc-only'
+
+
+def is_qotc_only(path):
+    try:
+        with io.open(path, encoding='utf-8') as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return QOTC_ONLY_MARK in head
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 QOTC = os.path.join(ROOT, 'qotc', 'qotc.exe' if os.name == 'nt' else 'qotc')
@@ -52,6 +69,28 @@ def collect(patterns):
 def read_bytes(path):
     with open(path, 'rb') as f:
         return f.read()
+
+
+# ---------------------------------------------------------------- F-EXDEPTH 偏差
+# 与 cmp_cpp.py 同款：qotc 的着陆点摘除层数取 min(线性, 运行期) —— 冷块被块布局
+# 排到 TRY_POP 之后时旧口径会多摘一层。对拍只允许「qotc 少摘」这一种差异：
+# 去掉 `movq N(%rsp), %rax` + `movq %rax, qotrt_landings(%rip)` 这两行后必须逐字节一致。
+EXDEPTH_FILES = (
+    'testing/cases/native/try_basic.qot',
+    'testing/cases/native/try_control_flow.qot',
+)
+
+_UNWIND_RE = None
+
+
+def strip_unwind_lines(data):
+    global _UNWIND_RE
+    import re
+    if _UNWIND_RE is None:
+        _UNWIND_RE = re.compile(
+            rb'^[ \t]*movq [0-9]+\(%rsp\), %rax[ \t]*\r?\n[ \t]*movq %rax, qotrt_landings\(%rip\)[ \t]*\r?\n',
+            re.MULTILINE)
+    return _UNWIND_RE.sub(b'', data)
 
 
 def diff_report(rel, a, b):
@@ -102,10 +141,15 @@ def main():
         return 2
 
     passed = 0
+    skipped = 0
     failed = []
     skipped = 0
     for i, path in enumerate(files):
         rel = os.path.relpath(path, ROOT)
+        if is_qotc_only(path):
+            skipped += 1
+            print('SKIP %s（qotc-only 用例：Python 前端已退场）' % rel)
+            continue
         try:
             with open(path, encoding='utf-8') as f:
                 has_req = 'require ' in f.read()
@@ -147,6 +191,11 @@ def main():
             if args.verbose:
                 print('PASS %s' % rel)
             continue
+        if rel.replace('\\', '/') in EXDEPTH_FILES:
+            if strip_unwind_lines(a) == strip_unwind_lines(b):
+                passed += 1
+                print('PASS %s（F-EXDEPTH 偏差：qotc 少摘着陆点，其余逐字节一致）' % rel)
+                continue
         failed.append(rel)
         diff_report(rel, a, b)
 

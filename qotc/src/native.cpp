@@ -924,16 +924,20 @@ class NativeCg {
 
         // ---- 指令流（每个 pc 一个标签；循环改步进式融合消费）----
         tryStack_.clear();
-        depths_.assign(instrs.size() + 1, 0);
+        // 【F-EXDEPTH】运行期着陆点深度（异常边视为 landing 处已摘帧）：块布局
+        // 会把分支里的 throw 排到 TRY_POP 之后，线性深度在那种冷块上会多摘一层。
+        depths_ = f.runtimeDepths();
+        if (depths_.size() < instrs.size() + 1) depths_.resize(instrs.size() + 1, 0);
+        depthsLin_.assign(instrs.size() + 1, 0);
         {
-            int d = 0;
+            int dlin = 0;
             for (size_t p = 0; p <= instrs.size(); p++) {
-                depths_[p] = d;
+                depthsLin_[p] = dlin;
                 if (p < instrs.size()) {
                     if (instrs[p].op == LIR_TRY_PUSH) {
-                        d += 1;
-                    } else if (instrs[p].op == LIR_TRY_POP) {
-                        d -= 1;
+                        dlin += 1;
+                    } else if (instrs[p].op == LIR_TRY_POP && dlin > 0) {
+                        dlin -= 1;
                     }
                 }
             }
@@ -1029,16 +1033,27 @@ class NativeCg {
     }
 
     // Python _need_unwind_jump：跳转跨越 try 边界 → 摘除途中着陆点。
+    // 【F-EXDEPTH】摘除层数 = min(线性深度差, 运行期深度差)（与 cgen 同律）：
+    // 冷块（throw 尾）被布局排到 TRY_POP 之后时，线性模型会误判成离开 try 区
+    // 而多摘一层；取 min 既挡住过度摘除，又保证绝不比旧口径多摘。
     void needUnwindJump(const LirInstr& i, int pc) {
         if (tryStack_.empty()) return;
-        const int cur = (pc >= 0 && pc < (int)depths_.size()) ? depths_[(size_t)pc]
-                                                              : 0;
-        const int tgt = (i.target >= 0 && i.target < (int)depths_.size())
-                            ? depths_[(size_t)i.target]
-                            : 0;
-        if (tgt >= cur) return;
-        for (int k = cur - 1; k >= tgt; k--) {
-            const int pushPc = tryStack_[(size_t)k];
+        const int ns = (int)depths_.size();
+        const int nl = (int)depthsLin_.size();
+        const int s = pc >= 0 ? pc : 0;
+        const int t = i.target >= 0 ? i.target : 0;
+        const int curLin = s < nl ? depthsLin_[(size_t)s] : 0;
+        const int tgtLin = t < nl ? depthsLin_[(size_t)t] : 0;
+        const int curRt = s < ns ? depths_[(size_t)s] : 0;
+        const int tgtRt = t < ns ? depths_[(size_t)t] : 0;
+        int pops = curLin - tgtLin;
+        if (pops < 0) pops = 0;
+        const int popsRt = curRt > tgtRt ? curRt - tgtRt : 0;
+        if (popsRt < pops) pops = popsRt;
+        const int avail = (int)tryStack_.size();
+        if (pops > avail) pops = avail;
+        for (int k = 0; k < pops; k++) {
+            const int pushPc = tryStack_[(size_t)(avail - 1 - k)];
             const int ld = siteAt(siteLd_, pushPc);
             E("\tmovq %d(%%rsp), %%rax", ld + 64);
             ES("\tmovq %rax, qotrt_landings(%rip)");
@@ -3111,7 +3126,8 @@ class NativeCg {
     FrameLayout lay_{0, 0, 0};
     std::vector<std::string> smem_, smem8_, fmem_;  // 帧地址查表（per-function）
     std::vector<int> tryStack_;
-    std::vector<int> depths_;
+    std::vector<int> depths_;     // 运行期着陆点深度（F-EXDEPTH）
+    std::vector<int> depthsLin_;  // 线性深度（旧口径；min 的保守侧）
     std::unordered_map<int32_t, std::vector<int>> fReaders_;
     std::unordered_map<const LirFunction*, FlowCtx> flowCtx_;  // 函数流缓存
     std::string calleeSym_;  // emitCall 的 call 目标符号（保活 c_str()）

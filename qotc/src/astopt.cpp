@@ -665,6 +665,7 @@ class AstOpt {
             case NodeKind::Annotation: return s;
             case NodeKind::RequireStatement: return s;
             case NodeKind::TryStatement: return optTry(s.idx, n);
+            case NodeKind::TryFinallyStatement: return optTryFinally(s.idx, n);
             case NodeKind::ThrowStatement: return optThrow(s.idx, n);
             case NodeKind::LambdaExpr: return optLambda(s.idx, n);
             case NodeKind::Dict: return s;
@@ -753,6 +754,21 @@ class AstOpt {
         const Slot catchVar = field(id, 1);
         Slot catchBody = truthy(field(id, 2)) ? optSlot(field(id, 2)) : Slot::null();
         return nodeSlot(NodeKind::TryStatement, {body, catchVar, catchBody});
+    }
+
+    // 【F-FINALLY】try/catch/finally：**不能用 optGeneric** —— 后者会丢弃
+    // null 字段并左移，把 catch_var/catch_body 的位置挤掉（字段语义错位）。
+    // 这里与 optTry 同款：逐位保留，finally 体必须非空（空 finally 无意义，
+    // 但保留空 list 也比错位安全）。
+    Slot optTryFinally(uint32_t id, const Node&) {
+        Slot body = optSlot(field(id, 0));
+        if (body.tag == Slot::Tag::Null) body = Slot::ofList(ast_->list({}));
+        const Slot catchVar = field(id, 1);
+        Slot catchBody = truthy(field(id, 2)) ? optSlot(field(id, 2)) : Slot::null();
+        Slot finBody = optSlot(field(id, 3));
+        if (finBody.tag == Slot::Tag::Null) finBody = Slot::ofList(ast_->list({}));
+        return nodeSlot(NodeKind::TryFinallyStatement,
+                        {body, catchVar, catchBody, finBody});
     }
 
     Slot optThrow(uint32_t id, const Node&) {
@@ -949,7 +965,20 @@ class AstOpt {
         used_ = std::move(savedUsed);
         inFunction_ = oldInFunc;
         if (ob.tag == Slot::Tag::Null || isEmptyList(ob)) ob = Slot::null();
-        return nodeSlot(NodeKind::FuncDeclaration, {ret, name, params, ob});
+        return carrySugar(id, nodeSlot(NodeKind::FuncDeclaration, {ret, name, params, ob}));
+    }
+
+    // 【F-PARAMS】语法糖影子字段搬运：重建 FuncDeclaration/Method 时，若源
+    // 节点带「可变参下标 / 必填个数」（f[4] 非空才代表带糖），原样搬到新节点。
+    // 未带糖的节点 f[4] 恒为 Null → 这里什么都不做 → 既有节点的 dump 不变
+    // （cmp_astopt 对拍闸门零影晌）。
+    Slot carrySugar(uint32_t srcId, Slot out) {
+        if (out.tag != Slot::Tag::Node) return out;
+        const Node sn = ast_->nodeAt(srcId);
+        if (sn.f[4].tag == Slot::Tag::Null) return out;
+        ast_->setShadow(out.idx, 4, sn.f[4]);
+        ast_->setShadow(out.idx, 5, sn.f[5]);
+        return out;
     }
 
     Slot optCall(uint32_t id, const Node&) {
@@ -1023,9 +1052,10 @@ class AstOpt {
                 } else if (mn.kind == NodeKind::Method && mn.nfields >= 4) {
                     Slot body = optSlot(field(m.idx, 3));
                     if (body.tag == Slot::Tag::Null) body = Slot::ofList(ast_->list({}));
-                    members.push_back(nodeSlot(NodeKind::Method,
-                                               {field(m.idx, 0), field(m.idx, 1),
-                                                field(m.idx, 2), body}));
+                    members.push_back(carrySugar(
+                        m.idx, nodeSlot(NodeKind::Method,
+                                        {field(m.idx, 0), field(m.idx, 1),
+                                         field(m.idx, 2), body})));
                 } else {
                     members.push_back(m);
                 }
@@ -1036,6 +1066,15 @@ class AstOpt {
     }
 
     // ---- _cleanup
+    // 结构化字段必须**按位保留 null**（不能像 Python 那样丢 null 左移）：
+    // if_statement 的 eif/else、try 系的 catch_var/catch_body、带 finally 的
+    // finally 体都是「位置即语义」。左移会让编译器把 catch_body 当 catch_var
+    // （代码静默丢失）。语料的 try 都带 catch 变量 → 既有 dump 不变。
+    static bool keepsNullFields(NodeKind k) {
+        return k == NodeKind::IfStatement || k == NodeKind::TryStatement ||
+               k == NodeKind::TryFinallyStatement;
+    }
+
     Slot cleanup(const Slot& s) {
         if (!truthy(s)) return s;
         if (s.tag == Slot::Tag::List) {
@@ -1070,8 +1109,7 @@ class AstOpt {
             if (c.tag != Slot::Tag::Null) {
                 out.push_back(c);
                 newCount++;
-            } else if (n.kind == NodeKind::IfStatement && n.nfields > 3 &&
-                       orig.tag == Slot::Tag::Null) {
+            } else if (keepsNullFields(n.kind)) {
                 out.push_back(Slot::null());
                 newCount++;
             }

@@ -1,0 +1,4 @@
+2026-12-06 06:27:00  commit=4c2a22f  reason=feat: switch/default-args/variadic/finally 新用例首录 golden（纯新增，不重录既有用例）
+2026-12-06 06:42:37  commit=4c2a22f  reason=M-MOD：模块显式导出清单用例首录
+2026-12-06 06:43:21  commit=4c2a22f  reason=module 套件 native 口径修复：runs_on=native 的用例此前空跑（golden 恒空），现按 AOT 口径首录真实 golden
+2026-12-06 06:44:05  commit=4c2a22f  reason=module 套件 native 口径修复：f0_require 的模块别名写错（_f0_mod→f0_mod，模块名 = 文件 stem），此前因空 golden 漏洞未被发现；f5_export 首录

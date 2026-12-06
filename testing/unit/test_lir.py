@@ -249,8 +249,10 @@ class LirLowerTest(unittest.TestCase):
         #   官方+用户宏）、gs3_emergent（涌现验收）→ 78（前端挂点后全部可降级）。
         # 【S1-BITOPS】bitops_ops（位运算运算符）→ 79。
         # 【S2-FWD】forward_ref（前向声明 + 去 hoist）→ 80。
+        # 【F-SYNTAX】feat_switch / feat_default_args / feat_rest_args /
+        #   feat_finally（QOT 语言特性补齐第一批四项）→ 84。
         # 新增用例须同步本锚点
-        self.assertEqual(lowered, 80, 'native 用例应全部可降级（新增用例须同步本锚点）')
+        self.assertEqual(lowered, 84, 'native 用例应全部可降级（新增用例须同步本锚点）')
 
     def test_arena_no_instrument_std_text(self):
         """P0-POOL-1 回归钉（编译期半）：std_text 程序 arena 插桩必须为 0。

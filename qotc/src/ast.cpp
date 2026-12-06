@@ -67,6 +67,8 @@ const KindMeta kKindMeta[(int)NodeKind::KindCount] = {
     {"while_statement", 2, "cond", "body", nullptr, nullptr},
     {"stop_statement", 0, nullptr, nullptr, nullptr, nullptr},
     {"continue_statement", 0, nullptr, nullptr, nullptr, nullptr},
+    // 【F-FINALLY】try {...} [catch [...]] finally {...}
+    {"try_finally_statement", 4, "body", "catch_var", "catch_body", "finally"},
 };
 
 }  // namespace

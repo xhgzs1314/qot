@@ -993,6 +993,12 @@ uint32_t MacroExpander::rewriteNode(uint32_t nodeId) {
     if (!changed) return 0;
     const uint32_t id = ast_->add(n.kind, n.line);
     for (int i = 0; i < count; i++) ast_->set(id, i, fields[(size_t)i]);
+    // 【F-PARAMS】影子字段搬运（形参表的可变参下标 / 必填个数）。nfields 之外
+    // 的槽不进 dump/结构比较，重建节点若不搬就丢糖 —— 只有带糖节点需要搬。
+    if (n.f[4].tag != Slot::Tag::Null) {
+        ast_->setShadow(id, 4, n.f[4]);
+        ast_->setShadow(id, 5, n.f[5]);
+    }
     return id;
 }
 

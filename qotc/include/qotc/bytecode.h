@@ -127,6 +127,18 @@ class BytecodeCompiler {
     bool aggressive() const;
 
   private:
+    // 【F-REST】形参语法糖签名（顶层函数的可变参下标与必填个数）。
+    struct ParamSugar {
+        int restIdx = -1;
+        int required = 0;
+    };
+    void collectParamSugar(uint32_t root);
+    std::unordered_map<std::string, ParamSugar> sugar_;
+    // 方法（obj->m）的可变参下标：鸭子类型下同名方法签名可能不同，
+    // 出现分歧 → 记冲突且不打包（防止把实参塞进错误槽位）。
+    std::unordered_map<std::string, int> methRest_;
+    std::unordered_set<std::string> methRestConflict_;
+
     struct CaptureInfo {
         std::unordered_set<std::string> captured;
         std::unordered_set<std::string> freeNames;
@@ -143,6 +155,10 @@ class BytecodeCompiler {
         int jumpOutPos = 0;
         std::vector<int> breakPositions;
         std::vector<int> continuePositions;
+        // 【F-FINALLY】循环入口处的 finally 栈深度与 TRY_PUSH 深度：
+        // stop/continue 只展开「在该循环内部建立的」finally 与异常帧。
+        size_t finMark = 0;
+        int tryDepthMark = 0;
     };
     struct ClassInfo {
         int cid = 0;
@@ -194,6 +210,30 @@ class BytecodeCompiler {
     Slot strListSlot(const std::vector<std::string>& items);
 
     int varOperand(VmCode* code, const std::string& name, bool declaring = false);
+
+    // 【F-FINALLY】finally 的字节码降级（零新增 VM/LIR 指令：只用既有的
+    // TRY_PUSH/TRY_POP/CATCH_BIND/THROW）。
+    //   布局：var @thr=false; var @val=null;
+    //         TRY_PUSH→A; body; TRY_POP; JMP→FIN;
+    //       A[有 catch]：CATCH_BIND e; TRY_PUSH→EXC; cbody; TRY_POP; JMP→FIN;
+    //       EXC：CATCH_BIND @val; @thr=true; JMP→FIN;
+    //       FIN：finally 体；if(@thr) throw @val;
+    //   finally 体只有**一份**（正常/异常两路汇合到 FIN）。
+    struct PendingFinally {
+        uint32_t bodyList = UINT32_MAX;
+        int tryDepth = 0;
+        std::string runName;  // 「finally 正在执行」标志槽（重入守卫）
+    };
+    std::vector<PendingFinally> finallyStack_;
+    int tryDepth_ = 0;
+    int finCounter_ = 0;
+    int fretCounter_ = 0;
+    void compileTryFinally(uint32_t nodeId, VmCode* code);
+    int emitTryPush(VmCode* code);
+    void emitTryPop(VmCode* code);
+    int emitJumpPlaceholder(VmCode* code, uint8_t op = VM_JUMP);
+    void emitFinallyForExit(VmCode* code, size_t mark);
+    void emitBoolAssign(VmCode* code, const std::string& name, bool v);
     int internGlobal(const std::string& name);
     int objFieldId(const std::string& name);
     int objMethodId(const std::string& name);

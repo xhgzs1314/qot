@@ -1,0 +1,12 @@
+{
+ "name": "err_finally_stop",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "try-finally", "stop"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "finally"],
+ "note": "try-finally 体内 stop → 编译期致命（着陆链在块作用域下复用会成环；静态可判故拒绝）。"
+}

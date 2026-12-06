@@ -1,0 +1,5 @@
+// qotc-only: 可变参数必须是最后一个形参 → 编译期致命
+number_t func f(a, rest..., tail) {
+    return a;
+}
+output(f(1));

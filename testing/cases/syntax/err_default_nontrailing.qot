@@ -1,0 +1,5 @@
+// qotc-only: 默认参数之后出现必填参数 → 编译期致命（位置绑定有歧义）
+number_t func f(a = 1, b) {
+    return a + b;
+}
+output(f(1, 2));

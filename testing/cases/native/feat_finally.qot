@@ -1,0 +1,113 @@
+// qotc-only: QOT 语言特性补齐（finally）——Python 前端已退场，本用例只对 qotc 生效
+// 语义定价（写死并钉住）：
+//   1) finally 在**三条路径**上都执行：正常完成 / catch 完成 / 异常未被捕获继续传播；
+//   2) try 体内 return → finally 先执行（返回值先落隐藏槽）；
+//   3) **finally 里的 return 覆盖** try 的 return（Finally 优先，Java/C# 同律）；
+//   4) 嵌套 finally 由内向外；
+//   5) finally 体内抛出的异常**覆盖**原异常，且不会被本 try 的着陆点二次接住；
+//   6) 循环内每轮的 finally 正常执行；
+//   7) stop/continue 在 try-finally 体内 → 编译期致命（见 syntax/err_finally_*）。
+try {
+    output("body-ok");
+} finally {
+    output("fin-normal");
+}
+
+try {
+    throw "boom";
+} catch (e) {
+    output("caught:" + e);
+} finally {
+    output("fin-caught");
+}
+
+try {
+    try {
+        throw "up";
+    } finally {
+        output("fin-inner");
+    }
+} catch (e2) {
+    output("outer-caught:" + e2);
+}
+
+number_t func r1(n) {
+    try {
+        return n * 2;
+    } finally {
+        output("fin-before-return");
+    }
+}
+output(r1(21));
+
+number_t func r2() {
+    try {
+        return 1;
+    } finally {
+        return 2;
+    }
+}
+output(r2());
+
+number_t func r3() {
+    try {
+        try {
+            return 10;
+        } finally {
+            output("inner");
+        }
+    } finally {
+        output("outer");
+    }
+}
+output(r3());
+
+number_t func r4() {
+    var acc = 0;
+    for (i in 0..4) {
+        try {
+            if (i == 2) {
+                throw "loop-boom";
+            }
+            acc += i;
+        } catch (le) {
+            output("loop-caught:" + le);
+        } finally {
+            output("fin-loop-" + str(i));
+        }
+    }
+    return acc;
+}
+output(r4());
+
+try {
+    try {
+        throw "first";
+    } finally {
+        throw "second";
+    }
+} catch (e3) {
+    output("final-catch:" + e3);
+}
+
+// return 路径上 finally 抛异常 → 直接外抛（不得二次进入 finally）
+number_t func r5() {
+    try {
+        return 1;
+    } finally {
+        output("fin-r5");
+        throw "fin-boom";
+    }
+}
+try {
+    output(r5());
+} catch (e4) {
+    output("outer:" + e4);
+}
+
+try {
+    output("only-finally-body");
+} finally {
+    output("only-finally-fin");
+}
+output("end");

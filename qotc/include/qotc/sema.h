@@ -114,6 +114,14 @@ class Sema {
     int fnDepth_ = 0;
     std::vector<std::pair<std::string, std::string>> m4Stack_;
 
+   
+    struct ParamSugar {
+        int restIdx = -1;
+        int required = 0;
+    };
+    std::unordered_map<std::string, ParamSugar> funcSugar_;   // 顶层函数
+    std::unordered_map<std::string, int> methodRequired_;     // "类__方法" → 必填个数
+
     // 作用域回滚（替代 Python 的 variables.copy()/恢复）：
     // 进入作用域记 mark，作用域内的变量写入走 setScoped（记 undo），
     // 退出时逆序恢复。语义与整表快照等价，复杂度 O(改动数)。

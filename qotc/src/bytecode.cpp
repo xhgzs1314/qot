@@ -260,6 +260,170 @@ int BytecodeCompiler::varOperand(VmCode* code, const std::string& name, bool dec
     return (int)(VM_GLOBAL_BIT | (uint32_t)internGlobal(name));
 }
 
+// ---------------------------------------------------------------- 【F-FINALLY】
+int BytecodeCompiler::emitTryPush(VmCode* code) {
+    const int pos = (int)code->instructions.size();
+    VmInstr tp;
+    tp.op = VM_TRY_PUSH;
+    tp.kind = VmInstr::ArgKind::Int;
+    tp.i1 = 0;
+    code->instructions.push_back(tp);
+    tryDepth_++;
+    return pos;
+}
+
+void BytecodeCompiler::emitTryPop(VmCode* code) {
+    VmInstr pop;
+    pop.op = VM_TRY_POP;
+    pop.kind = VmInstr::ArgKind::None;
+    code->instructions.push_back(pop);
+    if (tryDepth_ > 0) tryDepth_--;
+}
+
+int BytecodeCompiler::emitJumpPlaceholder(VmCode* code, uint8_t op) {
+    const int pos = (int)code->instructions.size();
+    VmInstr j;
+    j.op = op;
+    j.kind = VmInstr::ArgKind::Int;
+    j.i1 = 0;
+    code->instructions.push_back(j);
+    return pos;
+}
+
+// 在「提前退出」点（return / stop / continue）展开 mark 之后的全部 finally：
+// 由内向外逐个**内联展开**它的体。关键在于**非破坏性视图** ——
+//   * 全局 finallyStack_ 只在编译某个体期间被截短到该层之外（体内再出现
+//     return/stop 时只会展开更外层的，语义正确），编译完立刻恢复；
+//   * 不发射 TRY_POP：native/C 后端的着陆链在 RET/JMP 处由
+//     restoreLandings/needUnwindJump 统一摘除，而**线性指令流里每个
+//     TRY_PUSH 必须恰好有一个 TRY_POP** —— 多发射一个就会把后端的编译期
+//     配对栈打乱（TRY_POP 无配对 / 摘错着陆点）。同一个 try 体内有多条
+//     提前退出路径，所以这条约束是硬的。
+void BytecodeCompiler::emitFinallyForExit(VmCode* code, size_t mark) {
+    const size_t total = finallyStack_.size();
+    for (size_t k = total; k > mark; k--) {
+        const PendingFinally pf = finallyStack_[k - 1];
+        const std::vector<PendingFinally> saved = finallyStack_;
+        finallyStack_.resize(k - 1);
+        // 重入守卫：内联执行的这段 finally 期间，若它自己抛异常，本 try 的
+        // 着陆点会看到 @run=true 并**直接外抛**（而不是再跑一遍 finally）。
+        if (!pf.runName.empty()) emitBoolAssign(code, pf.runName, true);
+        if (pf.bodyList != UINT32_MAX) compileList(pf.bodyList, code);
+        if (!pf.runName.empty()) emitBoolAssign(code, pf.runName, false);
+        finallyStack_ = saved;
+    }
+}
+
+void BytecodeCompiler::emitBoolAssign(VmCode* code, const std::string& name, bool v) {
+    const uint32_t lit = mk(NodeKind::Literal, {Slot::ofBool(v)});
+    compileNode(mk(NodeKind::Assignment, {strSlot(name), Slot::ofNode(lit)}), code);
+}
+
+void BytecodeCompiler::compileTryFinally(uint32_t nodeId, VmCode* code) {
+    const Node n = ast_->nodeAt(nodeId);
+    finCounter_++;
+    const std::string thrName = "@fin_thr_" + std::to_string(finCounter_);
+    const std::string valName = "@fin_val_" + std::to_string(finCounter_);
+    const std::string runName = "@fin_run_" + std::to_string(finCounter_);
+    const bool hasCatch = (n.f[2].tag == Slot::Tag::List);
+    const uint32_t bodyList = n.f[0].tag == Slot::Tag::List ? n.f[0].idx : UINT32_MAX;
+    const uint32_t catchBody = n.f[2].tag == Slot::Tag::List ? n.f[2].idx : UINT32_MAX;
+    const uint32_t finBody = n.f[3].tag == Slot::Tag::List ? n.f[3].idx : UINT32_MAX;
+
+    // 三个隐藏槽：
+    //   @thr  待传播异常（finally 跑完后决定是否重抛）
+    //   @val  待传播异常值
+    //   @run  finally 体正在执行 —— 提前退出路径上 finally 里抛出的异常
+    //         必须**直接外抛**，不能被本 try 的着陆点再次接住（否则
+    //         「return → 跑 finally → finally 抛 → 又回到 finally」会死循环）。
+    auto declBool = [&](const std::string& name, bool v) {
+        const uint32_t lit = mk(NodeKind::Literal, {Slot::ofBool(v)});
+        compileNode(mk(NodeKind::VarDeclaration, {strSlot(name), Slot::ofNode(lit)}), code);
+    };
+    auto assignBool = [&](const std::string& name, bool v) {
+        const uint32_t lit = mk(NodeKind::Literal, {Slot::ofBool(v)});
+        compileNode(mk(NodeKind::Assignment, {strSlot(name), Slot::ofNode(lit)}), code);
+    };
+    declBool(thrName, false);
+    {
+        const uint32_t lit = mk(NodeKind::Literal, {Slot::null()});
+        compileNode(mk(NodeKind::VarDeclaration, {strSlot(valName), Slot::ofNode(lit)}),
+                    code);
+    }
+    declBool(runName, false);
+
+    PendingFinally pf;
+    pf.bodyList = finBody;
+    pf.tryDepth = tryDepth_;
+    pf.runName = runName;
+    const size_t finMark = finallyStack_.size();
+    finallyStack_.push_back(pf);
+
+    const int pushPos = emitTryPush(code);
+    if (bodyList != UINT32_MAX) compileList(bodyList, code);
+    emitTryPop(code);
+    const int jmpNorm = emitJumpPlaceholder(code);
+
+    // ---- 着陆点：有 catch 时是 catch 入口，否则直接是 EXC ----
+    const int landing = (int)code->instructions.size();
+    code->instructions[pushPos].i1 = landing;
+    int excPos = landing;
+    int jmpCatch = -1;
+    if (hasCatch) {
+        if (n.f[1].tag == Slot::Tag::Str) {
+            const std::string catchVar = ast_->strAt(n.f[1].idx);
+            const int varIdx = varOperand(code, catchVar, true);
+            VmInstr cb;
+            cb.op = VM_CATCH_BIND;
+            cb.kind = VmInstr::ArgKind::Int;
+            cb.i1 = varIdx;
+            code->instructions.push_back(cb);
+        }
+        const int push2 = emitTryPush(code);
+        if (catchBody != UINT32_MAX) compileList(catchBody, code);
+        emitTryPop(code);
+        jmpCatch = emitJumpPlaceholder(code);
+        excPos = (int)code->instructions.size();
+        code->instructions[push2].i1 = excPos;
+    }
+
+    // ---- EXC：绑定待传播异常、置标志；若 finally 已在内联执行（提前退出
+    //      路径上抛出），直接外抛，绝不二次进入 finally ----
+    {
+        const int varIdx = varOperand(code, valName);
+        VmInstr cb;
+        cb.op = VM_CATCH_BIND;
+        cb.kind = VmInstr::ArgKind::Int;
+        cb.i1 = varIdx;
+        code->instructions.push_back(cb);
+        assignBool(thrName, true);
+        compileNode(mk(NodeKind::Identifier, {strSlot(runName)}), code);
+        const int jRun = emitJumpPlaceholder(code, VM_JUMP_IF_FALSE);
+        compileNode(mk(NodeKind::Identifier, {strSlot(valName)}), code);
+        code->instructions.push_back(noArg(VM_THROW));
+        code->instructions[jRun].i1 = (int)code->instructions.size();
+    }
+    const int jmpExc = emitJumpPlaceholder(code);
+
+    // ---- FIN：finally 体（**唯一一份**）+ 条件重抛 ----
+    const int finPos = (int)code->instructions.size();
+    code->instructions[jmpNorm].i1 = finPos;
+    if (jmpCatch >= 0) code->instructions[jmpCatch].i1 = finPos;
+    code->instructions[jmpExc].i1 = finPos;
+
+    finallyStack_.resize(finMark);  // 自身出栈：体内的 return 不再重跑自己
+    tryDepth_ = pf.tryDepth;        // 异常帧已被摘除（编译器侧对齐）
+    assignBool(runName, true);
+    if (finBody != UINT32_MAX) compileList(finBody, code);
+    assignBool(runName, false);
+
+    compileNode(mk(NodeKind::Identifier, {strSlot(thrName)}), code);
+    const int jf = emitJumpPlaceholder(code, VM_JUMP_IF_FALSE);
+    compileNode(mk(NodeKind::Identifier, {strSlot(valName)}), code);
+    code->instructions.push_back(noArg(VM_THROW));
+    code->instructions[jf].i1 = (int)code->instructions.size();
+}
+
 // ---------------------------------------------------------------- 捕获分析
 void BytecodeCompiler::scanScope(uint32_t nodeId, std::unordered_set<std::string>* declared,
                                  std::unordered_set<std::string>* used,
@@ -391,8 +555,51 @@ void BytecodeCompiler::analyzeCaptures(uint32_t root) {
 }
 
 // ---------------------------------------------------------------- 编译
+// 【F-REST/F-DEFAULTS】形参语法糖签名预扫：可变参下标 + 必填个数。
+// 只读影子字段 f[4]/f[5]（parser 只在带糖时写入）——未带糖的函数不进表，
+// 因此既有语料的调用点编译路径**逐字节不变**。
+void BytecodeCompiler::collectParamSugar(uint32_t root) {
+    sugar_.clear();
+    methRest_.clear();
+    methRestConflict_.clear();
+    const Node rn = ast_->nodeAt(root);
+    if (rn.kind != NodeKind::Start || rn.f[0].tag != Slot::Tag::List) return;
+    for (const Slot& s : ast_->listAt(rn.f[0].idx)) {
+        if (s.tag != Slot::Tag::Node) continue;
+        const Node st = ast_->nodeAt(s.idx);
+        if (st.kind == NodeKind::FuncDeclaration) {
+            if (st.f[4].tag == Slot::Tag::Null) continue;
+            ParamSugar ps;
+            ps.restIdx = st.f[4].tag == Slot::Tag::Int ? (int)st.f[4].ival : -1;
+            ps.required = st.f[5].tag == Slot::Tag::Int ? (int)st.f[5].ival : 0;
+            sugar_[ast_->strAt(st.f[1].idx)] = ps;
+            continue;
+        }
+        if (st.kind != NodeKind::ClassDeclaration) continue;
+        if (st.f[1].tag != Slot::Tag::List) continue;
+        // 方法名 → 可变参下标。鸭子类型下同名方法可能来自不同类：下标不一致
+        // 就标记冲突、永不打包（宁可退回"多余实参被忽略"的既有无害定价，
+        // 也不做可能把用户实参塞进错误槽位的猜测）。
+        for (const Slot& ms : ast_->listAt(st.f[1].idx)) {
+            if (ms.tag != Slot::Tag::Node) continue;
+            const Node m = ast_->nodeAt(ms.idx);
+            if (m.kind != NodeKind::Method || m.f[1].tag != Slot::Tag::Str) continue;
+            const std::string mname = ast_->strAt(m.f[1].idx);
+            const int restIdx =
+                m.f[4].tag == Slot::Tag::Int ? (int)m.f[4].ival : -1;
+            auto it = methRest_.find(mname);
+            if (it == methRest_.end()) {
+                methRest_[mname] = restIdx;
+            } else if (it->second != restIdx) {
+                methRestConflict_.insert(mname);
+            }
+        }
+    }
+}
+
 std::shared_ptr<VmCode> BytecodeCompiler::compileAst(uint32_t root,
                                                      const std::string& sourceFile) {
+    collectParamSugar(root);
     analyzeCaptures(root);
     auto code = std::make_shared<VmCode>();
     const Node rn = ast_->nodeAt(root);
@@ -475,7 +682,12 @@ void BytecodeCompiler::compileList(uint32_t listId, VmCode* code) {
         if (s.tag == Slot::Tag::Node) {
             compileNode(s.idx, code);
         } else if (s.tag == Slot::Tag::List) {
-            if (!ast_->listAt(s.idx).empty()) compileValueSlot(s, code);
+            // 【F-STMTLIST】语句位上的嵌套 list = astcomopt 折叠 `if 常量` 的产物。
+            // 旧口径把它当**值**编（PUSH_CONST <list>）：体内语句一句都不执行（
+            // 于是 `if (1) { ... }` 的体被静默丢掉），且残留一个栈值把后续
+            // 汇合点的栈模型打乱（`pcN 汇合点栈不一致`）。这里按语句展开 ——
+            // 与 _scan_scope 对 list 的递归口径一致。
+            compileList(s.idx, code);
         } else if (truthySlot(s)) {
             compileValueSlot(s, code);
         }
@@ -588,6 +800,8 @@ void BytecodeCompiler::compileLoop(VmCode* code, const Slot& condition, uint32_t
     LoopInfo info;
     info.start = loopStart;
     info.jumpOutPos = jumpOutPos;
+    info.finMark = finallyStack_.size();
+    info.tryDepthMark = tryDepth_;
     loopStack_.push_back(info);
 
     if (bodyListId != UINT32_MAX) compileList(bodyListId, code);
@@ -950,7 +1164,38 @@ void BytecodeCompiler::compileMethodCallAsFunction(const Slot& node, VmCode* cod
     const Slot args = n.f[2];
     if (caller.tag == Slot::Tag::Node) compileNode(caller.idx, code);
     int argCount = 1;
-    if (args.tag == Slot::Tag::List) {
+    // 【F-REST】方法可变参打包（同名方法签名一致时才做，见 collectParamSugar）。
+    int restIdx = -1;
+    {
+        auto it = methRest_.find(methodName);
+        if (it != methRest_.end() && it->second >= 0 &&
+            !methRestConflict_.count(methodName)) {
+            if (args.tag == Slot::Tag::List &&
+                (int)ast_->listAt(args.idx).size() > it->second) {
+                restIdx = it->second;
+            }
+        }
+    }
+    if (restIdx >= 0 && args.tag == Slot::Tag::List) {
+        const std::vector<Slot> items = ast_->listAt(args.idx);
+        std::vector<Slot> extras;
+        for (size_t k = 0; k < items.size(); k++) {
+            if ((int)k < restIdx) {
+                if (items[k].tag == Slot::Tag::Node) {
+                    compileNode(items[k].idx, code);
+                } else {
+                    compileValueSlot(items[k], code);
+                }
+                argCount++;
+            } else {
+                extras.push_back(items[k]);
+            }
+        }
+        const uint32_t arr =
+            mk(NodeKind::Array, {Slot::ofList(ast_->list(std::move(extras)))});
+        compileNode(arr, code);
+        argCount++;
+    } else if (args.tag == Slot::Tag::List) {
         for (const Slot& a : ast_->listAt(args.idx)) {
             if (a.tag == Slot::Tag::Node) {
                 compileNode(a.idx, code);
@@ -1378,7 +1623,39 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
                 }
             }
             int argCount = 0;
-            if (n.f[1].tag == Slot::Tag::List) {
+            // 【F-REST】可变参数实参打包：静态可解析的目标函数带 rest 形参时，
+            // 前 nNamed 个实参按位传，**其余打包成一个数组**传最后一个槽。
+            // 求值顺序不变（逐个 compileNode，数组元素按原顺序 MAKE_ARRAY）。
+            const ParamSugar* sugar = nullptr;
+            if (!isDynamic) {
+                auto sIt = sugar_.find(funcName);
+                if (sIt != sugar_.end()) sugar = &sIt->second;
+            }
+            const bool packRest =
+                sugar != nullptr && sugar->restIdx >= 0 &&
+                n.f[1].tag == Slot::Tag::List &&
+                (int)ast_->listAt(n.f[1].idx).size() > sugar->restIdx;
+            if (packRest) {
+                const std::vector<Slot> items = ast_->listAt(n.f[1].idx);
+                std::vector<Slot> extras;
+                for (size_t k = 0; k < items.size(); k++) {
+                    if ((int)k < sugar->restIdx) {
+                        if (items[k].tag == Slot::Tag::Node) {
+                            compileNode(items[k].idx, code);
+                            argCount++;
+                        } else {
+                            compileValueSlot(items[k], code);
+                            argCount++;
+                        }
+                    } else {
+                        extras.push_back(items[k]);
+                    }
+                }
+                const uint32_t arr = mk(NodeKind::Array,
+                                        {Slot::ofList(ast_->list(std::move(extras)))});
+                compileNode(arr, code);
+                argCount++;
+            } else if (n.f[1].tag == Slot::Tag::List) {
                 for (const Slot& a : ast_->listAt(n.f[1].idx)) {
                     if (a.tag == Slot::Tag::Node) {
                         compileNode(a.idx, code);
@@ -1568,6 +1845,17 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
                     Diag{4005, Level::Error, "stop 语句只能在循环内使用", "", 0, 0, ""});
             }
             {
+                // 【F-FINALLY】循环内建立的 finally 无法在 stop 处内联执行：
+                // C/native 的着陆点链在「块作用域 + 线性块布局」下只能靠
+                // 「跳转跨边界时摘链」维护，中途退出会让同一个着陆点对象在
+                // 栈上被复用（qld.prev = 自身）→ 着陆链成环 → 函数出口的
+                // restore 死循环。**静态可判 → 编译期致命**（绝不静默错跑）。
+                if (finallyStack_.size() > loopStack_.back().finMark) {
+                    throw CompileError(Diag{
+                        4005, Level::Error,
+                        "try-finally 体内不能用 stop 跳出循环（请用标志位在 finally 之后判断）",
+                        "", 0, 0, ""});
+                }
                 const int pos = (int)code->instructions.size();
                 VmInstr br;
                 br.op = VM_BREAK;
@@ -1583,6 +1871,14 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
                     Diag{4005, Level::Error, "continue 语句只能在循环内使用", "", 0, 0, ""});
             }
             {
+                // 【F-FINALLY】同 stop：循环内建立的 finally 无法在 continue
+                // 处内联执行（着陆链复用会成环），静态可判 → 编译期致命。
+                if (finallyStack_.size() > loopStack_.back().finMark) {
+                    throw CompileError(Diag{
+                        4005, Level::Error,
+                        "try-finally 体内不能用 continue 跳到下一轮（请用标志位 + if 跳过剩余语句）",
+                        "", 0, 0, ""});
+                }
                 const int pos = (int)code->instructions.size();
                 VmInstr j;
                 j.op = VM_JUMP;
@@ -1687,15 +1983,11 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
             code->instructions.push_back(mc);
             break;
         }
+        case NodeKind::TryFinallyStatement:
+            compileTryFinally(nodeId, code);
+            break;
         case NodeKind::TryStatement: {
-            const int catchPos = (int)code->instructions.size();
-            {
-                VmInstr tp;
-                tp.op = VM_TRY_PUSH;
-                tp.kind = VmInstr::ArgKind::Int;
-                tp.i1 = 0;
-                code->instructions.push_back(tp);
-            }
+            const int catchPos = emitTryPush(code);
             if (n.f[0].tag == Slot::Tag::List) {
                 compileList(n.f[0].idx, code);
             } else if (n.f[0].tag == Slot::Tag::Null) {
@@ -1749,6 +2041,23 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
                 push.op = VM_PUSH_CONST;
                 push.kind = VmInstr::ArgKind::None;
                 code->instructions.push_back(push);
+            }
+            if (!finallyStack_.empty()) {
+                // 【F-FINALLY】return 漏斗：返回值先落隐藏槽，展开途中所有
+                // finally（由内向外），再带着保存值返回。finally 体里的 return
+                // 会覆盖这里（语义：finally 的 return 优先 —— 与 Java/C# 一致）。
+                fretCounter_++;
+                const std::string fretName = "@fret_" + std::to_string(fretCounter_);
+                {
+                    const int varIdx = varOperand(code, fretName, true);
+                    VmInstr st;
+                    st.op = VM_STORE_VAR;
+                    st.kind = VmInstr::ArgKind::Int;
+                    st.i1 = varIdx;
+                    code->instructions.push_back(st);
+                }
+                emitFinallyForExit(code, 0);
+                compileNode(mk(NodeKind::Identifier, {strSlot(fretName)}), code);
             }
             code->instructions.push_back(noArg(VM_RETURN));
             break;

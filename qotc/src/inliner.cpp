@@ -170,6 +170,38 @@ void findTypedFuncs(const std::string& content, std::unordered_set<std::string>*
     }
 }
 
+// 【M-MOD】显式导出清单：模块首部可写一行注解
+//     @-@-@ export: f, g, h
+// 有这一行 → 该模块只导出列出的符号（契约）；没有 → 保持旧行为（导出全部
+// 顶层 func/var，向后兼容）。解析面故意极简（逗号/空白分隔），因为它要被
+// 内联器（文本层）与 sema（AST 层）**各自**读取，两边规则必须逐字一致。
+bool parseExportList(const std::string& content, std::vector<std::string>* out) {
+    std::vector<std::string> lines = splitLines(content);
+    for (const std::string& line : lines) {
+        std::string s = pyStrip(line);
+        if (!startsWith(s, "@-@-@")) continue;
+        s = pyStrip(s.substr(5));
+        if (!startsWith(s, "export")) continue;
+        size_t p = 6;
+        while (p < s.size() && isSpaceChar(s[p])) p++;
+        if (p >= s.size() || s[p] != ':') continue;
+        p++;
+        std::string name;
+        for (; p <= s.size(); p++) {
+            const bool sep = p == s.size() || s[p] == ',' || s[p] == ';' ||
+                             isSpaceChar(s[p]);
+            if (sep) {
+                if (!name.empty()) out->push_back(name);
+                name.clear();
+            } else {
+                name.push_back(s[p]);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 // `(var|const)\s+(\w+)\s*=` 的所有名字。
 void findAssignedNames(const std::string& content, const char* kw,
                        std::unordered_set<std::string>* out) {
@@ -323,7 +355,23 @@ std::optional<std::string> Inliner::inlineModule(const std::string& modulePath,
         findAssignedNames(content, "const", &vars);
 
         const std::string modName = stem(baseName(absPath));
-        if (!exports_.count(modName)) {
+        std::vector<std::string> explicitExport;
+        const bool hasExplicit = parseExportList(content, &explicitExport);
+        if (hasExplicit) {
+            // 【M-MOD】显式清单优先：模块只能通过这些名字被成员访问（契约）。
+            // 清单里的名字必须真的在模块顶层声明过 —— 拼错导出名会静默
+            // 变成一个"永远不可访问"的符号，这里响亮失败。
+            std::unordered_set<std::string> set;
+            for (const std::string& nm : explicitExport) {
+                if (!funcs.count(nm) && !vars.count(nm)) {
+                    throw std::runtime_error(
+                        "模块 '" + modName + "' 的导出清单含有未声明的符号 '" + nm +
+                        "'（@-@-@ export: 行）");
+                }
+                set.insert(nm);
+            }
+            exports_[modName] = std::move(set);
+        } else if (!exports_.count(modName)) {
             std::unordered_set<std::string> all = funcs;
             all.insert(vars.begin(), vars.end());
             exports_[modName] = std::move(all);
@@ -382,10 +430,18 @@ std::string Inliner::replaceModuleCallsMulti(const std::string& content) const {
                         const std::string mod = content.substr(i, j - i);
                         const std::string name = content.substr(k, e - k);
                         auto ex = exports_.find(mod);
-                        if (ex != exports_.end() && ex->second.count(name)) {
-                            out += name;
-                            i = e;
-                            continue;
+                        if (ex != exports_.end()) {
+                            if (ex->second.count(name)) {
+                                out += name;
+                                i = e;
+                                continue;
+                            }
+                            // 【M-MOD】模块在册但该成员不在导出面上 → 契约违约。
+                            // 必须响亮失败：留原样会让 `##` 退化成 `.`（语法错），
+                            // 报错文本对用户毫无指向性。
+                            throw std::runtime_error(
+                                "模块 '" + mod + "' 没有导出 '" + name +
+                                "'（该模块的显式导出清单见 @-@-@ export: 行）");
                         }
                     }
                 }

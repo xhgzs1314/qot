@@ -1,0 +1,65 @@
+// qotc-only: QOT 语言特性补齐（默认参数）——Python 前端已退场，本用例只对 qotc 生效
+// 语义定价：
+//   * 默认值表达式在**定义点求值一次**（副作用只发生一次）；
+//   * 实参省略或显式传 null → 取默认值（== null 的判据即"未传"）；
+//   * 默认参数必须连续在尾部（否则位置绑定有歧义 → 编译期致命，
+//     负例见 syntax/err_default_nontrailing）；
+//   * arity：required <= argc <= total（越界 → 语义致命，
+//     负例见 syntax/err_default_arity_*）。
+var side = 0;
+
+number_t func effect() {
+    side += 1;
+    return 100 + side;
+}
+
+number_t func f(a, b = 5) {
+    return a + b;
+}
+
+number_t func g(a, b = effect(), c = 3) {
+    return a * 100 + b * 10 + c;
+}
+
+output(f(1));
+output(f(1, 2));
+output(g(1));
+output(g(1));
+output(g(1));
+output(g(1, 7));
+output(g(1, 7, 2));
+output("side=" + str(side));
+
+// 显式传 null 等价于省略（未传与传 null 同判据）
+output(f(1, null));
+
+// 方法 / 构造器上的默认参数（动态分派面同样生效：形参前导填充在体首）
+class Pt {
+    var x;
+    func init(a, b = 42) {
+        this->x = a * 1000 + b;
+    }
+    number_t func getx() {
+        return this->x;
+    }
+    string_t func show(pre = "v=") {
+        return pre + str(this->x);
+    }
+}
+
+var p = Pt(3);
+var q = Pt(3, 4);
+output(p->getx());
+output(q->getx());
+output(p->show());
+output(q->show("#"));
+
+// 递归 + 默认值
+number_t func fib(n, memo = 0) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+output(fib(10));
+output("end");

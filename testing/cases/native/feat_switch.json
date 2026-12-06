@@ -1,0 +1,8 @@
+{
+ "name": "feat_switch",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "switch", "sugar"],
+ "note": "switch/case/default：纯前端降糖（选择子一次求值 / 无贯穿 / 多标签 / default 任意位置 / 嵌套）。"
+}

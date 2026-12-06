@@ -139,6 +139,9 @@ struct LirFunction {
         return (int)instrs.size() - 1;
     }
     std::vector<std::string> verify() const;
+
+    
+    std::vector<int> runtimeDepths() const;
 };
 
 struct LirObjClass {

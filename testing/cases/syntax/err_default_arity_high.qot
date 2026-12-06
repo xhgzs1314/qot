@@ -1,0 +1,5 @@
+// qotc-only: 实参多于形参上限（无 rest）→ 语义致命
+number_t func f(a, b = 1) {
+    return a + b;
+}
+output(f(1, 2, 3));

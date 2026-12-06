@@ -1,0 +1,6 @@
+// 【M-MOD】显式导出清单：模块用 @-@-@ export: 声明对外面，调用方只能访问清单内符号
+require "lib/f5_mod.qot";
+
+output(f5_mod##pub_add(2, 3));
+output(f5_mod##pub_use_private(4, 5));
+output(f5_mod##PUB_CONST);

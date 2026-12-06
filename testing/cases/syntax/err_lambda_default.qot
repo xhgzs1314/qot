@@ -1,0 +1,3 @@
+// qotc-only: lambda 形参不支持默认值（体是单表达式，没有运行期槽位可填）→ 编译期致命
+var f = func(a = 1) -> a + 1;
+output(f());

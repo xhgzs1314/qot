@@ -222,10 +222,26 @@ Slot Parser::listSlot(std::vector<Slot> items) {
 }
 
 // ---------------------------------------------------------------- 程序/语句
+std::string Parser::freshSynthetic(const char* tag) {
+    // 合成名以 '@' 开头：bytecode 的 varOperand 只把 "__" 前缀当局部约定
+    // （见 bytecode.cpp），'@' 前缀因此在函数体内也解析为**全局**槽 —— 默认
+    // 参数初值必须对任何调用点（含方法/闭包）可见，这是刻意的。
+    syntheticCounter_++;
+    return std::string("@") + tag + "_" + std::to_string(syntheticCounter_);
+}
+
+void Parser::appendStmt(std::vector<Slot>* out, const Slot& s) {
+    if (!pendingStatements_.empty()) {
+        for (const Slot& p : pendingStatements_) out->push_back(p);
+        pendingStatements_.clear();
+    }
+    out->push_back(s);
+}
+
 uint32_t Parser::parseProgram() {
     advance();
     std::vector<Slot> stmts;
-    while (!isEof()) stmts.push_back(parseStatement());
+    while (!isEof()) appendStmt(&stmts, parseStatement());
     if (stmts.empty()) failEof();  // 只有注释/空白的文件（与 PLY 的 p_error(None) 一致）
     const Slot list = listSlot(std::move(stmts));
     const Slot root = mk(NodeKind::Start, 0, {list});
@@ -235,8 +251,8 @@ uint32_t Parser::parseProgram() {
 
 std::vector<Slot> Parser::parseStatementList() {
     std::vector<Slot> out;
-    out.push_back(parseStatement());
-    while (!isPunct("}") && !isEof()) out.push_back(parseStatement());
+    appendStmt(&out, parseStatement());
+    while (!isPunct("}") && !isEof()) appendStmt(&out, parseStatement());
     return out;
 }
 
@@ -250,7 +266,7 @@ std::vector<Slot> Parser::parseBlock() {
 std::vector<Slot> Parser::parseMethodBody() {
     expectPunct("{");
     std::vector<Slot> body;
-    while (!isPunct("}") && !isEof()) body.push_back(parseStatement());
+    while (!isPunct("}") && !isEof()) appendStmt(&body, parseStatement());
     expectPunct("}");
     return body;
 }
@@ -281,6 +297,7 @@ Slot Parser::parseStatement() {
         if (k == "class") return parseClassDecl();
         if (k == "macro") return parseMacroDecl();
         if (k == "if") return parseIf();
+        if (k == "switch") return parseSwitch();
         if (k == "loop") return parseLoop();
         if (k == "for") return parseFor();
         if (k == "try") return parseTry();
@@ -334,27 +351,152 @@ Slot Parser::parseConstDecl() {
     return mk(NodeKind::ConstDeclaration, kw.line, {strSlot(name), value});
 }
 
+void Parser::prependParamPrologue(std::vector<Slot>* body) {
+    if (paramPrologue_.empty()) return;
+    std::vector<Slot> nb;
+    nb.reserve(paramPrologue_.size() + body->size());
+    for (const Slot& s : paramPrologue_) nb.push_back(s);
+    for (const Slot& s : *body) nb.push_back(s);
+    *body = std::move(nb);
+}
+
+void Parser::finishParams(uint32_t nodeId, const std::vector<Slot>& params) {
+    const int nParams = (int)params.size();
+    const bool hasSugar = paramRestIdx_ >= 0 || paramRequired_ < nParams;
+    if (hasSugar && nodeId != UINT32_MAX) {
+        ast_->setShadow(nodeId, 4, Slot::ofInt(paramRestIdx_));
+        ast_->setShadow(nodeId, 5, Slot::ofInt(paramRequired_));
+    }
+    // 默认值初值：**定义点求值一次**。摊平到外层语句表（appendStmt 在该
+    // 声明语句之前插入），因此方法与嵌套函数共用同一条路径。
+    if (!paramInits_.empty()) {
+        pendingStatements_.insert(pendingStatements_.end(), paramInits_.begin(),
+                                  paramInits_.end());
+    }
+    paramPrologue_.clear();
+    paramInits_.clear();
+    paramRestIdx_ = -1;
+    paramRequired_ = 0;
+}
+
 Slot Parser::parseFuncDecl(const std::string& retType) {
     expectKw("func");
     const std::string name = expectIdent();
     expectPunct("(");
-    std::vector<Slot> params = parseParams();
+    std::vector<Slot> params = parseParams(kParamFunc);
     expectPunct(")");
     std::vector<Slot> body = parseBlock();
+    prependParamPrologue(&body);
     // 行号 0：p[1] 是 type_specifier（非终结符），PLY 不传播。
-    return mk(NodeKind::FuncDeclaration, 0,
-              {strSlot(retType), strSlot(name), listSlot(std::move(params)),
-               listSlot(std::move(body))});
+    Slot node = mk(NodeKind::FuncDeclaration, 0,
+                   {strSlot(retType), strSlot(name), listSlot(params),
+                    listSlot(std::move(body))});
+    finishParams(node.idx, params);
+    return node;
 }
 
-std::vector<Slot> Parser::parseParams() {
+std::vector<Slot> Parser::parseParams(int mode) {
+    paramPrologue_.clear();
+    paramInits_.clear();
+    paramRestIdx_ = -1;
+    paramRequired_ = 0;
     std::vector<Slot> out;
     if (isPunct(")")) return out;
-    out.push_back(strSlot(expectIdent()));
-    while (isPunct(",")) {
+
+    const bool allowSugar = (mode == kParamFunc || mode == kParamMethod);
+    auto bad = [&](const std::string& msg, uint32_t line) {
+        Diag d;
+        d.code = 1000;
+        d.level = Level::Error;
+        d.file = src_.path();
+        d.line = line;
+        d.message = msg;
+        throw CompileError(std::move(d));
+    };
+    auto identSlot = [&](const std::string& name, uint32_t line) {
+        return mk(NodeKind::Identifier, line, {strSlot(name)});
+    };
+    // `if (name == null) { name = <value>; }`
+    auto eqNullGuard = [&](const std::string& name, Slot value, uint32_t line) {
+        Slot cond = mk(NodeKind::BinaryOp, line,
+                       {strSlot("=="), identSlot(name, line),
+                        mk(NodeKind::Literal, line, {Slot::null()})});
+        Slot assign = mk(NodeKind::Assignment, line, {strSlot(name), value});
+        return mk(NodeKind::IfStatement, line,
+                  {cond, listSlot({assign}), Slot::null(), Slot::null()});
+    };
+
+    int firstDefault = -1;
+    bool seenRest = false;
+    for (;;) {
+        const uint32_t line = cur_.line;
+        // 前缀省略号 `...rest`：词法层是 OPERATOR("..") + PUNCTUATOR(".")。
+        bool rest = false;
+        if (isOp("..")) {
+            advance();
+            if (!isPunct(".")) fail(cur_);
+            advance();
+            rest = true;
+            if (!allowSugar) bad("该形态的形参表不支持可变参数（只有顶层函数与类方法支持）",
+                                 line);
+            if (seenRest) bad("形参表里只允许一个可变参数（且必须最后）", line);
+        }
+        const std::string name = expectIdent();
+        uint32_t nameLine = line;
+        Slot def = Slot::null();
+        if (!rest && isOp("=")) {
+            advance();
+            if (!allowSugar) {
+                bad(std::string("该形态的形参表不支持默认值（") +
+                        (mode == kParamLambda ? "lambda" : "macro") +
+                        " 形参没有运行期槽位）",
+                    line);
+            }
+            def = parseExpression();
+        }
+        // 后缀省略号 `rest...`
+        if (!rest && isOp("..")) {
+            advance();
+            if (!isPunct(".")) fail(cur_);
+            advance();
+            rest = true;
+            if (!allowSugar) bad("该形态的形参表不支持可变参数（只有顶层函数与类方法支持）",
+                                 line);
+        }
+        if (rest) {
+            if (def.tag != Slot::Tag::Null) bad("可变参数不能同时带默认值", line);
+            if (seenRest) bad("形参表里只允许一个可变参数（且必须最后）", line);
+            seenRest = true;
+            paramRestIdx_ = (int)out.size();
+            out.push_back(strSlot(name));
+            paramPrologue_.push_back(
+                eqNullGuard(name, mk(NodeKind::Array, nameLine, {Slot::null()}), nameLine));
+        } else if (def.tag != Slot::Tag::Null) {
+            if (firstDefault < 0) firstDefault = (int)out.size();
+            const std::string hid = freshSynthetic("dflt");
+            // 定义点求值一次：初值语句交给外层语句表（appendStmt 摊平）。
+            paramInits_.push_back(mk(NodeKind::VarDeclaration, nameLine,
+                                     {strSlot(hid), def}));
+            paramPrologue_.push_back(
+                eqNullGuard(name, identSlot(hid, nameLine), nameLine));
+            out.push_back(strSlot(name));
+        } else {
+            if (seenRest) {
+                bad("可变参数必须是最后一个形参（'" + name + "' 出现在它之后）", nameLine);
+            }
+            if (firstDefault >= 0) {
+                bad("默认参数之后不能再出现必填参数：'" + name +
+                        "' （缺省只在尾部生效，否则位置绑定有歧义）",
+                    nameLine);
+            }
+            out.push_back(strSlot(name));
+        }
+        if (!isPunct(",")) break;
         advance();
-        out.push_back(strSlot(expectIdent()));
     }
+
+    const int nNamed = paramRestIdx_ >= 0 ? paramRestIdx_ : (int)out.size();
+    paramRequired_ = firstDefault < 0 ? nNamed : firstDefault;
     return out;
 }
 
@@ -371,6 +513,25 @@ Slot Parser::parseClassDecl() {
 }
 
 Slot Parser::parseClassMember() {
+    // 【F-PARAMS】屏障：类体成员列表不摊平注入语句 —— 前一个方法留下的
+    // 「默认值初值」属于**类声明外**的语句表，若被下一个方法的 parseMethodBody
+    // 摊平进来，就变成方法内的局部初始化（默认值每次调用重算 + 作用域错位）。
+    std::vector<Slot> outerPending = std::move(pendingStatements_);
+    pendingStatements_.clear();
+    struct Restore {
+        Parser* p;
+        std::vector<Slot>* outer;
+        ~Restore() {
+            if (!p->pendingStatements_.empty()) {
+                std::vector<Slot> merged = std::move(*outer);
+                for (const Slot& s : p->pendingStatements_) merged.push_back(s);
+                p->pendingStatements_ = std::move(merged);
+            } else if (!outer->empty()) {
+                p->pendingStatements_ = std::move(*outer);
+            }
+        }
+    } restore{this, &outerPending};
+
     const Token t = cur_;
     // var IDENT [= expr] ;
     if (isKw("var")) {
@@ -398,16 +559,20 @@ Slot Parser::parseClassMember() {
     advance();
     const std::string name = expectIdent();
     expectPunct("(");
-    std::vector<Slot> params = parseParams();
+    std::vector<Slot> params = parseParams(kParamMethod);
     expectPunct(")");
     std::vector<Slot> body = parseMethodBody();
     if (!hasType) retType = "any_t";
     // 行号：有类型 → 0（p[1] 是非终结符 type_specifier）；
     //       省类型 → FUNC token 行号（p[1] 是终止符）。实测两态都如此。
     const uint32_t line = hasType ? 0 : funcTok.line;
-    return mk(NodeKind::Method, line,
-              {strSlot(retType), strSlot(name), listSlot(std::move(params)),
-               listSlot(std::move(body))});
+    prependParamPrologue(&body);
+    Slot node = mk(NodeKind::Method, line,
+                   {strSlot(retType), strSlot(name), listSlot(params),
+                    listSlot(std::move(body))});
+    // 默认值初值落到外层语句表（= 类声明之前），方法间按声明序累积。
+    finishParams(node.idx, params);
+    return node;
 }
 
 Slot Parser::parseMacroDecl() {
@@ -415,7 +580,7 @@ Slot Parser::parseMacroDecl() {
     advance();
     const std::string name = expectIdent();
     expectPunct("(");
-    std::vector<Slot> params = parseParams();
+    std::vector<Slot> params = parseParams(kParamMacro);
     expectPunct(")");
     std::vector<Slot> body = parseBlock();
     return mk(NodeKind::MacroDeclaration, kw.line,
@@ -452,6 +617,238 @@ Slot Parser::parseIf() {
     }
     return mk(NodeKind::IfStatement, kw.line,
               {cond, listSlot(std::move(thenBody)), eifSlot, elseSlot});
+}
+
+// ---------------------------------------------------------------- 【F-SWITCH】
+// switch 是**纯前端语法糖**：选择子求值一次存进合成全局临时量，各 case 标签
+// 变成 if/eif 的相等比较链，default 变成 else。后端零改动（既有的 ==／分支
+// 语义就是定价本身），因此不可能引入新的运行期行为面。
+//
+// 语义（写进用例，见 testing/cases/native/feat_switch*.qot）：
+//   * 选择子只求值一次（副作用只发生一次）；
+//   * **无贯穿**（QOT 没有 break，stop 是循环专用）：每个 case 独立成组；
+//   * `case A, B:` 与「连写的空 case 组」等价于同一个体的多标签（C 系
+//     stacked labels 的意图保留）；
+//   * default 至多一个，位置任意（语义上等价于 else）；
+//   * 重复标签：字面量可判 → 编译期致命（非字面量表达式无法静态判重）。
+namespace {
+// 标签 → 真实字面量槽：`case 1:` 的标签是 literal **节点**，判重要看它的值。
+Slot labelLiteral(const Slot& s, Ast* ast) {
+    if (s.tag != Slot::Tag::Node) return Slot::null();
+    const Node& n = ast->nodeAt(s.idx);
+    if (n.kind == NodeKind::Literal) return n.f[0];
+    if (n.kind == NodeKind::Parenthesized) return labelLiteral(n.f[0], ast);
+    if (n.kind == NodeKind::UnaryOp && n.f[0].tag == Slot::Tag::Str) {
+        const std::string& op = ast->strAt(n.f[0].idx);
+        if (op == "UMINUS") {
+            Slot v = labelLiteral(n.f[1], ast);
+            if (v.tag == Slot::Tag::Int) return Slot::ofInt(-v.ival);
+            if (v.tag == Slot::Tag::Float) return Slot::ofFloat(-v.fval);
+        }
+    }
+    return Slot::null();
+}
+
+// 字面量 case 标签的静态判重（数值按 double 口径，与 `==` 的 EQ 语义一致）。
+bool sameLiteralLabel(const Slot& a, const Slot& b, Ast* ast) {
+    if (a.tag != b.tag) {
+        // int/float 在 EQ 口径下同属「数值」面：1 与 1.0 是重复标签。
+        const bool an = a.tag == Slot::Tag::Int || a.tag == Slot::Tag::Float ||
+                        a.tag == Slot::Tag::BigInt;
+        const bool bn = b.tag == Slot::Tag::Int || b.tag == Slot::Tag::Float ||
+                        b.tag == Slot::Tag::BigInt;
+        if (!an || !bn) return false;
+    }
+    switch (a.tag) {
+        case Slot::Tag::Int:
+            if (b.tag == Slot::Tag::Int) return a.ival == b.ival;
+            if (b.tag == Slot::Tag::Float) return (double)a.ival == b.fval;
+            return false;
+        case Slot::Tag::Float:
+            if (b.tag == Slot::Tag::Float) return a.fval == b.fval;
+            if (b.tag == Slot::Tag::Int) return a.fval == (double)b.ival;
+            return false;
+        case Slot::Tag::Str:
+        case Slot::Tag::Bytes:
+            return b.tag == a.tag && ast->strAt(a.idx) == ast->strAt(b.idx);
+        case Slot::Tag::Bool:
+            return b.tag == Slot::Tag::Bool && (a.ival != 0) == (b.ival != 0);
+        case Slot::Tag::Null:
+            return b.tag == Slot::Tag::Null;
+        default:
+            return false;  // BigInt/容器/表达式：不做静态判重
+    }
+}
+}  // namespace
+
+Slot Parser::parseSwitch() {
+    const Token kw = cur_;  // switch
+    advance();
+    expectPunct("(");
+    Slot selector = parseExpression();
+    expectPunct(")");
+    expectPunct("{");
+
+    struct Group {
+        std::vector<Slot> labels;
+        std::vector<Slot> body;
+        bool isDefault = false;
+        uint32_t line = 0;
+    };
+    std::vector<Group> groups;
+    bool sawDefault = false;
+
+    while (!isPunct("}")) {
+        if (isEof()) failEof();
+        if (isKw("case")) {
+            const Token ct = cur_;
+            advance();
+            Group g;
+            g.line = ct.line;
+            g.labels.push_back(parseExpression());
+            while (isPunct(",")) {
+                advance();
+                g.labels.push_back(parseExpression());
+            }
+            if (!isColon()) fail(cur_);
+            advance();
+            groups.push_back(std::move(g));
+            continue;
+        }
+        if (isKw("default")) {
+            const Token dt = cur_;
+            if (sawDefault) {
+                Diag d;
+                d.code = 1000;
+                d.level = Level::Error;
+                d.file = src_.path();
+                d.line = dt.line;
+                d.col = dt.col;
+                d.message = "switch 只能有一个 default 子句";
+                throw CompileError(std::move(d));
+            }
+            sawDefault = true;
+            advance();
+            if (!isColon()) fail(cur_);
+            advance();
+            Group g;
+            g.line = dt.line;
+            g.isDefault = true;
+            groups.push_back(std::move(g));
+            continue;
+        }
+        // 语句：必须已经出现过 case/default（否则 switch 体内不允许裸语句）。
+        if (groups.empty()) {
+            Diag d;
+            d.code = 1000;
+            d.level = Level::Error;
+            d.file = src_.path();
+            d.line = kw.line;
+            d.col = kw.col;
+            d.message = "switch 体内必须先写 case/default 标签，才能继续写语句";
+            throw CompileError(std::move(d));
+        }
+        groups.back().body.push_back(parseStatement());
+    }
+    expectPunct("}");
+    if (groups.empty()) {
+        Diag d;
+        d.code = 1000;
+        d.level = Level::Error;
+        d.file = src_.path();
+        d.line = kw.line;
+        d.col = kw.col;
+        d.message = "switch 体内至少要有一个 case/default 子句";
+        throw CompileError(std::move(d));
+    }
+
+    // C 系 stacked labels：空体、且不是 default 的组，把标签并入下一组。
+    {
+        std::vector<Group> merged;
+        for (size_t i = 0; i < groups.size(); i++) {
+            if (!groups[i].isDefault && groups[i].body.empty() && i + 1 < groups.size()) {
+                for (const Slot& l : groups[i].labels)
+                    groups[i + 1].labels.insert(groups[i + 1].labels.begin(), l);
+                continue;
+            }
+            merged.push_back(std::move(groups[i]));
+        }
+        groups.swap(merged);
+    }
+
+    // 静态判重（只对可静态识别的字面量标签）。
+    for (size_t i = 0; i < groups.size(); i++) {
+        for (size_t k = i + 1; k < groups.size(); k++) {
+            for (const Slot& rawA : groups[i].labels) {
+                for (const Slot& rawB : groups[k].labels) {
+                    const Slot a = labelLiteral(rawA, ast_);
+                    const Slot b = labelLiteral(rawB, ast_);
+                    if (a.tag == Slot::Tag::Null || b.tag == Slot::Tag::Null) continue;
+                    if (sameLiteralLabel(a, b, ast_)) {
+                        Diag d;
+                        d.code = 1000;
+                        d.level = Level::Error;
+                        d.file = src_.path();
+                        d.line = groups[k].line;
+                        d.message = "switch 的 case 标签重复（同一字面量出现了两次）";
+                        throw CompileError(std::move(d));
+                    }
+                }
+            }
+        }
+    }
+
+    const std::string tmp = freshSynthetic("sw");
+    // 选择子只求值一次：合成临时量（加入注入队列，落在 if 之前）。
+    pendingStatements_.push_back(
+        mk(NodeKind::VarDeclaration, kw.line, {strSlot(tmp), selector}));
+
+    Slot cond = Slot::null();
+    Slot thenBlock = Slot::null();
+    std::vector<Slot> eifs;
+    Slot elseSlot = Slot::null();
+    bool first = true;
+    for (Group& g : groups) {
+        Slot blockSlot = listSlot(std::move(g.body));
+        if (g.isDefault) {
+            elseSlot = mk(NodeKind::ElseClause, g.line, {blockSlot});
+            continue;
+        }
+        // 多标签 → 相等比较的 OR 链。
+        Slot c = Slot::null();
+        for (const Slot& l : g.labels) {
+            Slot eq = mk(NodeKind::BinaryOp, g.line,
+                         {strSlot("=="),
+                          mk(NodeKind::Identifier, g.line, {strSlot(tmp)}), l});
+            c = (c.tag == Slot::Tag::Null)
+                    ? eq
+                    : mk(NodeKind::BinaryOp, g.line, {strSlot("||"), c, eq});
+        }
+        if (first) {
+            cond = c;
+            thenBlock = blockSlot;
+            first = false;
+        } else {
+            eifs.push_back(mk(NodeKind::EifClause, g.line, {c, blockSlot}));
+        }
+    }
+    if (first) {
+        // 只有 default、没有任何 case：没有任何可分支的标签 —— 选择子仍要
+        // 求值一次（副作用），随后无条件执行 default 体。**不能**用常量条件
+        // 的 if 表达（`if (false) {}` 会被 astcomopt 折叠成语句位嵌套 list，
+        // 见 bytecode.compileList 的既有「不可达 list 分支」口径 —— 那会把
+        // default 体静默吞掉）。这里直接用「等于自身」的真条件：选择子已被
+        // 存进临时量，等于自身恒真且**不是**常量折叠面。
+        Slot selfEq = mk(NodeKind::BinaryOp, kw.line,
+                         {strSlot("=="),
+                          mk(NodeKind::Identifier, kw.line, {strSlot(tmp)}),
+                          mk(NodeKind::Identifier, kw.line, {strSlot(tmp)})});
+        cond = selfEq;
+        thenBlock = listSlot({});
+    }
+    Slot eifSlot = eifs.empty() ? Slot::null()
+                                : listSlot(std::move(eifs));
+    return mk(NodeKind::IfStatement, kw.line, {cond, thenBlock, eifSlot, elseSlot});
 }
 
 Slot Parser::parseLoop() {
@@ -493,18 +890,37 @@ Slot Parser::parseFor() {
 }
 
 Slot Parser::parseTry() {
+    // 【F-FINALLY】`try { } [catch [(e)] { }] finally { }`
+    //   * 只有 catch → 既有 TryStatement（3 字段，dump 口径不变）；
+    //   * 含 finally → TryFinallyStatement（4 字段，独立 kind）。
+    // 两者都没有 → 语法错误。
     const Token kw = cur_;  // try
     advance();
     std::vector<Slot> body = parseBlock();
-    expectKw("catch");
     Slot catchVar = Slot::null();
-    if (isPunct("(")) {
+    std::vector<Slot> cbody;
+    bool hasCatch = false;
+    if (isKw("catch")) {
         advance();
-        const std::string name = expectIdent();
-        expectPunct(")");
-        catchVar = strSlot(name);
+        hasCatch = true;
+        if (isPunct("(")) {
+            advance();
+            const std::string name = expectIdent();
+            expectPunct(")");
+            catchVar = strSlot(name);
+        }
+        cbody = parseBlock();
     }
-    std::vector<Slot> cbody = parseBlock();
+    if (isKw("finally")) {
+        advance();
+        std::vector<Slot> fbody = parseBlock();
+        Slot catchBodySlot =
+            hasCatch ? listSlot(std::move(cbody)) : Slot::null();
+        return mk(NodeKind::TryFinallyStatement, kw.line,
+                  {listSlot(std::move(body)), catchVar, catchBodySlot,
+                   listSlot(std::move(fbody))});
+    }
+    if (!hasCatch) fail(cur_);
     return mk(NodeKind::TryStatement, kw.line,
               {listSlot(std::move(body)), catchVar, listSlot(std::move(cbody))});
 }
@@ -898,7 +1314,7 @@ Slot Parser::parsePrimaryBase() {
             if (t.text == "func") {
                 advance();
                 expectPunct("(");
-                std::vector<Slot> params = parseParams();
+                std::vector<Slot> params = parseParams(kParamLambda);
                 expectPunct(")");
                 expectOp("->");
                 Slot body = parseExpression();

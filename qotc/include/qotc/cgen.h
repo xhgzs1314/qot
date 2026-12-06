@@ -152,7 +152,8 @@ class Cgen {
     std::string constInitLine(int32_t slot, int32_t idx) const;
     const LirFunction* curF = nullptr;
     int curPc = 0;
-    std::vector<int> curDepths;
+    std::vector<int> curDepths;     // 运行期着陆点深度（F-EXDEPTH）
+    std::vector<int> curDepthsLin;  // 线性深度（旧口径；min 的保守侧）
 
     void emit(const std::string& s) { lines.push_back(s); }
 

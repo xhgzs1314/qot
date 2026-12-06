@@ -147,6 +147,13 @@ void Sema::collectTopLevelFuncs(uint32_t root) {
             }
         }
         vars_[name] = std::move(vi);
+        // 【F-PARAMS】语法糖签名（影子字段 f[4]/f[5]；只有带糖函数才有）。
+        if (st.f[4].tag != Slot::Tag::Null) {
+            ParamSugar ps;
+            ps.restIdx = st.f[4].tag == Slot::Tag::Int ? (int)st.f[4].ival : -1;
+            ps.required = st.f[5].tag == Slot::Tag::Int ? (int)st.f[5].ival : 0;
+            funcSugar_[name] = ps;
+        }
     }
 }
 
@@ -259,7 +266,8 @@ std::string Sema::visit(uint32_t id) {
             visit(n.f[1].idx);
             return std::string();
         case NodeKind::FunctionRef: return visitFunctionRef(id);
-        case NodeKind::TryStatement: return visitTryStatement(id);
+        case NodeKind::TryStatement:
+        case NodeKind::TryFinallyStatement: return visitTryStatement(id);
         case NodeKind::ThrowStatement: return visitThrowStatement(id);
         case NodeKind::LambdaExpr: return visitLambdaExpr(id);
         case NodeKind::TernaryExpr: return visitTernaryExpr(id);
@@ -521,8 +529,20 @@ std::string Sema::visitFunctionCall(uint32_t id) {
         if (clsIt != classes_.end()) {
             auto initIt = clsIt->second.methods.find("init");
             if (initIt != clsIt->second.methods.end()) {
-                const size_t want = initIt->second.first.size();
-                if (want != args.size()) {
+                size_t want = initIt->second.first.size();
+                // 【F-PARAMS】init 带默认参数时下限放宽到 required。
+                auto reqIt = methodRequired_.find(funcName + "__init");
+                if (reqIt != methodRequired_.end()) {
+                    const size_t req = (size_t)reqIt->second;
+                    if (args.size() < req || args.size() > want) {
+                        error("构造 " + funcName + "() 需要 " + std::to_string(req) +
+                                  "~" + std::to_string(want) +
+                                  " 个参数（init），但传入了 " +
+                                  std::to_string(args.size()) + " 个",
+                              id);
+                        fatal_ = true;
+                    }
+                } else if (want != args.size()) {
                     error("构造 " + funcName + "() 需要 " + std::to_string(want) +
                               " 个参数（init），但传入了 " + std::to_string(args.size()) +
                               " 个",
@@ -537,6 +557,27 @@ std::string Sema::visitFunctionCall(uint32_t id) {
     if (it->second.kind != "function") {
         for (uint32_t a : args) visit(a);
         return "any";
+    }
+    // 【F-PARAMS】带糖函数的 arity：required <= argc <= total（可变参无上限）。
+    {
+        auto sg = funcSugar_.find(funcName);
+        if (sg != funcSugar_.end()) {
+            const int nNamed =
+                sg->second.restIdx >= 0 ? sg->second.restIdx : (int)it->second.params.size();
+            const int argc = (int)args.size();
+            if (argc < sg->second.required) {
+                error("函数 '" + funcName + "' 至少需要 " +
+                          std::to_string(sg->second.required) + " 个参数，但传入了 " +
+                          std::to_string(argc) + " 个",
+                      id);
+                fatal_ = true;
+            } else if (sg->second.restIdx < 0 && argc > nNamed) {
+                error("函数 '" + funcName + "' 最多接受 " + std::to_string(nNamed) +
+                          " 个参数，但传入了 " + std::to_string(argc) + " 个",
+                      id);
+                fatal_ = true;
+            }
+        }
     }
     return it->second.returnType;
 }
@@ -742,6 +783,13 @@ std::string Sema::visitFuncDeclaration(uint32_t id) {
         }
     }
     vars_[funcName] = std::move(vi);  // 函数名保留（体内递归可见）
+    // 【F-PARAMS】语法糖签名登记（声明点，与预扫同源）。
+    if (n.f[4].tag != Slot::Tag::Null) {
+        ParamSugar ps;
+        ps.restIdx = n.f[4].tag == Slot::Tag::Int ? (int)n.f[4].ival : -1;
+        ps.required = n.f[5].tag == Slot::Tag::Int ? (int)n.f[5].ival : 0;
+        funcSugar_[funcName] = ps;
+    }
 
     const size_t mark = beginScope();
     if (n.f[2].tag == Slot::Tag::List) {
@@ -874,6 +922,12 @@ void Sema::registerModuleUnit(const std::string& moduleName, const std::string& 
         const uint32_t root = parser.parseProgram();
         std::unordered_map<std::string, int> funcs;
         std::vector<std::string> reqs;
+        // 【M-MOD】显式导出清单（与 Inliner::parseExportList 逐字同规则）：
+        //   有清单 → 模块面 = 清单 ∩ 本单元顶层函数；清单里若出现未声明符号
+        //            → 编译期致命（拼错导出名是典型的静默坑）。
+        std::vector<std::string> exportList;
+        bool hasExport = false;
+        std::unordered_set<std::string> declaredTop;
         const Node& rn = tmp.nodeAt(root);
         if (rn.f[0].tag == Slot::Tag::List) {
             for (const Slot& s : tmp.listAt(rn.f[0].idx)) {
@@ -885,10 +939,60 @@ void Sema::registerModuleUnit(const std::string& moduleName, const std::string& 
                         argc = (int)tmp.listAt(st.f[2].idx).size();
                     }
                     funcs[tmp.strAt(st.f[1].idx)] = argc;
+                    declaredTop.insert(tmp.strAt(st.f[1].idx));
                 } else if (st.kind == NodeKind::RequireStatement) {
                     reqs.push_back(tmp.strAt(st.f[0].idx));
+                } else if (st.kind == NodeKind::VarDeclaration ||
+                           st.kind == NodeKind::ConstDeclaration ||
+                           st.kind == NodeKind::ArrayDeclaration ||
+                           st.kind == NodeKind::DictDeclaration) {
+                    if (st.f[0].tag == Slot::Tag::Str) {
+                        declaredTop.insert(tmp.strAt(st.f[0].idx));
+                    }
+                } else if (st.kind == NodeKind::Annotation &&
+                           st.f[0].tag == Slot::Tag::Str) {
+                    const std::string text = tmp.strAt(st.f[0].idx);
+                    if (text.rfind("export", 0) == 0) {
+                        size_t p = 6;
+                        while (p < text.size() &&
+                               std::isspace((unsigned char)text[p])) {
+                            p++;
+                        }
+                        if (p < text.size() && text[p] == ':') {
+                            hasExport = true;
+                            p++;
+                            std::string nm;
+                            for (; p <= text.size(); p++) {
+                                const bool sep = p == text.size() || text[p] == ',' ||
+                                                 text[p] == ';' ||
+                                                 std::isspace((unsigned char)text[p]);
+                                if (sep) {
+                                    if (!nm.empty()) exportList.push_back(nm);
+                                    nm.clear();
+                                } else {
+                                    nm.push_back(text[p]);
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+        if (hasExport) {
+            std::unordered_set<std::string> keep;
+            for (const std::string& nm : exportList) {
+                if (!declaredTop.count(nm)) {
+                    errors_.push_back("语义错误: 模块 '" + moduleName +
+                                      "' 的导出清单含有未声明的符号 '" + nm + "'");
+                    fatal_ = true;
+                }
+                keep.insert(nm);
+            }
+            std::unordered_map<std::string, int> filtered;
+            for (const auto& kv : funcs) {
+                if (keep.count(kv.first)) filtered[kv.first] = kv.second;
+            }
+            funcs.swap(filtered);
         }
         moduleFuncs_[moduleName] = funcs;
         const std::string savedBase = baseDir_;
@@ -919,6 +1023,11 @@ std::string Sema::visitTryStatement(uint32_t id) {
         }
         visitList(n.f[2].idx);
         endScope(mark);
+    }
+    // 【F-FINALLY】第 4 字段 = finally 体（独立 kind，与既有 3 字段 try
+    // 完全并存；这里只多查一段，catch 面与 try_statement 同律）。
+    if (n.kind == NodeKind::TryFinallyStatement && n.f[3].tag == Slot::Tag::List) {
+        visitList(n.f[3].idx);
     }
     return std::string();
 }
@@ -1028,6 +1137,10 @@ std::string Sema::visitClassDeclaration(uint32_t id) {
             }
             uint32_t bodyList = m.f[3].tag == Slot::Tag::List ? m.f[3].idx : UINT32_MAX;
             info.methods[mname] = std::make_pair(params, bodyList);
+            // 【F-PARAMS】方法带默认参数 → 记必填下限（init 的构造调用点用）。
+            if (m.f[4].tag != Slot::Tag::Null && m.f[5].tag == Slot::Tag::Int) {
+                methodRequired_[cname + "__" + mname] = (int)m.f[5].ival;
+            }
         }
     }
     classes_[cname] = std::move(info);

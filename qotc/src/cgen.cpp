@@ -477,12 +477,29 @@ void Cgen::emitBackedgeTick(const LirInstr& i, int pc, std::vector<std::string>*
 
 void Cgen::emitTryUnwind(const LirInstr& i, int pc, std::vector<std::string>* out) {
     // 跳转/返回跨越 try 边界时，摘除途中全部着陆点（F2 正确性关键）。
-    if (curDepths.empty() || tryStack.empty()) return;
+    // 摘除层数 = min(线性深度差, 运行期深度差)：
+    //   * 线性深度差是既有口径（逐步累加 TRY_PUSH/TRY_POP）；
+    //   * 【F-EXDEPTH】块布局会把只经 JMP 到达的「冷块」（分支里的 throw 尾）
+    //     排到 TRY_POP 之后 —— 从那类位置「跳回」被 catch 接住的代码时，线性
+    //     模型会多摘一层，异常就逃出了本该接住它的 catch。取运行期深度差可以
+    //     挡住这种过度摘除；取 min 保证**绝不比旧口径多摘**（既有语料产物不变）。
+    if (curDepths.empty() || curDepthsLin.empty() || tryStack.empty()) return;
     const int n = (int)curDepths.size();
-    const int cur = (pc >= 0 && pc < n) ? curDepths[(size_t)pc] : 0;
-    const int tgt = (i.target >= 0 && i.target < n) ? curDepths[(size_t)i.target] : 0;
-    if (tgt >= cur) return;
-    for (int idx = cur - 1; idx >= tgt; idx--) {
+    const int nl = (int)curDepthsLin.size();
+    const int idxSrc = pc >= 0 ? pc : 0;
+    const int idxTgt = i.target >= 0 ? i.target : 0;
+    const int curLin = idxSrc < nl ? curDepthsLin[(size_t)idxSrc] : 0;
+    const int tgtLin = idxTgt < nl ? curDepthsLin[(size_t)idxTgt] : 0;
+    const int curRt = idxSrc < n ? curDepths[(size_t)idxSrc] : 0;
+    const int tgtRt = idxTgt < n ? curDepths[(size_t)idxTgt] : 0;
+    int pops = curLin - tgtLin;
+    if (pops < 0) pops = 0;
+    const int popsRt = curRt > tgtRt ? curRt - tgtRt : 0;
+    if (popsRt < pops) pops = popsRt;
+    const int avail = (int)tryStack.size();
+    if (pops > avail) pops = avail;
+    for (int k = 0; k < pops; k++) {
+        const int idx = avail - 1 - k;
         out->push_back(fmt("    qotrt_landings = %s.prev;", tryStack[(size_t)idx].c_str()));
     }
 }
@@ -493,16 +510,21 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
     // E3：常量键折叠需要「槽 → 常量池」的函数内信息（发射顺序严格 per-function）。
     curF = &f;
     const int n = (int)f.instrs.size();
-    // F2：try 深度图（每条指令执行时的活动着陆点数）。
-    curDepths.assign((size_t)n + 1, 0);
-    int d = 0;
-    for (int p = 0; p <= n; p++) {
-        curDepths[(size_t)p] = d;
-        if (p < n) {
-            if (f.instrs[(size_t)p].op == LIR_TRY_PUSH) {
-                d += 1;
-            } else if (f.instrs[(size_t)p].op == LIR_TRY_POP) {
-                d -= 1;
+    // F2 + 【F-EXDEPTH】：两条深度表 —— 线性（旧口径，TRY_PUSH/PO P顺序累加）
+    // 与运行期（landing 视为已摘帧）。emitTryUnwind 取两者差值的 min。
+    curDepths = f.runtimeDepths();
+    if ((int)curDepths.size() < n + 1) curDepths.resize((size_t)n + 1, 0);
+    curDepthsLin.assign((size_t)n + 1, 0);
+    {
+        int d = 0;
+        for (int p = 0; p <= n; p++) {
+            curDepthsLin[(size_t)p] = d;
+            if (p < n) {
+                if (f.instrs[(size_t)p].op == LIR_TRY_PUSH) {
+                    d += 1;
+                } else if (f.instrs[(size_t)p].op == LIR_TRY_POP && d > 0) {
+                    d -= 1;
+                }
             }
         }
     }
