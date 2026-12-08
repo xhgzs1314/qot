@@ -1799,10 +1799,46 @@ std::vector<uint8_t> recursiveFuncs(const LirProgram& prog) {
         }
     }
 
+    // 闭包目标的「直线段回溯」解析：从调用点往回找最近一次写该槽的
+    // MAKE_CLOSURE。跨越跳转/分支/标签边界一律放弃（保守：退回全集）。
+    auto resolveClo = [&](const LirFunction& f, int at, int32_t slot,
+                          std::vector<size_t>& out) -> bool {
+        if (slot < 0) return false;
+        // 该函数内的标签集合（任何跳转目标都是可能的入口）
+        std::vector<uint8_t> label(f.instrs.size(), 0);
+        for (const LirInstr& x : f.instrs) {
+            if (x.op == LIR_JMP || x.op == LIR_BR_IF || x.op == LIR_BR_IF_NOT ||
+                x.op == LIR_BR_F || x.op == LIR_TRY_PUSH) {
+                if (x.target >= 0 && x.target < (int)f.instrs.size())
+                    label[(size_t)x.target] = 1;
+            }
+        }
+        for (int j = at - 1; j >= 0; j--) {
+            const LirInstr& x = f.instrs[(size_t)j];
+            if (label[(size_t)j]) return false;         // 可能是外部入口
+            if (x.dst == slot) {
+                if (x.op != LIR_MAKE_CLOSURE) return false;  // 别的写者 → 放弃
+                const std::string* nm = nameAt(f, x.func_idx);
+                if (nm == nullptr) return false;
+                auto it = id.find(*nm);
+                if (it == id.end()) return false;
+                out.push_back(it->second);
+                return true;
+            }
+            if (x.op == LIR_JMP || x.op == LIR_RET_V || x.op == LIR_RET_F ||
+                x.op == LIR_STOP || x.op == LIR_THROW) {
+                return false;                            // 穿越控制流 → 放弃
+            }
+        }
+        return false;
+    };
+
     std::vector<std::vector<size_t>> adj(n);
     for (size_t k = 0; k < n; k++) {
         std::vector<size_t>& out = adj[k];
-        for (const LirInstr& ins : fs[k]->instrs) {
+        const std::vector<LirInstr>& code = fs[k]->instrs;
+        for (size_t insIndex = 0; insIndex < code.size(); insIndex++) {
+            const LirInstr& ins = code[insIndex];
             if (ins.op == LIR_CALL_USER || ins.op == LIR_CALL_OMETHOD) {
                 const std::string* nm = nameAt(
                     *fs[k], ins.op == LIR_CALL_USER ? ins.func_idx : ins.name_idx);
@@ -1822,7 +1858,20 @@ std::vector<uint8_t> recursiveFuncs(const LirProgram& prog) {
                     }
                 }
             } else if (ins.op == LIR_CALL_DYNAMIC) {
-                for (size_t t : cloAll) out.push_back(t);
+                // 运行期目标由闭包槽决定。精确化：在**同一条直线段**内回找
+                // 「最近一次写这个槽的 MAKE_CLOSURE」——若是，边只有那一个目标；
+                // 否则退回「全部闭包目标」的保守全集。
+                //
+                // 这条不做正确性判决（判错的代价只是「少优化」），但把最常见
+                // 的形态（在同一个函数里建闭包、随即调用）从「指向所有闭包」
+                // 收紧成「只指向自己造的那一个」，避免整函数被误判成递归而
+                // 丢掉 F64/SSA 的全部收益。
+                std::vector<size_t> hit;
+                if (resolveClo(*fs[k], (int)insIndex, ins.a, hit)) {
+                    for (size_t t : hit) out.push_back(t);
+                } else {
+                    for (size_t t : cloAll) out.push_back(t);
+                }
             }
         }
     }

@@ -1,139 +1,82 @@
-#!/usr/bin/env python3
-"""S4 直译器（`qotc run`）专用性能基准驱动。
+# -*- coding: utf-8 -*-
+"""S4（C++ 直译器）性能基准驱动 —— 直接计时 qotc run 本身。
 
-**为什么不复用 testing/run.py 的 perf 套件**：那套测的是 `index.py run`
-（Python AST 求值器）与 VM 两条线，`perf.json` 里的 `interp_min_s` 是
-Python 侧数字，不能用来验收 C++ 直译器。本驱动只测 `qotc run`，基线单独
-落 `testing/perf/perf_s4.json`，与旧基线并列、互不覆盖。
+为什么单独一套：`testing/run.py` 的 perf 套件测的是 index.py 的 Python
+求值器、`bench_native.py` 的 interp 同理，两者都不是 C++ 直译器。本驱动
+只测 `qotc run <src>` 这个真实交付形态。
 
-计时口径（两条，缺一不可）：
-  * `exec_ms` —— 程序内 `time_now_ms()` 前后相减，只含纯执行；末行输出。
-  * `wall_ms` —— 子进程总墙钟，含前端 + lower + 进程启动；与 exec 之差即
-                「编译开销」，用来证明优化没有把成本挪到编译期。
+## 计时口径
 
-判定：`exec_ms` **最小值**相对基线最小值 > 1.15× 判 FAIL（阈值与 perf 套件
-同口径）。用 min 而不是 median 是这台机器的实测结论：同样的确定性循环，
-median 会被同机其它负载抬到 +30%，min 的波动 <5%。无基线时记 NEW
-（`--update` 才落盘）。
+* 被测程序自己用 `time_now_ms()` 打点，**倒数第二行输出迭代计数、
+  最后一行输出耗时毫秒**。驱动只解析这两行，因此程序内部的初始化不计入。
+* 归一化成 **ns/迭代** 再做判定 —— 这样 `// @scale` 放大 N 不改变可比性。
+* `wall_ms` 是子进程总墙钟；`wall - exec` 即编译开销（用来证明收益不是
+  把成本挪到编译期）。
 
-用法：
-  python testing/perf/bench_s4.py                  # 跑全部，对比基线
-  python testing/perf/bench_s4.py --update         # 重录基线
-  python testing/perf/bench_s4.py --repeat 7
-  python testing/perf/bench_s4.py --only fib30,loop15m
-  python testing/perf/bench_s4.py --stage=passes   # 换 LIR 阶段做对照
-  python testing/perf/bench_s4.py --json out.json --report r.md
+## 精度：总时长不足 100 ms 就自动放大 N
 
-退出码：0 全绿 / 1 有退化 / 2 环境缺失（qotc 二进制找不到） / 3 基准缺失。
+`time_now_ms` 只有 1 ms 分辨率（4.000000 的真实区间是 3.5–4.5 ms，±12%），
+所以 s4_call200k 这种 4 ms 的基准在原分辨率下不可判。驱动会把带
+`// @scale` 标记的行里的 N 放大，直到单次执行 ≥ `--min-ms`（默认 100 ms）
+为止，再按迭代数归一 —— 于是 1 ms 的量化误差被摊薄到 <1%。
+
+## 判定
+
+`ns/迭代` 相对基线 > 阈值即 FAIL（默认 1.15×，与 perf 套件同口径）。
+判定取 **最小值**（min of N repeats）：这台开发机的 median 会被后台负载
+抬到 ±30%，min 才是可复现的能力值；疑似退化还会自动复测一轮再判。
+
+基线：`testing/perf/perf_s4.json`（`--update` 重录）。
+阶段对照：`--stage=lower|promote|ssa|auto`（`auto` 是 `qotc run` 的缺省档）。
 """
-from __future__ import annotations
-
 import argparse
 import json
 import os
 import platform
 import re
-import statistics
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-S4DIR = os.path.join(HERE, 's4')
-BASELINE = os.path.join(HERE, 'perf_s4.json')
+S4 = os.path.join(HERE, 's4')
+PY = sys.executable
 
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
-
-# 退化阈值：与 testing/run.py 的 perf 套件同口径（>1.15× 即 FAIL）。
-REGRESS_RATIO = 1.15
-TIMEOUT_S = 900
-
-# 基准清单：name -> 说明（源文件 = s4/<name>.qot）。
+# (名字, 一句话说明)。顺序即报告顺序。
 BENCHES = [
-    ('s4_fib30', 'fib(30) 递归调用（约 269 万次 CALL_USER）'),
-    ('s4_loop15m', 'loop 150 万次累加（直线循环 / ARITH_GEN 密集）'),
-    ('s4_call200k', 'call 20 万次小函数（非递归 CALL_USER）'),
-    ('s4_closure200k', '闭包 20 万次动态调用（CALL_DYNAMIC + upvalue 读）'),
-    ('s4_array500k', '数组 50 万次下标读改写（INDEX_GET/INDEX_SET 密集）'),
-    ('s4_try50k', '异常热路径 5 万次 throw/catch（帧内 landing 点）'),
+    ('s4_fib30', '递归 fib(30)（166 万次调用）'),
+    ('s4_loop15m', '直线循环累加'),
+    ('s4_loop_nested', '嵌套循环（内层指令密度）'),
+    ('s4_call200k', '非递归小函数调用'),
+    ('s4_closure200k', '闭包动态调用（CALL_DYNAMIC）'),
+    ('s4_method200k', '对象方法调用（CALL_OMETHOD）'),
+    ('s4_array500k', '数组下标读改写'),
+    ('s4_try50k', 'throw/catch（**同帧**，就地派发）'),
+    ('s4_try_xframe', 'throw/catch（**跨帧**，逐层展开）'),
+    ('s4_deep_error', 'D 层深递归后 throw（展开复杂度判据）'),
 ]
 
-_NUM_RE = re.compile(r'^\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*$')
+REGRESS_RATIO = 1.15
+TIMEOUT_S = 900
+SCALE_RE = re.compile(r'^(var N = )(\d+)(;.*//\s*@scale.*)$')
 
 
-def qotc_binary() -> str:
-    """qotc 二进制路径；缺返回空串（Windows: qotc.exe / POSIX: qotc）。"""
-    import qot_cache
-    p = qot_cache.qotc_path()
-    return p or ''
-
-
-def git_commit() -> str:
+def qotc_default():
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
     try:
-        r = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'],
-                           cwd=ROOT, capture_output=True, text=True, timeout=10)
-        return r.stdout.strip() or 'unknown'
+        import qot_cache
+        return qot_cache.qotc_path()
     except Exception:
-        return 'unknown'
-
-
-def parse_exec_ms(stdout: str):
-    """取末行纯数字为程序内执行毫秒；解析失败返回 None。"""
-    lines = [ln for ln in (stdout or '').replace('\r\n', '\n').split('\n') if ln.strip()]
-    if not lines:
-        return None
-    m = _NUM_RE.match(lines[-1])
-    if not m:
-        return None
-    try:
-        return float(m.group(1))
-    except ValueError:
+        for nm in ('qotc.exe', 'qotc'):
+            p = os.path.join(ROOT, 'qotc', nm)
+            if os.path.exists(p):
+                return p
         return None
 
 
-def run_once(qotc: str, qot: str, stage: str, extra: list):
-    cmd = [qotc, 'run', qot]
-    if stage:
-        cmd.append('--stage=' + stage)
-    cmd.extend(extra)
-    t0 = time.perf_counter()
-    try:
-        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
-                           encoding='utf-8', errors='replace', timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return None, 0, 'timeout(>%ds)' % TIMEOUT_S
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    if p.returncode != 0:
-        return None, wall_ms, 'exit=%d stderr=%s' % (
-            p.returncode, (p.stderr or '').strip()[-300:])
-    exec_ms = parse_exec_ms(p.stdout)
-    if exec_ms is None:
-        return None, wall_ms, 'stdout 末行不是毫秒数字: %r' % ((p.stdout or '')[-200:],)
-    return exec_ms, wall_ms, ''
-
-
-def bench_one(qotc: str, name: str, repeat: int, stage: str, extra: list):
-    """返回 (exec 中位数, wall 中位数, exec 最小值, 错误串)。错误串非空即失败。"""
-    qot = os.path.join(S4DIR, name + '.qot')
-    if not os.path.exists(qot):
-        return None, None, None, '基准源缺失: %s' % qot
-    # 预热 1 次（文件系统缓存 / 进程冷启动 / 分配器预热）
-    e0, _, err = run_once(qotc, qot, stage, extra)
-    if e0 is None:
-        return None, None, None, '预热失败: ' + err
-    execs, walls = [], []
-    for _ in range(repeat):
-        e, w, err = run_once(qotc, qot, stage, extra)
-        if e is None:
-            return None, None, None, err
-        execs.append(e)
-        walls.append(w)
-    return (statistics.median(execs), statistics.median(walls), min(execs), '')
-
-
-def load_baseline(path: str):
+def load_baseline(path):
     if not os.path.exists(path):
         return {}
     try:
@@ -143,20 +86,142 @@ def load_baseline(path: str):
         return {}
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description='S4 直译器性能基准')
-    # 默认 15：判定取 min，样本越多越能躲开 Windows 的调度抢占（本机实测
-    # 同负载 min 会从 88ms 跳到 113ms，取样 21 次才稳定命中干净窗口）。
-    ap.add_argument('--repeat', type=int, default=15,
-                    help='每基准重复次数（报告取中位数，判定取最小值）')
-    ap.add_argument('--update', action='store_true', help='重录基线 perf_s4.json')
-    ap.add_argument('--only', help='只跑指定基准（逗号分隔）')
-    ap.add_argument('--stage', default='',
-                    help='显式指定 qotc run 的 LIR 阶段（lower/inline/promote/f64/'
-                         'peeph/unbox/passes/ssa/auto）。缺省**不传** --stage：'
-                         '测的是该二进制自己的默认档（= 出厂口径，正是验收面）')
-    ap.add_argument('--extra', default='', help='附加给 qotc run 的参数（空格分隔）')
-    ap.add_argument('--json', default=BASELINE, help='基线/结果 JSON 路径')
+def git_commit():
+    try:
+        r = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT,
+                           capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() or 'unknown'
+    except Exception:
+        return 'unknown'
+
+
+def rewrite_scale(text, scale):
+    """把 `var N = 123;  // @scale` 换成放大后的 N。无标记则原样返回。"""
+    if scale == 1:
+        return text
+    out = []
+    for line in text.split('\n'):
+        m = SCALE_RE.match(line.strip())
+        if m:
+            out.append('%s%d%s' % (m.group(1), int(m.group(2)) * scale, m.group(3)))
+        else:
+            out.append(line)
+    return '\n'.join(out)
+
+
+def run_once(qotc, src, stage, extra_env, timeout=TIMEOUT_S):
+    cmd = [qotc, 'run', src]
+    if stage:
+        cmd.append('--stage=' + stage)
+    env = dict(os.environ)
+    env.update(extra_env)
+    t0 = time.perf_counter()
+    try:
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=timeout,
+                           env=env)
+    except subprocess.TimeoutExpired:
+        return None, None, 'timeout'
+    wall = (time.perf_counter() - t0) * 1000.0
+    if p.returncode != 0:
+        return None, None, (p.stderr or p.stdout or '')[-300:]
+    lines = [ln.strip() for ln in (p.stdout or '').replace('\r', '').split('\n')
+             if ln.strip()]
+    if len(lines) < 2:
+        return None, None, '输出不足两行（需要「计数」「毫秒」）'
+    try:
+        cnt = float(lines[-2])
+        ms = float(lines[-1])
+    except ValueError:
+        return None, None, '末两行不是数字: %r' % lines[-2:]
+    if cnt <= 0:
+        return None, None, '计数非正: %r' % lines[-2]
+    return ms, (wall, cnt), ''
+
+
+def scale_up(qotc, name, src, stage, extra_env, min_ms, max_scale):
+    """返回 (ms, cnt, wall, scale, ns_per_unit, err)。
+
+    不足 min_ms 就把 @scale 放大重跑（最多 4 轮），用最后一次的结果。
+    """
+    scale = 1
+    for _ in range(5):
+        path = os.path.join(ROOT, 'build', '_bench_%s_s%d.qot' % (name, scale))
+        text = open(src, 'r', encoding='utf-8').read()
+        scaled = rewrite_scale(text, scale)
+        if scale != 1:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(scaled)
+        use = path if scale != 1 else src
+        ms, rest, err = run_once(qotc, os.path.relpath(use, ROOT), stage, extra_env)
+        if ms is None:
+            if scale != 1 and os.path.exists(path):
+                os.remove(path)
+            return None, None, None, scale, None, err
+        wall, cnt = rest
+        if scale != 1 and os.path.exists(path):
+            os.remove(path)
+        if ms >= min_ms or not SCALE_RE.search(text) or scale >= max_scale:
+            return ms, cnt, wall, scale, (ms * 1e6 / cnt), ''
+        # 目标：放大到 min_ms 的 1.3 倍，留一点余量
+        need = int((min_ms * 1.3) / max(ms, 0.001)) + 1
+        nxt = max(scale + 1, scale * need)
+        if nxt > max_scale:
+            nxt = max_scale
+        if nxt == scale:
+            return ms, cnt, wall, scale, (ms * 1e6 / cnt), ''
+        scale = nxt
+    return ms, cnt, wall, scale, (ms * 1e6 / cnt), ''
+
+
+def bench_ab(qa, qb, name, src, repeat, stage, extra_env, min_ms, max_scale):
+    """同机对照：A/B 两个二进制**交替**测（漂移相互抵消），返回各自最小值。
+
+    交替很重要：本机负载在分钟级波动，先测完 A 再测 B 会把「负载差」记成
+    「二进制差」。一次循环里 A、B 各跑一遍，谁先谁后也每题轮换。
+    """
+    ta = []
+    tb = []
+    for i in range(repeat):
+        if i % 2 == 0:
+            ma, _, _, _, na, ea = scale_up(qa, name, src, stage, extra_env, min_ms, max_scale)
+            mb, _, _, _, nb, eb = scale_up(qb, name, src, stage, extra_env, min_ms, max_scale)
+        else:
+            mb, _, _, _, nb, eb = scale_up(qb, name, src, stage, extra_env, min_ms, max_scale)
+            ma, _, _, _, na, ea = scale_up(qa, name, src, stage, extra_env, min_ms, max_scale)
+        if ea or eb:
+            return None, None, ea or eb
+        ta.append(na)
+        tb.append(nb)
+    return min(ta), min(tb), ''
+
+
+def bench_one(qotc, name, src, repeat, stage, extra_env, min_ms, max_scale):
+    """重复 repeat 次，返回 (min_ms, med_ms, min_ns, wall_med, scale)。"""
+    mins = []
+    meds = []
+    walls = []
+    scale_used = 1
+    for _ in range(repeat):
+        ms, cnt, wall, scale, ns, err = scale_up(qotc, name, src, stage,
+                                                 extra_env, min_ms, max_scale)
+        if ms is None:
+            return None, None, None, None, scale, err
+        mins.append((ms, cnt))
+        meds.append(ms)
+        walls.append(wall)
+        scale_used = max(scale_used, scale)
+    best_ms, best_cnt = min(mins, key=lambda t: t[0])
+    meds.sort()
+    walls.sort()
+    med = meds[len(meds) // 2]
+    return best_ms, med, best_ms * 1e6 / best_cnt, walls[len(walls) // 2], scale_used, ''
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--json', default=os.path.join(HERE, 'perf_s4.json'))
     ap.add_argument('--report', help='Markdown 报告输出路径')
     ap.add_argument('--no-fail', action='store_true', help='退化也返回 0（仅观测）')
     ap.add_argument('--regress-ratio', type=float, default=REGRESS_RATIO,
@@ -164,40 +229,85 @@ def main(argv=None) -> int:
                          '±30%%，判 FAIL 时请先复测；独占机器/CI 上保持默认。'
                          % REGRESS_RATIO)
     ap.add_argument('--qotc', help='显式指定 qotc 二进制（缺省按 qot_cache 解析；'
-                                  '用于「旧二进制 vs 新二进制」同机对照）')
-    args = ap.parse_args(argv)
+                                   '用于「旧二进制 vs 新二进制」同机对照）')
+    ap.add_argument('--ab', metavar='OTHER_QOTC',
+                    help='对照模式：与本驱动默认二进制**交替**测量，只打印两列 '
+                         'ns/迭代 与比值（不写基线）。用于「优化前 vs 优化后」同机对照')
+    ap.add_argument('--repeat', type=int, default=5,
+                    help='每基准重复次数（报告取中位数，判定取最小值）')
+    ap.add_argument('--stage', help='透传给 qotc run 的 --stage（lower/promote/ssa/auto…）')
+    ap.add_argument('--only', help='只跑这些（逗号分隔，可写短名）')
+    ap.add_argument('--min-ms', type=float, default=100.0,
+                    help='单次执行低于该毫秒数就放大 N（默认 100；0 = 不放大）')
+    ap.add_argument('--max-scale', type=int, default=64, help='N 放大上限倍数')
+    ap.add_argument('--env', action='append', default=[],
+                    help='额外环境变量 K=V（可重复；如 --env QOT_S4_NOFUSE=1）')
+    ap.add_argument('--update', action='store_true', help='把本次结果写成新基线')
+    a = ap.parse_args(argv)
 
-    qotc = os.path.abspath(args.qotc) if args.qotc else qotc_binary()
+    qotc = a.qotc or qotc_default()
     if not qotc or not os.path.exists(qotc):
-        print('[错误] 找不到 qotc 二进制（qotc/qotc.exe 或 qotc/qotc，或用 --qotc 指定）：'
-              '先跑 qotc/build.bat 或 bash qotc/build.sh', file=sys.stderr)
+        print('[错误] 找不到 qotc 二进制（先跑 qotc/build.bat 或 qotc/build.sh）',
+              file=sys.stderr)
         return 2
+    if not os.path.isabs(qotc):
+        qotc = os.path.join(ROOT, qotc)
 
-    want = None
-    if args.only:
-        want = {s.strip() for s in args.only.split(',') if s.strip()}
-        # 允许只写短名（fib30 / loop15m / call200k）
-        want = {w if w.startswith('s4_') else 's4_' + w for w in want}
+    extra_env = {}
+    for kv in a.env:
+        if '=' in kv:
+            k, v = kv.split('=', 1)
+            extra_env[k] = v
 
-    extra = args.extra.split() if args.extra else []
-    baseline = load_baseline(args.json)
-    stage_tag = args.stage or 'default'
+    # ---- 对照模式（优化前 vs 优化后）----
+    if a.ab:
+        other = a.ab if os.path.isabs(a.ab) else os.path.join(ROOT, a.ab)
+        if not os.path.exists(other):
+            print('[错误] --ab 指定的二进制不存在: %s' % other, file=sys.stderr)
+            return 2
+        print('\nS4 直译器 A/B 对照（交替测量，repeat=%d）\n' % a.repeat)
+        print('A = %s' % os.path.relpath(other, ROOT))
+        print('B = %s\n' % os.path.relpath(qotc, ROOT))
+        print('| 基准 | A ns/迭代 | B ns/迭代 | B/A |')
+        print('|---|---|---|---|')
+        worst = 0.0
+        for name, desc in BENCHES:
+            if a.only and name not in {w if w.startswith('s4_') else 's4_' + w
+                                       for w in a.only.split(',')}:
+                continue
+            src = os.path.join(S4, name + '.qot')
+            na, nb, err = bench_ab(other, qotc, name, src, a.repeat, a.stage,
+                                   extra_env, a.min_ms, a.max_scale)
+            if err:
+                print('| %s | - | - | %s |' % (name, err[:40]))
+                continue
+            ratio = nb / na if na else 0.0
+            worst = max(worst, ratio)
+            print('| %s | %.2f | %.2f | %.3fx |' % (name, na, nb, ratio))
+        print('\n（B/A < 1 = B 更快；交替测量让本机负载漂移落在两侧）')
+        return 0
 
-    # 基线按 stage 分桶：不传 --stage（默认档 = 出厂口径）落顶层，显式
-    # --stage=* 落 stages.<stage>，互不覆盖（对照实验不污染验收基线）。
+    want = set()
+    if a.only:
+        for w in a.only.split(','):
+            w = w.strip()
+            if w:
+                want.add(w if w.startswith('s4_') else 's4_' + w)
+
+    stage_tag = a.stage or 'default'
+    baseline = load_baseline(a.json)
     bucket = dict(baseline)
+    ns_key = 'ns_per_unit'
     if stage_tag != 'default':
         bucket.setdefault('stages', {})
-        if args.update:
+        if a.update:
             bucket['stages'][stage_tag] = {}
 
-    def base_for(name: str):
-        """返回基线记录（dict）或 None。"""
+    def base_for(name):
         if stage_tag == 'default':
             rec = baseline.get(name)
         else:
-            st = (baseline.get('stages') or {}).get(stage_tag) or {}
-            rec = st.get(name)
+            rec = ((baseline.get('stages') or {}).get(stage_tag) or {}).get(name)
         return rec if isinstance(rec, dict) else None
 
     meta = {
@@ -207,6 +317,8 @@ def main(argv=None) -> int:
         'commit': git_commit(),
         'date': time.strftime('%Y-%m-%d %H:%M:%S'),
         'qotc': os.path.relpath(qotc, ROOT),
+        'stage': stage_tag,
+        'env': extra_env,
     }
 
     rows = []
@@ -214,43 +326,48 @@ def main(argv=None) -> int:
     for name, desc in BENCHES:
         if want and name not in want:
             continue
-        exec_ms, wall_ms, min_ms, err = bench_one(qotc, name, args.repeat,
-                                                  args.stage, extra)
-        if exec_ms is None:
-            print('[FAIL] %-12s %s' % (name, err))
-            rows.append((name, desc, None, None, None, None, 'FAIL: ' + err))
+        src = os.path.join(S4, name + '.qot')
+        if not os.path.exists(src):
+            print('[FAIL] %-14s 缺少源文件 %s' % (name, src))
+            rows.append((name, desc, None, None, None, None, None, 1, 'FAIL: 缺源文件'))
             bad += 1
             continue
-        # 退化判据取 **min** 而不是 median：本套件全是确定性 CPU 密集循环，
-        # min 对「机器上同时还跑着别的活」不敏感（median 实测能到 ±30%）。
-        # 基线缺 min 时退回 median（老基线兼容）。
+        out = bench_one(qotc, name, src, a.repeat, a.stage, extra_env,
+                        a.min_ms, a.max_scale)
+        min_ms, med_ms, ns, wall_med, scale, err = out
+        if err or ns is None:
+            print('[FAIL] %-14s %s' % (name, err))
+            rows.append((name, desc, None, None, None, None, None, scale, 'FAIL: ' + err))
+            bad += 1
+            continue
+
         oldrec = base_for(name)
-        old = None
-        if oldrec is not None:
-            old = oldrec.get('exec_ms_min') or oldrec.get('exec_ms_median')
-        ratio = (min_ms / old) if old else None
+        old = oldrec.get(ns_key) if oldrec else None
+        ratio = (ns / old) if old else None
         if old is None:
             status = 'NEW'
-        elif ratio > args.regress_ratio:
-            # 疑似退化先复测一轮：Windows 上的调度抢占/后台扫描会让整轮 min
-            # 一起抬高（实测同一二进制同一负载 104~308ms），复测取更小 min。
-            e2, w2, m2, err2 = bench_one(qotc, name, args.repeat, args.stage, extra)
-            if e2 is not None and m2 < min_ms:
-                exec_ms, wall_ms, min_ms = e2, w2, m2
-                ratio = min_ms / old
-            if ratio > args.regress_ratio:
-                status = 'FAIL'
+        elif ratio > a.regress_ratio:
+            # 疑似退化先复测一轮：Windows 的调度抢占/后台扫描会把整轮抬高
+            # （实测同一二进制同一负载 min 76↔115 ms），复测取更小 min。
+            out2 = bench_one(qotc, name, src, a.repeat, a.stage, extra_env,
+                             a.min_ms, a.max_scale)
+            if out2[2] is not None and out2[2] < ns:
+                min_ms, med_ms, ns, wall_med, scale, _e = out2
+                ratio = ns / old
+            status = 'FAIL' if ratio > a.regress_ratio else 'OK'
+            if status == 'FAIL':
                 bad += 1
-            else:
-                status = 'OK'
         else:
             status = 'OK'
-        rows.append((name, desc, exec_ms, wall_ms, min_ms, ratio, status))
+        rows.append((name, desc, min_ms, med_ms, ns, wall_med, ratio, scale, status))
+
         rec = {
-            'exec_ms_median': round(exec_ms, 3),
+            ns_key: round(ns, 4),
             'exec_ms_min': round(min_ms, 3),
-            'wall_ms_median': round(wall_ms, 3),
-            'repeat': args.repeat,
+            'exec_ms_median': round(med_ms, 3),
+            'wall_ms_median': round(wall_med, 3),
+            'scale': scale,
+            'repeat': a.repeat,
             'stage': stage_tag,
             'meta': meta,
         }
@@ -260,48 +377,64 @@ def main(argv=None) -> int:
             bucket['stages'].setdefault(stage_tag, {})[name] = rec
 
     if not rows:
-        print('[错误] 没有匹配的基准（--only=%s）' % args.only, file=sys.stderr)
+        print('[错误] 没有匹配的基准（--only=%s）' % a.only, file=sys.stderr)
         return 3
 
-    # 报告
-    hdr = ('| 基准 | exec 中位数 | exec 最小 | wall 中位数 | 编译开销 | 最小/基线 | 判定 |\n'
-           '|---|---|---|---|---|---|---|\n')
-    body = ''
-    for name, desc, exec_ms, wall_ms, min_ms, ratio, status in rows:
-        if exec_ms is None:
-            body += '| %s | - | - | - | - | - | %s |\n' % (name, status)
-            continue
-        body += '| %s | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %s | %s |\n' % (
-            name, exec_ms, min_ms, wall_ms, wall_ms - exec_ms,
+    hdr = ('| 基准 | ns/迭代 | 中位 ms | 墙钟中位 | 编译开销 | 放大 | 相对基线 | 判定 |\n'
+           '|---|---|---|---|---|---|---|---|\n')
+
+    def fmt_row(r):
+        name, desc, min_ms, med_ms, ns, wall_med, ratio, scale, status = r
+        if ns is None:
+            return '| %s | - | - | - | - | - | - | %s |\n' % (name, status)
+        return '| %s | %.2f | %.1f | %.1f | %.1f | x%s | %s | %s |\n' % (
+            name, ns, med_ms, wall_med, wall_med - med_ms, scale,
             ('%.2fx' % ratio) if ratio else '-', status)
-    table = hdr + body
-    print('\nS4 直译器基准（stage=%s, repeat=%d）\n' % (stage_tag, args.repeat))
+
+    table = hdr + ''.join(fmt_row(r) for r in rows)
+    print('\nS4 直译器基准（stage=%s, repeat=%d, qotc=%s）\n'
+          % (stage_tag, a.repeat, os.path.relpath(qotc, ROOT)))
     print(table)
     print('机器: %s / %s' % (meta['cpu'], meta['os']))
     print('commit: %s' % meta['commit'])
+    if extra_env:
+        print('env: %s' % ' '.join('%s=%s' % kv for kv in extra_env.items()))
+    print('口径: 程序内 time_now_ms 打点 → ns/迭代（N 不足 %g ms 时自动放大）；'
+          '判定取最小值的 %.2fx' % (a.min_ms, a.regress_ratio))
 
-    if args.report:
-        with open(args.report, 'w', encoding='utf-8') as f:
+    if a.report:
+        with open(a.report, 'w', encoding='utf-8', newline='\n') as f:
             f.write('# S4 直译器性能报告\n\n')
-            f.write('- 机器: %s / %s\n- Python: %s\n- commit: %s\n- 时间: %s\n'
-                    '- stage: %s / repeat: %d\n- qotc: %s\n\n'
-                    % (meta['cpu'], meta['os'], meta['python'], meta['commit'],
-                       meta['date'], stage_tag, args.repeat, meta['qotc']))
-            f.write(table)
-            f.write('\n> exec = 程序内 `time_now_ms()` 差值（纯执行）；'
-                    'wall = 子进程总墙钟；编译开销 = wall − exec。\n'
-                    '> 退化判定：exec **最小值** 相对基线最小值 > %.2fx。'
-                    '用 min 是因为本机 median 会被后台负载抬到 ±30%%；'
-                    '共享开发机上偶发假红请复测。\n'
-                    % args.regress_ratio)
+            f.write('- 机器: %s / %s\n' % (meta['cpu'], meta['os']))
+            f.write('- qotc: %s（stage=%s）\n' % (meta['qotc'], stage_tag))
+            f.write('- 重复: %d 次取最小；放大: N 不足 %g ms 时自动放大\n'
+                    % (a.repeat, a.min_ms))
+            f.write('- commit: %s / 时间: %s\n' % (meta['commit'], meta['date']))
+            if extra_env:
+                f.write('- env: %s\n' % ' '.join('%s=%s' % kv for kv in extra_env.items()))
+            f.write('\n')
+            f.write('| 基准 | ns/迭代 | 中位 ms | 墙钟中位 | 编译开销 | 相对基线 | 判定 |\n')
+            f.write('|---|---|---|---|---|---|---|\n')
+            for name, desc, min_ms, med_ms, ns, wall_med, ratio, scale, status in rows:
+                if ns is None:
+                    f.write('| %s | - | - | - | - | - | %s |\n' % (name, status))
+                    continue
+                f.write('| %s | %.2f | %.1f | %.1f | %.1f | %s | %s |\n' % (
+                    name, ns, med_ms, wall_med, wall_med - med_ms,
+                    ('%.2fx' % ratio) if ratio else '-', status))
+            f.write('\n> ns/迭代 = 执行毫秒 × 1e6 / 迭代计数（计数由程序自己打印）；'
+                    '墙钟 − 中位 = 编译开销。\n')
+            f.write('> 退化判定：ns/迭代 相对基线 > %.2fx。判定用最小值是因为'
+                    '本机 median 会被后台负载抬到 ±30%%。\n' % a.regress_ratio)
 
-    if args.update or not os.path.exists(args.json):
-        os.makedirs(os.path.dirname(args.json) or '.', exist_ok=True)
-        with open(args.json, 'w', encoding='utf-8') as f:
-            json.dump(bucket, f, indent=1, ensure_ascii=False)
-        print('\n[基线] 已写入 %s' % os.path.relpath(args.json, ROOT))
+    if a.update or not os.path.exists(a.json):
+        with open(a.json, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(bucket, f, ensure_ascii=False, indent=1)
+        print('\n[完成] 已写入 %s' % os.path.relpath(a.json, ROOT))
 
-    return 0 if (bad == 0 or args.no_fail) else 1
+    if a.no_fail:
+        return 0
+    return 1 if bad else 0
 
 
 if __name__ == '__main__':

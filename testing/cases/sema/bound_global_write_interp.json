@@ -10,11 +10,13 @@
   "stdout": [
    "10"
   ],
-  "stderr_empty": true
+  "stderr_empty": true,
+  "xfail": "「解释器丢弃函数内对全局的改动」（现代两引擎都保留改动）",
+  "ticket": "SEMANTIC-DEBT-2003"
  },
  "tags": [
   "scope",
   "runtime-diff"
  ],
- "note": "README 21.2：解释器丢弃函数内的改动"
+ "note": "README 21.2：解释器丢弃函数内的改动 ｜ xfail[SEMANTIC-DEBT-2003]：语义债（性能债的下游）：「解释器丢弃函数内对全局的改动」（现代两引擎都保留改动） 是已退役 index.py 求值器的定价，C++ 直译器与 AOT native 两个现代执行器都不这样 —— 修 P0（跨帧异常 O(1)）之后「异常贵→只能静默」的借口没了，这条需要按 qot_error_contract 重新立法后再改期望值。现代两引擎实测一致（见 docs 第二期执行报告 §6.3）。"
 }

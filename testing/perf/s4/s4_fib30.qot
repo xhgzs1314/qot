@@ -1,5 +1,6 @@
-// S4 直译器基准 · 递归调用：fib(30)（约 269 万次函数调用）
-// 末行输出纯执行毫秒（程序内 time_now_ms 计时，排除前端/编译开销）。
+// S4 直译器基准 · 递归调用：fib(30)（calls = 2*fib(30)-1 = 1664079 次）
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+// 递归深度固定 30（不放大 N：放大的是深度，不是次数），故无 @scale 标记。
 number_t func fib(n){
     if(n < 2){ return n; }
     return fib(n - 1) + fib(n - 2);
@@ -9,4 +10,5 @@ var t0 = time_now_ms();
 var r = fib(30);
 var t1 = time_now_ms();
 output(r);
+output(1664079);
 output(t1 - t0);

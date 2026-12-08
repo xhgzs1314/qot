@@ -7880,6 +7880,27 @@ static V16 qotrt_time_monotonic_ms(V16 *args, int argc)
         std::chrono::duration_cast<std::chrono::milliseconds>(d).count()));
 }
 
+// 微秒档：ms 只有 1 ms 分辨率（4.000000 的真实区间是 3.5–4.5 ms，±12%），
+// 5 ms 以下的基准在原分辨率下统计上不可判 —— 这两条是为「量得出」补的。
+// 计时请用 monotonic：不受改系统时间/NTP 回拨影响（与 ms 档同口径）。
+static V16 qotrt_time_now_us(V16 *args, int argc)
+{
+    (void)args;
+    (void)argc;
+    auto d = std::chrono::system_clock::now().time_since_epoch();
+    return qotrt_num(static_cast<double>(
+        std::chrono::duration_cast<std::chrono::microseconds>(d).count()));
+}
+
+static V16 qotrt_time_monotonic_us(V16 *args, int argc)
+{
+    (void)args;
+    (void)argc;
+    auto d = std::chrono::steady_clock::now().time_since_epoch();
+    return qotrt_num(static_cast<double>(
+        std::chrono::duration_cast<std::chrono::microseconds>(d).count()));
+}
+
 static void qrt_fill_date_parts(QDict *d, const std::tm *t)
 {
     struct

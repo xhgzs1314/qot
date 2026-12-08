@@ -546,6 +546,8 @@ const GenBuiltin kGenBuiltins[] = {
     {"time_monotonic", 0, "any", "number", false, 7, "time_monotonic", "interp|native"},
     {"time_now_ms", 0, "any", "number", false, 7, "time_now_ms", "interp|native"},
     {"time_monotonic_ms", 0, "any", "number", false, 7, "time_monotonic_ms", "interp|native"},
+    {"time_now_us", 0, "any", "number", false, 7, "time_now_us", "interp|native"},
+    {"time_monotonic_us", 0, "any", "number", false, 7, "time_monotonic_us", "interp|native"},
     {"time_date_parts", 1, "any", "dict", false, 1, "time_date_parts", "interp|native"},
     {"time_utc_parts", 1, "any", "dict", false, 1, "time_utc_parts", "interp|native"},
     {"time_make", 6, "any", "number", false, 7, "time_make", "interp|native"},
@@ -619,6 +621,6 @@ const GenBuiltin kGenBuiltins[] = {
     {"socket_select", 2, "any|number", "array", false, 1, "socket_select", "interp|native"},
 };
 
-const int kGenBuiltinCount = 613;
+const int kGenBuiltinCount = 615;
 
 }  // namespace qotc

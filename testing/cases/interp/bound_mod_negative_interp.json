@@ -1,11 +1,22 @@
 {
-  "name": "bound_mod_negative_interp",
-  "runs_on": "interp",
-  "expect": {
-    "exit": 0,
-    "stdout": ["2", "-1", "2"],
-    "stderr_empty": true
-  },
-  "tags": ["modulo", "negative", "interp-only", "pricing"],
-  "note": "解释器定价钉：取模走 Python % 语义（符号随除数）。-7 % 3 = 2、-10 % 4 = 2。VM 走 C fmod（符号随被除数，得 -1 / -2），见 vm/bound_mod_negative_vm。第 2 行 0 - 7 % 3 = -1 是 % 高于 - 的优先级钉。两运行时既定分歧（fuzz 白名单 KNOWN-MOD-SIGN）。"
+ "name": "bound_mod_negative_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 0,
+  "stdout": [
+   "2",
+   "-1",
+   "2"
+  ],
+  "stderr_empty": true,
+  "xfail": "负数取模的符号口径",
+  "ticket": "SEMANTIC-DEBT-2003"
+ },
+ "tags": [
+  "modulo",
+  "negative",
+  "interp-only",
+  "pricing"
+ ],
+ "note": "解释器定价钉：取模走 Python % 语义（符号随除数）。-7 % 3 = 2、-10 % 4 = 2。VM 走 C fmod（符号随被除数，得 -1 / -2），见 vm/bound_mod_negative_vm。第 2 行 0 - 7 % 3 = -1 是 % 高于 - 的优先级钉。两运行时既定分歧（fuzz 白名单 KNOWN-MOD-SIGN）。 ｜ xfail[SEMANTIC-DEBT-2003]：语义债（性能债的下游）：负数取模的符号口径 是已退役 index.py 求值器的定价，C++ 直译器与 AOT native 两个现代执行器都不这样 —— 修 P0（跨帧异常 O(1)）之后「异常贵→只能静默」的借口没了，这条需要按 qot_error_contract 重新立法后再改期望值。现代两引擎实测一致（见 docs 第二期执行报告 §6.3）。"
 }

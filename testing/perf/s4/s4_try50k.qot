@@ -1,9 +1,11 @@
-// S4 直译器基准 · 异常热路径：5 万次 throw/catch（帧内 landing 点）
-// 直译器把「本帧能接住的 THROW」做成就地派发，不构造异常对象。
-// 末行输出纯执行毫秒（程序内 time_now_ms 计时）。
+// S4 直译器基准 · 异常热路径（同帧）：N 次 throw/catch 落在**同一个函数体**
+// 的 landing 点上。这条只测「就地派发」，天然看不到跨帧开销 —— 跨帧对照见
+// s4_try_xframe.qot（两份必须并列，否则又会出现「只测特例」的偏差）。
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+var N = 50000;  // @scale
 var hits = 0;
 var t0 = time_now_ms();
-for(i in 50000){
+for(i in N){
     try {
         throw i;
     } catch (e) {
@@ -12,4 +14,5 @@ for(i in 50000){
 }
 var t1 = time_now_ms();
 output(hits);
+output(N);
 output(t1 - t0);

@@ -48,6 +48,30 @@ GOLDEN_LOG = os.path.join(GOLDEN, 'CHANGES.log')
 
 PY = sys.executable
 DLL = os.path.join(ROOT, 'qotrun.dll')
+
+
+def _qotc_bin():
+    """C++ 编译器二进制（Windows=qotc.exe；POSIX=qotc）。
+
+    生产前端**只有一个**就是 qotc —— 旧实现用 `python index.py` 跑
+    syntax/interp/native 套件，依赖 ply；Linux 上没装 ply 就是 40/40 全红，
+    而这些红点跟被测对象毫无关系（报告二 §5.2）。这里统一改直调。
+    """
+    try:
+        import qot_cache
+        p = qot_cache.qotc_path()
+    except Exception:
+        p = None
+    if not p:
+        for nm in (['qotc.exe', 'qotc'] if os.name == 'nt' else ['qotc', 'qotc.exe']):
+            cand = os.path.join(ROOT, 'qotc', nm)
+            if os.path.exists(cand):
+                p = cand
+                break
+    return p
+
+
+QOTC = _qotc_bin()
 # VM 运行时是 Windows 构建产物（ctypes.CDLL）；非 Windows 平台没有它，
 # 依赖 VM 的路径改为 SKIP，不让「环境缺失」伪装成用例失败。
 HAS_DLL = os.path.exists(DLL)
@@ -181,7 +205,31 @@ def _spawn(args, timeout):
 
 
 def do_compile(case: Case, timeout=DEFAULT_TIMEOUT):
-    """返回 (ok, proc)。ok = 是否成功产出 .qtc"""
+    """编译一次（负例用）：返回 (ok, proc)。ok = 是否成功产出 .qtc。
+
+    走**生产前端** qotc（`--emit=qtc`）。旧实现走 `index.py bstrust compile`
+    = Python 前端 + ply，Linux 上没有 ply 时全部 40 条 syntax 用例都报
+    「缺少 [错误]」——测的是环境而不是被测对象。
+    """
+    art = case.artifact()
+    if os.path.exists(art):
+        os.remove(art)
+    if QOTC:
+        args = [QOTC, '--in=' + case.qot, '--emit=qtc', '--out=' + art]
+    else:
+        args = [PY, 'index.py', 'bstrust', 'compile', case.qot, art]
+    args += list(case.compile_cfg.get('args', []))
+    p = _spawn(args, timeout)
+    return os.path.exists(art), p
+
+
+def do_run_vm(qtc: str, timeout=DEFAULT_TIMEOUT):
+    """冻结回归（§8.7）：VM 已弃管，只有 QOT_VM_SUITE=1 且 qotrun.dll 在场才走。"""
+    return _spawn([PY, 'index.py', 'bstrust', 'run', qtc], timeout)
+
+
+def do_compile_vm(case: Case, timeout=DEFAULT_TIMEOUT):
+    """VM 专用编译（.qtc 是 Python 前端字节码格式，与 qotc --emit=qtc 不同）。"""
     art = case.artifact()
     if os.path.exists(art):
         os.remove(art)
@@ -191,11 +239,10 @@ def do_compile(case: Case, timeout=DEFAULT_TIMEOUT):
     return os.path.exists(art), p
 
 
-def do_run_vm(qtc: str, timeout=DEFAULT_TIMEOUT):
-    return _spawn([PY, 'index.py', 'bstrust', 'run', qtc], timeout)
-
-
 def do_run_interp(qot: str, timeout=DEFAULT_TIMEOUT):
+    """解释器路径 = C++ 直译器（`qotc run`），也就是交付形态。"""
+    if QOTC:
+        return _spawn([QOTC, 'run', qot], timeout)
     return _spawn([PY, 'index.py', 'run', qot], timeout)
 
 
@@ -319,7 +366,7 @@ def _run_case_inner(case: Case, update_golden: bool) -> Result:
     if case.runs_on == 'vm' and not HAS_DLL:
         return Result(case.name, 'SKIP', detail='VM 不可用（无 %s）' % DLL)
     if case.runs_on in ('vm', 'both') and HAS_DLL:
-        ok, cp = do_compile(case)
+        ok, cp = do_compile_vm(case)
         if not ok:
             return Result(case.name, 'FAIL',
                           detail='编译失败\n' + (cp.stderr or cp.stdout or '')[-400:])
@@ -394,6 +441,13 @@ def suite_cases(suite: str, update_golden: bool):
             results.append(run_case(c, update_golden, suite=suite))
         except subprocess.TimeoutExpired:
             results.append(Result(c.name, 'FAIL', detail='超时'))
+    if not results:
+        # 【空套件必须判 FAIL】0 用例报 ALL PASS 比「全红」更危险 —— 它不叫。
+        # 用例目录不存在、元数据全丢、路径写错，都会走成「0 用例全绿」。
+        results.append(Result(
+            suite, 'FAIL',
+            detail='用例集为空：%s 下没有发现任何 .qot（空集合不判绿）'
+                   % os.path.join(CASES, CASE_SUITES.get(suite, suite))))
     return results
 
 
@@ -573,7 +627,12 @@ def run_native_case(c: Case, aot_dir: str, update_golden: bool) -> Result:
     exe = os.path.join(aot_dir, c.name + '.exe')
     if os.path.exists(exe):
         os.remove(exe)
-    p = _spawn([PY, 'index.py', 'aot', c.qot, exe], DEFAULT_TIMEOUT)
+    # 生产前端直出 exe（与 index.py aot 同一 C 后端，但不再依赖 Python/ply）
+    if QOTC:
+        p = _spawn([QOTC, '--in=' + c.qot, '--emit=exe', '--out=' + exe],
+                   DEFAULT_TIMEOUT)
+    else:
+        p = _spawn([PY, 'index.py', 'aot', c.qot, exe], DEFAULT_TIMEOUT)
     if not os.path.exists(exe):
         detail = (p.stderr or p.stdout or '').strip().splitlines()
         reason = detail[-1] if detail else 'AOT 编译失败'
@@ -697,7 +756,10 @@ def run_perf(repeat: int, report: str, update: bool):
         ip_ts = []
         for _ in range(max(3, repeat // 2)):
             t = time.perf_counter()
-            _spawn([PY, 'index.py', 'run', qot], PERF_TIMEOUT)
+            if QOTC:
+                _spawn([QOTC, 'run', qot], PERF_TIMEOUT)
+            else:
+                _spawn([PY, 'index.py', 'run', qot], PERF_TIMEOUT)
             ip_ts.append(max(0.0, time.perf_counter() - t - noise))
 
         rec = {
@@ -915,6 +977,11 @@ def main(argv=None) -> int:
     except CaseError as e:
         print('[错误] %s' % e, file=sys.stderr)
         return 2
+
+    if not results:
+        # 与「空套件」同一条纪律：0 结果永远不是绿。
+        results.append(Result('suite', 'FAIL',
+                              detail='0 用例：没有任何套件产出结果（空集合不判绿）'))
 
     if args.update_golden and args.reason:
         with open(GOLDEN_LOG, 'a', encoding='utf-8') as f:

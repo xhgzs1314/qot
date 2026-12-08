@@ -1,8 +1,11 @@
-// S4 直译器基准 · 直线循环：150 万次累加
-// 末行输出纯执行毫秒（程序内 time_now_ms 计时）。
+// S4 直译器基准 · 直线循环：N 次累加（派发密度 / 融合指令的验收负载）
+// 协议：倒数第二行 = 迭代计数（harness 归一化成 ns/次），最后一行 = 耗时毫秒。
+// `// @scale` 行由 bench_s4.py 改写：总时长不足 100 ms 时自动放大 N。
+var N = 1500000;  // @scale
 var s = 0;
 var t0 = time_now_ms();
-for(i in 1500000){ s += i; }
+for(i in N){ s += i; }
 var t1 = time_now_ms();
 output(s);
+output(N);
 output(t1 - t0);

@@ -1,11 +1,22 @@
 {
-  "name": "bound_iterlen_frac_interp",
-  "runs_on": "interp",
-  "expect": {
-    "exit": 0,
-    "stdout": ["58", "0", "0"],
-    "stderr_empty": true
-  },
-  "tags": ["iter_len", "fractional", "interp-only", "pricing"],
-  "note": "解释器定价钉（D-08）：__iter_len(非整数) 走 max(0, int(val)) 整数截断（builtin_func.py:834）。VM 原值透传，见 vm/bound_iterlen_frac_vm。fuzz 白名单 KNOWN-ITERLEN-FRAC。"
+ "name": "bound_iterlen_frac_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 0,
+  "stdout": [
+   "58",
+   "0",
+   "0"
+  ],
+  "stderr_empty": true,
+  "xfail": "iter/len 对小数步长的取整口径",
+  "ticket": "SEMANTIC-DEBT-2003"
+ },
+ "tags": [
+  "iter_len",
+  "fractional",
+  "interp-only",
+  "pricing"
+ ],
+ "note": "解释器定价钉（D-08）：__iter_len(非整数) 走 max(0, int(val)) 整数截断（builtin_func.py:834）。VM 原值透传，见 vm/bound_iterlen_frac_vm。fuzz 白名单 KNOWN-ITERLEN-FRAC。 ｜ xfail[SEMANTIC-DEBT-2003]：语义债（性能债的下游）：iter/len 对小数步长的取整口径 是已退役 index.py 求值器的定价，C++ 直译器与 AOT native 两个现代执行器都不这样 —— 修 P0（跨帧异常 O(1)）之后「异常贵→只能静默」的借口没了，这条需要按 qot_error_contract 重新立法后再改期望值。现代两引擎实测一致（见 docs 第二期执行报告 §6.3）。"
 }

@@ -2158,6 +2158,18 @@ def time_monotonic_ms_handler(*args):
     return float(int(_time.monotonic() * 1000))
 
 
+# 微秒档：ms 只有 1 ms 分辨率（4.000000 的真实区间是 3.5–4.5 ms，±12%），
+# 5 ms 以下的基准在原分辨率下不可判。计时一律用 monotonic（不受改系统时间影响）。
+def time_now_us_handler(*args):
+    import time as _time
+    return float(int(_time.time() * 1000000))
+
+
+def time_monotonic_us_handler(*args):
+    import time as _time
+    return float(int(_time.monotonic() * 1000000))
+
+
 def _date_parts_mirror(t, gmtime_fn):
     """qrt_fill_date_parts 的值镜像：weekday 周一=0；yday 1 起。
 
@@ -7422,6 +7434,8 @@ PRIMITIVE_IMPLS = {
     'time_monotonic': time_monotonic_handler,
     'time_now_ms': time_now_ms_handler,
     'time_monotonic_ms': time_monotonic_ms_handler,
+    'time_now_us': time_now_us_handler,
+    'time_monotonic_us': time_monotonic_us_handler,
     'time_date_parts': time_date_parts_handler,
     'time_utc_parts': time_utc_parts_handler,
     'time_make': time_make_handler,

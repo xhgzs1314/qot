@@ -1,0 +1,20 @@
+// S4 直译器基准 · 对象方法调用：N 次 CALL_OMETHOD（类型表 + 方法 id 直接索引）。
+// 这条上一轮完全没覆盖 —— 方法调用是对象模型的唯一热路径。
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+var N = 200000;  // @scale
+class Box {
+    var v = 0;
+    func init(a) { this->v = a; }
+    number_t func bump(k) {
+        this->v = this->v + k;
+        return this->v;
+    }
+}
+var b = Box(0);
+var s = 0;
+var t0 = time_now_ms();
+for(i in N){ s = b->bump(1); }
+var t1 = time_now_ms();
+output(s);
+output(N);
+output(t1 - t0);

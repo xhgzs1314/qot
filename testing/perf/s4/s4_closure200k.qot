@@ -1,6 +1,7 @@
-// S4 直译器基准 · 闭包调用：20 万次经 closure 的动态调用（CALL_DYNAMIC），
-// 被调体每次读两个 upvalue（词法层 1 → 走帧内 env 链）。P2-2 的验收负载。
-// 末行输出纯执行毫秒（程序内 time_now_ms 计时）。
+// S4 直译器基准 · 闭包调用：N 次经 closure 的动态调用（CALL_DYNAMIC），
+// 被调体每次读一个 upvalue（词法层 1 → 走帧内 env 链）。
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+var N = 200000;  // @scale
 number_t func make_adder(base) {
     number_t func step(k) {
         return base + k;
@@ -11,7 +12,8 @@ number_t func make_adder(base) {
 var add3 = make_adder(3);
 var s = 0;
 var t0 = time_now_ms();
-for(i in 200000){ s = add3(s); }
+for(i in N){ s = add3(s); }
 var t1 = time_now_ms();
 output(s);
+output(N);
 output(t1 - t0);

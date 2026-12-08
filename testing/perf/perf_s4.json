@@ -1,92 +1,192 @@
 {
  "s4_fib30": {
-  "exec_ms_median": 586.0,
-  "exec_ms_min": 565.0,
-  "wall_ms_median": 620.215,
-  "repeat": 15,
+  "ns_per_unit": 173.0687,
+  "exec_ms_min": 288.0,
+  "exec_ms_median": 299.0,
+  "wall_ms_median": 323.424,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  },
  "s4_loop15m": {
-  "exec_ms_median": 114.0,
-  "exec_ms_min": 91.0,
-  "wall_ms_median": 147.82,
-  "repeat": 15,
+  "ns_per_unit": 40.0,
+  "exec_ms_min": 60.0,
+  "exec_ms_median": 61.0,
+  "wall_ms_median": 86.854,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  },
  "s4_call200k": {
-  "exec_ms_median": 16.0,
-  "exec_ms_min": 9.0,
-  "wall_ms_median": 47.165,
-  "repeat": 15,
+  "ns_per_unit": 35.0,
+  "exec_ms_min": 7.0,
+  "exec_ms_median": 8.0,
+  "wall_ms_median": 32.909,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  },
  "s4_closure200k": {
-  "exec_ms_median": 48.0,
-  "exec_ms_min": 36.0,
-  "wall_ms_median": 82.202,
-  "repeat": 15,
+  "ns_per_unit": 125.0,
+  "exec_ms_min": 25.0,
+  "exec_ms_median": 30.0,
+  "wall_ms_median": 54.976,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  },
  "s4_array500k": {
-  "exec_ms_median": 101.0,
-  "exec_ms_min": 80.0,
-  "wall_ms_median": 131.524,
-  "repeat": 15,
+  "ns_per_unit": 118.0,
+  "exec_ms_min": 59.0,
+  "exec_ms_median": 62.0,
+  "wall_ms_median": 90.284,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  },
  "s4_try50k": {
-  "exec_ms_median": 5.0,
+  "ns_per_unit": 80.0,
   "exec_ms_min": 4.0,
-  "wall_ms_median": 35.654,
-  "repeat": 15,
+  "exec_ms_median": 5.0,
+  "wall_ms_median": 30.168,
+  "scale": 1,
+  "repeat": 5,
   "stage": "default",
   "meta": {
    "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
    "os": "Windows-10-10.0.19042-SP0",
    "python": "3.9.12",
-   "commit": "056199e",
-   "date": "2026-12-07 02:39:48",
-   "qotc": "qotc\\qotc.exe"
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
+  }
+ },
+ "s4_loop_nested": {
+  "ns_per_unit": 40.2222,
+  "exec_ms_min": 362.0,
+  "exec_ms_median": 364.0,
+  "wall_ms_median": 391.107,
+  "scale": 1,
+  "repeat": 5,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
+  }
+ },
+ "s4_method200k": {
+  "ns_per_unit": 135.0,
+  "exec_ms_min": 27.0,
+  "exec_ms_median": 28.0,
+  "wall_ms_median": 53.824,
+  "scale": 1,
+  "repeat": 5,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
+  }
+ },
+ "s4_try_xframe": {
+  "ns_per_unit": 145.0,
+  "exec_ms_min": 29.0,
+  "exec_ms_median": 36.0,
+  "wall_ms_median": 64.415,
+  "scale": 1,
+  "repeat": 5,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
+  }
+ },
+ "s4_deep_error": {
+  "ns_per_unit": 24000.0,
+  "exec_ms_min": 12.0,
+  "exec_ms_median": 18.0,
+  "wall_ms_median": 50.738,
+  "scale": 1,
+  "repeat": 5,
+  "stage": "default",
+  "meta": {
+   "cpu": "Intel64 Family 6 Model 69 Stepping 1, GenuineIntel",
+   "os": "Windows-10-10.0.19042-SP0",
+   "python": "3.9.12",
+   "commit": "012ea4e",
+   "date": "2026-12-08 05:40:53",
+   "qotc": "qotc\\qotc.exe",
+   "stage": "default",
+   "env": {}
   }
  }
 }

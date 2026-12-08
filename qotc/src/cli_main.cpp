@@ -31,6 +31,7 @@
 #include "qotc/lir_passes.h"
 #include "qotc/lower.h"
 #include "qotc/common.h"
+#include "qot_error_contract.h"   // 错误码单一真源（QOT_ERR_COMPILE 等）
 #include "qotc/inliner.h"
 #include "qotc/lexer.h"
 #include "qotc/macro.h"
@@ -159,19 +160,26 @@ void dbgPhase(const char* name, std::chrono::steady_clock::time_point t0) {
     std::fprintf(stderr, "[time] %-12s %8.2f ms\n", name, ms);
 }
 
-void printSemaWarnings(std::vector<std::string> errors, const std::string& file) {
+// 语义诊断的落盘口径（错误契约见 qot_error_contract.h）：
+//   * fatal（静态可判、必然编译不出东西）→ [错误] [4000] + 调用方 return 1；
+//   * 非 fatal（软检查）→ [警告] [2000]，编译继续。
+// 旧实现一律打成 [警告] [2000]，于是「编译确实失败」的用例在 stderr 里看到的
+// 是警告 —— 与 QOT_ERR_COMPILE=4000 / 退出码分区的契约不符。
+void printSemaWarnings(std::vector<std::string> errors, const std::string& file,
+                       bool fatal) {
     std::stable_sort(errors.begin(), errors.end(),
                      [](const std::string& a, const std::string& b) {
                          return extractLineNumber(a) < extractLineNumber(b);
                      });
+    const char* color = fatal ? "\033[31m" : "\033[33m";
     for (const std::string& msg : errors) {
         Diag d;
-        d.code = 2000;
-        d.level = Level::Warning;
+        d.code = fatal ? QOT_ERR_COMPILE : QOT_ERR_LEX;
+        d.level = fatal ? Level::Error : Level::Warning;
         d.message = msg;
         d.file = file;
         d.line = 0;
-        std::fprintf(stderr, "\033[33m%s\033[0m\n", d.format(false).c_str());
+        std::fprintf(stderr, "%s%s\033[0m\n", color, d.format(false).c_str());
     }
 }
 
@@ -215,7 +223,7 @@ int emitAst(const SourceFile& src, const std::string& out, bool color, bool runS
         if (runSema) {
             Sema sema(&ast, dirOf(src.path()), src.path());
             if (!sema.analyze(root, /*moduleUnit=*/false)) {
-                printSemaWarnings(sema.errors(), src.path());
+                printSemaWarnings(sema.errors(), src.path(), sema.fatal());
                 if (sema.fatal()) failed = true;
             }
         }
@@ -268,7 +276,7 @@ int emitAstopt(const std::string& in, const std::string& out, bool inlineMode, b
         uint32_t root = parser.parseProgram();
         Sema sema(&ast, dirOf(in), in);
         if (!sema.analyze(root, /*moduleUnit=*/false)) {
-            printSemaWarnings(sema.errors(), in);
+            printSemaWarnings(sema.errors(), in, sema.fatal());
             if (sema.fatal()) {
                 if (!out.empty()) {
                     std::FILE* f = std::fopen(out.c_str(), "wb");
@@ -355,7 +363,7 @@ int emitQtc(const std::string& in, const std::string& out, bool opt, bool inline
         uint32_t root = parser.parseProgram();
         Sema sema(&ast, dirOf(in), in);
         if (!sema.analyze(root, /*moduleUnit=*/false)) {
-            printSemaWarnings(sema.errors(), in);
+            printSemaWarnings(sema.errors(), in, sema.fatal());
             if (sema.fatal()) return 1;
         }
         // 宏展开（无宏节点时快路径原样返回）。
@@ -412,6 +420,21 @@ int emitLir(const std::string& in, const std::string& out, bool opt, bool inline
     auto tPhase = std::chrono::steady_clock::now();
     SourceFile src;
     Diag err;
+    // 先判存在：inline 路径（`qotc run` 恒走这条）由 Inliner 读文件，缺文件时
+    // 它会返回空文本，于是下游把「文件不存在」报成 `[1000] 意外的代码结束`
+    // —— 诊断指错了地方。这里前置成 [3001]（与 --emit=* 的非 inline 路径同码）。
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(in, ec) || ec) {
+            Diag d;
+            d.code = QOT_ERR_FILE_NOT_FOUND;
+            d.level = Level::Error;
+            d.message = "文件不存在: " + in;
+            d.file = in;
+            std::fprintf(stderr, "%s\n", d.format(color).c_str());
+            return 1;
+        }
+    }
     if (inlineMode) {
         Inliner inliner;
         std::string text;
@@ -439,7 +462,7 @@ int emitLir(const std::string& in, const std::string& out, bool opt, bool inline
         uint32_t root = parser.parseProgram();
         Sema sema(&ast, dirOf(in), in);
         if (!sema.analyze(root, /*moduleUnit=*/false)) {
-            printSemaWarnings(sema.errors(), in);
+            printSemaWarnings(sema.errors(), in, sema.fatal());
             if (sema.fatal()) return 1;
         }
         MacroExpander macro(&ast, in);
@@ -692,7 +715,7 @@ int emitCpp(const std::string& in, const std::string& out, bool opt, bool inline
         uint32_t root = parser.parseProgram();
         Sema sema(&ast, dirOf(in), in);
         if (!sema.analyze(root, /*moduleUnit=*/false)) {
-            printSemaWarnings(sema.errors(), in);
+            printSemaWarnings(sema.errors(), in, sema.fatal());
             if (sema.fatal()) return 1;
         }
         MacroExpander macro(&ast, in);
@@ -842,7 +865,7 @@ int emitAsm(const std::string& in, const std::string& out, bool opt,
         uint32_t root = parser.parseProgram();
         Sema sema(&ast, dirOf(in), in);
         if (!sema.analyze(root, /*moduleUnit=*/false)) {
-            printSemaWarnings(sema.errors(), in);
+            printSemaWarnings(sema.errors(), in, sema.fatal());
             if (sema.fatal()) return 1;
         }
         MacroExpander macro(&ast, in);
@@ -2201,7 +2224,7 @@ int main(int argc, char** argv) {
             if (runSema) {
                 Sema sema(&ast, dirOf(src.path()), src.path());
                 if (!sema.analyze(root, false)) {
-                    printSemaWarnings(sema.errors(), src.path());
+                    printSemaWarnings(sema.errors(), src.path(), sema.fatal());
                     if (sema.fatal()) return 1;
                 }
             }

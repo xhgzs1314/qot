@@ -6449,6 +6449,32 @@ alloc_free = true
 desc = "单调毫秒"
 
 [[builtin]]
+name = "time_now_us"
+group = "time"
+engines = ["interp", "native"]
+argc = 0
+args = []
+ret = "number"
+interp = "time_now_us_handler"
+native = "time_now_us"
+numeric = true
+alloc_free = true
+desc = "Unix 微秒（整数；ms 档只有 1 ms 分辨率，小于 5 ms 的区间量不出）"
+
+[[builtin]]
+name = "time_monotonic_us"
+group = "time"
+engines = ["interp", "native"]
+argc = 0
+args = []
+ret = "number"
+interp = "time_monotonic_us_handler"
+native = "time_monotonic_us"
+numeric = true
+alloc_free = true
+desc = "单调微秒（基准/计时必须用它：不受改系统时间与 NTP 回拨影响）"
+
+[[builtin]]
 name = "time_date_parts"
 group = "time"
 engines = ["interp", "native"]
