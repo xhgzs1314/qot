@@ -103,6 +103,8 @@ CASES = ['p10_prim_str', 'p11_prim_num', 'p12_prim_arr', 'p13_prim_dict',
          'std_text', 'std_fs', 'demo_csv_report',
          # 【M5 】标准库二期：统计/分组 + 命令行解析（R15 .qot 自举）
          'std_data', 'std_cli',
+        # 【std.qrcode】纯 QOT 的 QR 生成器（无新内建，两侧同源码）
+        'std_qrcode',
          # 【P1030-2】模块内前向互调（module 作用域注册 + inliner 函数前置）
          'mod_forward',
          # 【P1030-3 · CP-4】FFI v0（真实 C 库：msvcrt sqrt/strlen/atoi）
@@ -270,6 +272,10 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
     def test_std_cli_oracle(self):
         """M5：std.cli（parse_flags/usage）两侧零分歧。"""
         self._check('std_cli')
+
+    def test_std_qrcode_oracle(self):
+        """std.qrcode：字节模式 / RS 交织 / 掩码罚分在 oracle 侧同果。"""
+        self._check('std_qrcode')
 
     def test_demo_csv_report_oracle(self):
         """CP-3 端到端验收的 oracle 对账（CSV→统计→报表）。"""

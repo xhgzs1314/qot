@@ -556,7 +556,7 @@ output(ffi_call(sq, [2.0]));
 
 # 标准库
 
-仓库自带七个标准库模块：
+仓库自带八个标准库模块：
 
 | 模块 | 内容 |
 | --- | --- |
@@ -567,6 +567,7 @@ output(ffi_call(sq, [2.0]));
 | `std/cli` | 命令行参数解析与使用说明 |
 | `std/codec_base64` | Base64 编解码 |
 | `std/crypto_aes` | AES 加解密 |
+| `std/qrcode` | QR 二维码生成（字节模式、版本 1–10、四档纠错） |
 
 使用方式：
 
@@ -574,6 +575,27 @@ output(ffi_call(sq, [2.0]));
 require "std/text.qot";
 var rows = text##csv_parse(csv_text);
 ```
+
+### std.qrcode
+
+纯 QOT 实现的二维码生成器（ISO/IEC 18004：GF(256) Reed–Solomon、块交织
+
+```
+require "std/qrcode.qot";
+
+var v = qrcode##version("https://example.com", "M");   // 选出的版本，放不下 0
+var m = qrcode##matrix("https://example.com", "M");    // 二维 0/1 数组（不含静默区）
+output(qrcode##ascii("HELLO WORLD", "M"));             // 终端字符画（4 模块静默区）
+qrcode##svg("link.svg", "https://example.com", "M");   // 纯矢量文件，返回 boolean
+qrcode##png("link.png", "https://example.com", "M");   // PNG 文件，每模块 8 px
+qrcode##png_scaled("link_big.png", "URL", "M", 16);    // 自定义像素/模块
+```
+
+`png`、`png_scaled` 与 `svg` 都自带 6 模块静默区；扫描器建议每模块 ≥ 8 px。PNG 用 1-bit 灰度 + 存储型 deflate + 自算 CRC32/Adler32
+
+纠错档位 `"L"` / `"M"` / `"Q"` / `"H"`，传 `""` 或 `null` 按 `"M"`。
+字节模式容量（版本 1–10）：L ≤ 271、M ≤ 213、Q ≤ 151、H ≤ 119 字节；UTF-8 文本按字节数计。
+失败哨兵：`version` 返回 `0`，`matrix` 返回 `null`，`ascii` 返回 `""`，`svg` 返回 `false`。
 
 # 类与协议
 

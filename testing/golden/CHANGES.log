@@ -2,3 +2,6 @@
 2026-12-06 06:42:37  commit=4c2a22f  reason=M-MOD：模块显式导出清单用例首录
 2026-12-06 06:43:21  commit=4c2a22f  reason=module 套件 native 口径修复：runs_on=native 的用例此前空跑（golden 恒空），现按 AOT 口径首录真实 golden
 2026-12-06 06:44:05  commit=4c2a22f  reason=module 套件 native 口径修复：f0_require 的模块别名写错（_f0_mod→f0_mod，模块名 = 文件 stem），此前因空 golden 漏洞未被发现；f5_export 首录
+2026-12-09 18:05:32  commit=bec9497  reason=新增 std.qrcode 标准库差分用例
+2026-12-09 18:09:07  commit=bec9497  reason=修正版本口径并补 v6 四块交织
+2026-12-09 19:02:17  commit=bec9497  reason=补 PNG 字节流与失败哨兵钉

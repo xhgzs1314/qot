@@ -1,0 +1,953 @@
+// ============================================================================
+// std.qrcode —— QR Code 生成器（ISO/IEC 18004，字节模式）
+// ----------------------------------------------------------------------------
+// 公开接口：
+//   version(text, ecc)       选择出的版本（1..10）；放不下返回 0
+//   matrix(text, ecc)        二维 0/1 矩阵（array of array；不含静默区）
+//   ascii(text, ecc)         终端字符画（4 模块静默区）
+//   svg(path, text, ecc)     写出 SVG 文件；成功 true
+//   png(path, text, ecc)           写出 PNG（1-bit 灰度，默认 8 px/模块）
+//   png_scaled(path, text, ecc, n) 自定义像素/模块的 PNG
+//   text(text, ecc)          ascii 的别名
+//
+// ecc 取 "L" / "M" / "Q" / "H"，空串或 null 按 "M"。
+// 纯 QOT 实现：不依赖任何内建之外的能力，三个执行引擎同果。
+//
+// 支持的版本 1..10（字节模式容量：L≤271、M≤213、Q≤151、H≤85 字节）。
+// 全部算法在本地完成：GF(256)  Reed-Solomon、块交织、功能图形、8 种掩码
+// 与 ISO 罚分。失败一律返回 null / 0 / false，不抛异常。
+// ============================================================================
+
+// 诊断用全局：最近一次生成的掩码与 8 种掩码的罚分（便于与参考实现对拍）
+var qr_last_mask = -1;
+var qr_last_scores = [];
+
+// ---- ECC 档位：索引（查表用）与其 BCH 格式位 --------------------------------
+number_t func _qr_level(ecc) {
+    if (ecc == null || ecc == "") { return 1; }   // 默认 M
+    if (ecc == "L" || ecc == "l") { return 0; }
+    if (ecc == "M" || ecc == "m") { return 1; }
+    if (ecc == "Q" || ecc == "q") { return 2; }
+    if (ecc == "H" || ecc == "h") { return 3; }
+    return -1;
+}
+
+array_t func _qr_fmt_level(ei) {
+    var t = [1, 0, 3, 2];   // L=01 M=00 Q=11 H=10（ISO 的 2 位指示符）
+    return t[ei];
+}
+
+// ---- RS 块表：[块数, 总码字, 数据码字] ×2 组，索引 ei*10+(版本-1) -----------
+array_t func _qr_blocks(v, ei) {
+    var t = [
+        // L（每档 10 个版本）
+        [1,26,19,0,0,0],   [1,44,34,0,0,0],   [1,70,55,0,0,0],   [1,100,80,0,0,0],
+        [1,134,108,0,0,0], [2,86,68,0,0,0],   [2,98,78,0,0,0],   [2,121,97,0,0,0],
+        [2,146,116,0,0,0], [2,86,68,2,87,69],
+        // M
+        [1,26,16,0,0,0],   [1,44,28,0,0,0],   [1,70,44,0,0,0],   [2,50,32,0,0,0],
+        [2,67,43,0,0,0],   [4,43,27,0,0,0],   [4,49,31,0,0,0],   [2,60,38,2,61,39],
+        [3,58,36,2,59,37], [4,69,43,1,70,44],
+        // Q
+        [1,26,13,0,0,0],   [1,44,22,0,0,0],   [2,35,17,0,0,0],   [2,50,24,0,0,0],
+        [2,33,15,2,34,16], [4,43,19,0,0,0],   [2,32,14,4,33,15], [4,40,18,2,41,19],
+        [4,36,16,4,37,17], [6,43,19,2,44,20],
+        // H
+        [1,26,9,0,0,0],    [1,44,16,0,0,0],   [2,35,13,0,0,0],   [4,25,9,0,0,0],
+        [2,33,11,2,34,12], [4,43,15,0,0,0],   [4,39,13,1,40,14], [4,40,14,2,41,15],
+        [4,36,12,4,37,13], [6,43,15,2,44,16]
+    ];
+    return t[ei * 10 + v - 1];
+}
+
+// ---- GF(256)：本原多项式 x^8+x^4+x^3+x^2+1 = 0x11d -------------------------
+array_t func _qr_exp_table() {
+    var e = arr_new_n(512);
+    var x = 1;
+    var i = 0;
+    loop (i < 255) {
+        e[i] = x;
+        x = bit_shl(x, 1);
+        if (bit_and(x, 256) != 0) { x = bit_xor(x, 285); }
+        i = i + 1;
+    }
+    i = 0;
+    loop (i < 255) { e[255 + i] = e[i]; i = i + 1; }
+    return e;
+}
+
+array_t func _qr_log_table() {
+    var l = arr_new_n(256);
+    var e = _qr_exp_table();
+    var i = 0;
+    loop (i < 255) { l[e[i]] = i; i = i + 1; }
+    return l;
+}
+
+number_t func _qr_mul(a, b, e, l) {
+    if (a == 0 || b == 0) { return 0; }
+    return e[l[a] + l[b]];
+}
+
+// ---- Reed-Solomon 生成多项式与余式 -----------------------------------------
+array_t func _qr_gen_poly(n, e, l) {
+    var g = [1];
+    var i = 0;
+    loop (i < n) {
+        var h = arr_new_n(arr_len(g) + 1);
+        var j = 0;
+        loop (j < arr_len(g)) {
+            h[j] = bit_xor(h[j], g[j]);
+            h[j + 1] = bit_xor(h[j + 1], _qr_mul(g[j], e[i], e, l));
+            j = j + 1;
+        }
+        g = h;
+        i = i + 1;
+    }
+    return g;
+}
+
+array_t func _qr_remainder(data, n, gen, e, l) {
+    var r = arr_new_n(n);
+    var k = 0;
+    loop (k < n) { r[k] = 0; k = k + 1; }
+    var i = 0;
+    loop (i < arr_len(data)) {
+        var factor = bit_xor(data[i] + 0, r[0] + 0);
+        k = 0;
+        loop (k < n - 1) { r[k] = r[k + 1]; k = k + 1; }
+        r[n - 1] = 0;
+        if (factor != 0) {
+            k = 0;
+            loop (k < n) {
+                r[k] = bit_xor(r[k] + 0, _qr_mul(gen[k + 1] + 0, factor, e, l));
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+array_t func _qr_slice(a, from, count) {
+    var out = arr_new();
+    var i = 0;
+    loop (i < count) { arr_push(out, a[from + i]); i = i + 1; }
+    return out;
+}
+
+// ---- 数据码字：模式 0100 + 字符数 + 载荷 + 终止符 + 0xEC/0x11 填充 ----------
+array_t func _qr_data_bytes(text, v, ei, cap) {
+    var bits = arr_new();
+    var i = 0;
+    var mode = [0, 1, 0, 0];
+    loop (i < 4) { arr_push(bits, mode[i]); i = i + 1; }
+
+    var n = str_len(text);
+    var ccbits = 8;
+    if (v >= 10) { ccbits = 16; }
+    i = 0;
+    loop (i < ccbits) {
+        arr_push(bits, bit_and(bit_shr(n, ccbits - 1 - i), 1));
+        i = i + 1;
+    }
+    i = 0;
+    loop (i < n) {
+        var b = str_byte_at(text, i) + 0;
+        var k = 0;
+        loop (k < 8) {
+            arr_push(bits, bit_and(bit_shr(b, 7 - k), 1));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+
+    var total = cap * 8;
+    i = 0;
+    loop (i < 4 && arr_len(bits) < total) { arr_push(bits, 0); i = i + 1; }
+    loop (arr_len(bits) < total && int_mod(arr_len(bits), 8) != 0) {
+        arr_push(bits, 0);
+    }
+    var pad = 236;                 // 0xEC
+    loop (arr_len(bits) < total) {
+        i = 0;
+        loop (i < 8) {
+            arr_push(bits, bit_and(bit_shr(pad, 7 - i), 1));
+            i = i + 1;
+        }
+        pad = bit_xor(pad, 253);   // 0xEC ^ 0x11 = 0xFD
+    }
+
+    var out = arr_new();
+    i = 0;
+    loop (i < cap) {
+        var byte = 0;
+        var k = 0;
+        loop (k < 8) {
+            byte = bit_or(bit_shl(byte, 1), bits[i * 8 + k] + 0);
+            k = k + 1;
+        }
+        arr_push(out, byte);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---- 块交织：数据码字按列错开，随后 ECC 码字按列错开 -------------------------
+array_t func _qr_interleave(data, v, ei, e, l) {
+    var bt = _qr_blocks(v, ei);
+    var c1 = bt[0] + 0; var t1 = bt[1] + 0; var d1 = bt[2] + 0;
+    var c2 = bt[3] + 0; var t2 = bt[4] + 0; var d2 = bt[5] + 0;
+    var gen1 = _qr_gen_poly(t1 - d1, e, l);
+    var gen2 = arr_new();
+    if (c2 > 0) { gen2 = _qr_gen_poly(t2 - d2, e, l); }
+
+    var blocks = arr_new();
+    var off = 0;
+    var i = 0;
+    loop (i < c1) {
+        var d = _qr_slice(data, off, d1);
+        arr_push(blocks, [d, _qr_remainder(d, t1 - d1, gen1, e, l)]);
+        off = off + d1;
+        i = i + 1;
+    }
+    i = 0;
+    loop (i < c2) {
+        var d2s = _qr_slice(data, off, d2);
+        arr_push(blocks, [d2s, _qr_remainder(d2s, t2 - d2, gen2, e, l)]);
+        off = off + d2;
+        i = i + 1;
+    }
+
+    var out = arr_new();
+    var maxd = d1;
+    if (d2 > maxd) { maxd = d2; }
+    var maxe = t1 - d1;
+    if (t2 - d2 > maxe) { maxe = t2 - d2; }
+    var j = 0;
+    loop (j < maxd) {
+        i = 0;
+        loop (i < arr_len(blocks)) {
+            var b = blocks[i];
+            if (j < arr_len(b[0])) { arr_push(out, b[0][j]); }
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    j = 0;
+    loop (j < maxe) {
+        i = 0;
+        loop (i < arr_len(blocks)) {
+            var b2 = blocks[i];
+            if (j < arr_len(b2[1])) { arr_push(out, b2[1][j]); }
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    return out;
+}
+
+// ---- 功能图形 ----------------------------------------------------------------
+// 写入固定模块（同时标 fn=1，数据散布会跳过）
+any_t func _qr_fix(m, fn, sz, r, c, val) {
+    if (r < 0 || c < 0 || r >= sz || c >= sz) { return null; }
+    var idx = r * sz + c;
+    m[idx] = val;
+    fn[idx] = 1;
+    return null;
+}
+
+any_t func _qr_finder(m, fn, sz, pr, pc) {
+    var r = -1;
+    loop (r < 8) {
+        var c = -1;
+        loop (c < 8) {
+            var dark = 0;
+            if (r >= 0 && r <= 6 && c >= 0 && c <= 6) {
+                if (r == 0 || r == 6 || c == 0 || c == 6) { dark = 1; }
+                if (r >= 2 && r <= 4 && c >= 2 && c <= 4) { dark = 1; }
+            }
+            _qr_fix(m, fn, sz, pr + r, pc + c, dark);   // 外圈 -1/8 即分隔符
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return null;
+}
+
+any_t func _qr_align(m, fn, sz, cr, cc) {
+    var dr = -2;
+    loop (dr <= 2) {
+        var dc = -2;
+        loop (dc <= 2) {
+            var dark = 0;
+            if (dr == -2 || dr == 2 || dc == -2 || dc == 2 || (dr == 0 && dc == 0)) {
+                dark = 1;
+            }
+            _qr_fix(m, fn, sz, cr + dr, cc + dc, dark);
+            dc = dc + 1;
+        }
+        dr = dr + 1;
+    }
+    return null;
+}
+
+array_t func _qr_centers(v) {
+    var t = [
+        [],
+        [6,18], [6,22], [6,26], [6,30], [6,34],
+        [6,22,38], [6,24,42], [6,26,46], [6,28,50]
+    ];
+    return t[v - 1];
+}
+
+any_t func _qr_setup_function(m, fn, sz, v) {
+    _qr_finder(m, fn, sz, 0, 0);
+    _qr_finder(m, fn, sz, 0, sz - 7);
+    _qr_finder(m, fn, sz, sz - 7, 0);
+
+    var i = 8;
+    loop (i < sz - 8) {
+        var v2 = 0;
+        if (int_mod(i, 2) == 0) { v2 = 1; }
+        _qr_fix(m, fn, sz, 6, i, v2);
+        _qr_fix(m, fn, sz, i, 6, v2);
+        i = i + 1;
+    }
+
+    var cs = _qr_centers(v);
+    var a = 0;
+    loop (a < arr_len(cs)) {
+        var b = 0;
+        loop (b < arr_len(cs)) {
+            var skip = (a == 0 && b == 0) || (a == 0 && b == arr_len(cs) - 1) ||
+                       (a == arr_len(cs) - 1 && b == 0);
+            if (!skip) { _qr_align(m, fn, sz, cs[a] + 0, cs[b] + 0); }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+
+    // 格式信息两处 15 位先占位为 0，后面按掩码写真值
+    i = 0;
+    loop (i < 15) {
+        var r = -1;
+        var c = -1;
+        if (i < 6) { r = i; c = 8; }
+        else { if (i < 8) { r = i + 1; c = 8; } else { r = sz - 15 + i; c = 8; } }
+        _qr_fix(m, fn, sz, r, c, 0);
+        if (i < 8) { r = 8; c = sz - i - 1; }
+        else { if (i < 9) { r = 8; c = 15 - i; } else { r = 8; c = 14 - i; } }
+        _qr_fix(m, fn, sz, r, c, 0);
+        i = i + 1;
+    }
+    if (v >= 7) {
+        i = 0;
+        loop (i < 18) {
+            _qr_fix(m, fn, sz, int_floor_div(i, 3), int_mod(i, 3) + sz - 11, 0);
+            _qr_fix(m, fn, sz, int_mod(i, 3) + sz - 11, int_floor_div(i, 3), 0);
+            i = i + 1;
+        }
+    }
+    _qr_fix(m, fn, sz, sz - 8, 8, 1);   // 永久黑模块
+    return null;
+}
+
+// ---- 掩码函数（ISO 8 种）-----------------------------------------------------
+number_t func _qr_mask(mask, r, c) {
+    if (mask == 0) { if (int_mod(r + c, 2) == 0) { return 1; } return 0; }
+    if (mask == 1) { if (int_mod(r, 2) == 0) { return 1; } return 0; }
+    if (mask == 2) { if (int_mod(c, 3) == 0) { return 1; } return 0; }
+    if (mask == 3) { if (int_mod(r + c, 3) == 0) { return 1; } return 0; }
+    if (mask == 4) {
+        if (int_mod(int_floor_div(r, 2) + int_floor_div(c, 3), 2) == 0) { return 1; }
+        return 0;
+    }
+    if (mask == 5) {
+        var x = r * c;
+        if (int_mod(x, 2) + int_mod(x, 3) == 0) { return 1; }
+        return 0;
+    }
+    if (mask == 6) {
+        var y = r * c;
+        if (int_mod(int_mod(y, 2) + int_mod(y, 3), 2) == 0) { return 1; }
+        return 0;
+    }
+    var z = r * c;
+    if (int_mod(int_mod(z, 3) + int_mod(r + c, 2), 2) == 0) { return 1; }
+    return 0;
+}
+
+// ---- 数据散布：右下起、两列一条、蛇形向上/下，跳过功能模块 ------------------
+any_t func _qr_place(m, fn, sz, cw, mask) {
+    var inc = -1;
+    var row = sz - 1;
+    var bitIndex = 7;
+    var byteIndex = 0;
+    var n = arr_len(cw);
+    var col = sz - 1;
+    loop (col > 0) {
+        var cc = col + 0;
+        if (cc <= 6) { cc = cc - 1; }
+        // 一条两列带要**走完整列**（蛇形来回）才换下一条带。
+        // QOT 没有 break，用 done 标志退出内层。
+        var done = 0;
+        loop (done == 0) {
+            var step = 0;
+            loop (step < 2) {
+                var c = cc - step;
+                var idx = row * sz + c;
+                if (fn[idx] == 0) {
+                    var dark = 0;
+                    if (byteIndex < n) {
+                        dark = bit_and(bit_shr(cw[byteIndex] + 0, bitIndex), 1);
+                    }
+                    if (_qr_mask(mask, row, c) == 1) { dark = 1 - dark; }
+                    m[idx] = dark;
+                    bitIndex = bitIndex - 1;
+                    if (bitIndex == -1) { byteIndex = byteIndex + 1; bitIndex = 7; }
+                }
+                step = step + 1;
+            }
+            row = row + inc;
+            if (row < 0 || row >= sz) {
+                row = row - inc;
+                inc = 0 - inc;
+                done = 1;
+            }
+        }
+        col = col - 2;
+    }
+    return null;
+}
+
+// 罚分前的 test 口径：把格式区、版本区、永久黑模块全部清为浅色。
+// 必须在**每一轮掩码**都清一次 —— 上一轮选中的真格式位会留在 m 里，
+// 不清就会把「上一轮的格式」算进本轮罚分（实测会差 100+ 分、选错掩码）。
+any_t func _qr_test_area(m, sz, v) {
+    var i = 0;
+    loop (i < 15) {
+        var r = -1;
+        var c = -1;
+        if (i < 6) { r = i; c = 8; }
+        else { if (i < 8) { r = i + 1; c = 8; } else { r = sz - 15 + i; c = 8; } }
+        m[r * sz + c] = 0;
+        if (i < 8) { r = 8; c = sz - i - 1; }
+        else { if (i < 9) { r = 8; c = 15 - i; } else { r = 8; c = 14 - i; } }
+        m[r * sz + c] = 0;
+        i = i + 1;
+    }
+    if (v >= 7) {
+        i = 0;
+        loop (i < 18) {
+            var rr = int_floor_div(i, 3);
+            var cc = int_mod(i, 3) + sz - 11;
+            m[rr * sz + cc] = 0;
+            m[cc * sz + rr] = 0;
+            i = i + 1;
+        }
+    }
+    m[(sz - 8) * sz + 8] = 0;
+    return null;
+}
+
+// ---- 格式 / 版本 BCH ---------------------------------------------------------
+// 注意：要检查的是**已左移的 d** 的位（10..24），不是 data 的位（0..4）。
+// 早一版错查 data，于是余式恒为 0 —— 只有 data=0（M+mask0）碰巧正确。
+number_t func _qr_bch15(data) {
+    var d = bit_shl(data, 10);
+    var i = 24;
+    loop (i >= 10) {
+        if (bit_and(bit_shl(1, i), d) != 0) {
+            d = bit_xor(d, bit_shl(1335, i - 10));   // 0x537
+        }
+        i = i - 1;
+    }
+    return bit_xor(bit_or(bit_shl(data, 10), d), 21522);  // 0x5412
+}
+
+number_t func _qr_bch18(data) {
+    var d = bit_shl(data, 12);
+    var i = 23;
+    loop (i >= 12) {
+        if (bit_and(bit_shl(1, i), d) != 0) {
+            d = bit_xor(d, bit_shl(7989, i - 12));   // 0x1F25
+        }
+        i = i - 1;
+    }
+    return bit_or(bit_shl(data, 12), d);
+}
+
+any_t func _qr_format(m, fn, sz, ei, mask) {
+    var bits = _qr_bch15(bit_or(bit_shl(_qr_fmt_level(ei) + 0, 3), mask));
+    var i = 0;
+    loop (i < 15) {
+        var bit = bit_and(bit_shr(bits, i), 1);
+        var r = -1;
+        var c = -1;
+        if (i < 6) { r = i; c = 8; }
+        else { if (i < 8) { r = i + 1; c = 8; } else { r = sz - 15 + i; c = 8; } }
+        m[r * sz + c] = bit;
+        i = i + 1;
+    }
+    i = 0;
+    loop (i < 15) {
+        var bit2 = bit_and(bit_shr(bits, i), 1);
+        var r2 = -1;
+        var c2 = -1;
+        if (i < 8) { r2 = 8; c2 = sz - i - 1; }
+        else { if (i < 9) { r2 = 8; c2 = 15 - i; } else { r2 = 8; c2 = 14 - i; } }
+        m[r2 * sz + c2] = bit2;
+        i = i + 1;
+    }
+    return null;
+}
+
+any_t func _qr_version(m, fn, sz, v) {
+    if (v < 7) { return null; }
+    var bits = _qr_bch18(v);
+    var i = 0;
+    loop (i < 18) {
+        var bit = bit_and(bit_shr(bits, i), 1);
+        var r = int_floor_div(i, 3);
+        var c = int_mod(i, 3) + sz - 11;
+        m[r * sz + c] = bit;
+        m[c * sz + r] = bit;
+        i = i + 1;
+    }
+    return null;
+}
+
+// ---- ISO 罚分（4 条规则）-----------------------------------------------------
+number_t func _qr_at(m, sz, r, c) { return m[r * sz + c] + 0; }
+
+number_t func _qr_penalty(m, sz) {
+    var score = 0;
+    var r = 0;
+    var c = 0;
+    // 规则 1：同色连续 ≥5，3+(长度-5) 分
+    r = 0;
+    loop (r < sz) {
+        var run = 1;
+        c = 1;
+        loop (c < sz) {
+            if (_qr_at(m, sz, r, c) == _qr_at(m, sz, r, c - 1)) { run = run + 1; }
+            else {
+                if (run >= 5) { score = score + run - 2; }
+                run = 1;
+            }
+            c = c + 1;
+        }
+        if (run >= 5) { score = score + run - 2; }
+        r = r + 1;
+    }
+    c = 0;
+    loop (c < sz) {
+        var run2 = 1;
+        r = 1;
+        loop (r < sz) {
+            if (_qr_at(m, sz, r, c) == _qr_at(m, sz, r - 1, c)) { run2 = run2 + 1; }
+            else {
+                if (run2 >= 5) { score = score + run2 - 2; }
+                run2 = 1;
+            }
+            r = r + 1;
+        }
+        if (run2 >= 5) { score = score + run2 - 2; }
+        c = c + 1;
+    }
+
+    // 规则 2：2×2 同色方块，每块 3 分
+    r = 0;
+    loop (r < sz - 1) {
+        c = 0;
+        loop (c < sz - 1) {
+            var v = _qr_at(m, sz, r, c);
+            if (v == _qr_at(m, sz, r + 1, c) && v == _qr_at(m, sz, r, c + 1) &&
+                v == _qr_at(m, sz, r + 1, c + 1)) { score = score + 3; }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+
+    // 规则 3：1:1:3:1:1 且前后各 4 格浅色，每处 40 分
+    r = 0;
+    loop (r < sz) {
+        c = 0;
+        loop (c < sz - 10) {
+            var a0 = _qr_at(m, sz, r, c);
+            var a1 = _qr_at(m, sz, r, c + 1);
+            var a2 = _qr_at(m, sz, r, c + 2);
+            var a3 = _qr_at(m, sz, r, c + 3);
+            var a4 = _qr_at(m, sz, r, c + 4);
+            var a5 = _qr_at(m, sz, r, c + 5);
+            var a6 = _qr_at(m, sz, r, c + 6);
+            var a7 = _qr_at(m, sz, r, c + 7);
+            var a8 = _qr_at(m, sz, r, c + 8);
+            var a9 = _qr_at(m, sz, r, c + 9);
+            var a10 = _qr_at(m, sz, r, c + 10);
+            if (a1 == 0 && a4 == 1 && a5 == 0 && a6 == 1 && a9 == 0) {
+                if (a0 == 1 && a2 == 1 && a3 == 1 && a7 == 0 && a8 == 0 && a10 == 0) {
+                    score = score + 40;
+                }
+                if (a0 == 0 && a2 == 0 && a3 == 0 && a7 == 1 && a8 == 1 && a10 == 1) {
+                    score = score + 40;
+                }
+            }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    c = 0;
+    loop (c < sz) {
+        r = 0;
+        loop (r < sz - 10) {
+            var b0 = _qr_at(m, sz, r, c);
+            var b1 = _qr_at(m, sz, r + 1, c);
+            var b2 = _qr_at(m, sz, r + 2, c);
+            var b3 = _qr_at(m, sz, r + 3, c);
+            var b4 = _qr_at(m, sz, r + 4, c);
+            var b5 = _qr_at(m, sz, r + 5, c);
+            var b6 = _qr_at(m, sz, r + 6, c);
+            var b7 = _qr_at(m, sz, r + 7, c);
+            var b8 = _qr_at(m, sz, r + 8, c);
+            var b9 = _qr_at(m, sz, r + 9, c);
+            var b10 = _qr_at(m, sz, r + 10, c);
+            if (b1 == 0 && b4 == 1 && b5 == 0 && b6 == 1 && b9 == 0) {
+                if (b0 == 1 && b2 == 1 && b3 == 1 && b7 == 0 && b8 == 0 && b10 == 0) {
+                    score = score + 40;
+                }
+                if (b0 == 0 && b2 == 0 && b3 == 0 && b7 == 1 && b8 == 1 && b10 == 1) {
+                    score = score + 40;
+                }
+            }
+            r = r + 1;
+        }
+        c = c + 1;
+    }
+
+    // 规则 4：黑白比例偏离 50%，每 5% 加 10 分
+    var dark = 0;
+    r = 0;
+    loop (r < sz) {
+        c = 0;
+        loop (c < sz) { dark = dark + _qr_at(m, sz, r, c); c = c + 1; }
+        r = r + 1;
+    }
+    // 不要先把 dark*100/(sz*sz) 截断成整数再取偏离 —— 45.2% 会被截成
+    // 45% 而多算 10 分。用整数恒等式 floor(|dark*100 - 50*sz²| / (5*sz²))。
+    var dev = dark * 100 - 50 * sz * sz;
+    if (dev < 0) { dev = 0 - dev; }
+    score = score + int_floor_div(dev, 5 * sz * sz) * 10;
+    return score;
+}
+
+// ---- 选版本：字节模式容量 ---------------------------------------------------
+number_t func _qr_capacity(v, ei) {
+    var bt = _qr_blocks(v, ei);
+    return bt[0] * bt[2] + bt[3] * bt[5];   // 块数 × 每块数据码字，两组相加
+}
+
+number_t func _qr_choose(text, ei) {
+    var n = str_len(text);
+    var v = 1;
+    loop (v <= 10) {
+        var ccbits = 8;
+        if (v >= 10) { ccbits = 16; }
+        var over = 4 + ccbits + n * 8;
+        if (over <= _qr_capacity(v, ei) * 8) { return v; }
+        v = v + 1;
+    }
+    return 0;
+}
+
+// ---- 生成：返回扁平矩阵（含 sz），失败返回 [] --------------------------------
+// forced >= 0：固定掩码（不跑罚分）；-1：跑 8 种掩码取罚分最低者。
+array_t func _qr_build(text, ecc, forced) {
+    qr_last_mask = -1;
+    qr_last_scores = arr_new();
+    var ei = _qr_level(ecc);
+    if (ei < 0) { return []; }
+    var v = _qr_choose(text, ei);
+    if (v == 0) { return []; }
+    var sz = 4 * v + 17;
+    var e = _qr_exp_table();
+    var l = _qr_log_table();
+    var data = _qr_data_bytes(text, v, ei, _qr_capacity(v, ei));
+    var cw = _qr_interleave(data, v, ei, e, l);
+
+    var m = arr_new_n(sz * sz);
+    var fn = arr_new_n(sz * sz);
+    var i = 0;
+    loop (i < sz * sz) { m[i] = -1; fn[i] = 0; i = i + 1; }
+    _qr_setup_function(m, fn, sz, v);
+
+    var best = null;
+    var bestScore = -1;
+    var mask = 0;
+    var maskLimit = 8;
+    if (forced >= 0) { mask = forced; maskLimit = forced + 1; }
+    loop (mask < maskLimit) {
+        // 罚分按 test 口径：格式/版本/永久黑模块保持浅色（逐轮重置）。
+        // 这也是 qrcode 参考库 makeImpl(True, mask) 的口径。
+        _qr_test_area(m, sz, v);
+        _qr_place(m, fn, sz, cw, mask);
+        var sc = _qr_penalty(m, sz);
+        arr_push(qr_last_scores, sc);
+        if (bestScore < 0 || sc < bestScore) {
+            bestScore = sc;
+            _qr_format(m, fn, sz, ei, mask);
+            _qr_version(m, fn, sz, v);
+            m[(sz - 8) * sz + 8] = 1;   // 交付形态：永久黑模块
+            best = arr_copy(m);
+            qr_last_mask = mask;
+        }
+        mask = mask + 1;
+    }
+    var flat = arr_new();
+    arr_push(flat, sz);
+    i = 0;
+    loop (i < arr_len(best)) { arr_push(flat, best[i]); i = i + 1; }
+    return flat;
+}
+
+array_t func _qr_flat(text, ecc) { return _qr_build(text, ecc, -1); }
+
+// ---- PNG 输出：1-bit 灰度 + 存储型 deflate + CRC32（不依赖 zlib）------------
+// 这里手搓 PNG 的原因：仓库没有 zlib/PNG 编码依赖，而标准库应当零新增内建、
+// 三引擎同果。存储型 deflate 不压缩，二维码本身很小（v10 也只有 ~700 B）。
+number_t func _qr_crc32(bs, from, count) {
+    var c = 4294967295;
+    var i = 0;
+    loop (i < count) {
+        c = bit_xor(c, bs[from + i] + 0);
+        var k = 0;
+        loop (k < 8) {
+            if (bit_and(c, 1) == 1) { c = bit_xor(bit_shr(c, 1), 3988292384); }
+            else { c = bit_shr(c, 1); }
+            c = bit_and(c, 4294967295);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return bit_xor(c, 4294967295);
+}
+
+number_t func _qr_adler32(bs, from, count) {
+    var a = 1;
+    var b = 0;
+    var i = 0;
+    loop (i < count) {
+        a = int_mod(a + bs[from + i] + 0, 65521);
+        b = int_mod(b + a, 65521);
+        i = i + 1;
+    }
+    return b * 65536 + a;
+}
+
+any_t func _qr_byte(out, v) { arr_push(out, bit_and(v + 0, 255)); return null; }
+
+any_t func _qr_be32(out, v) {
+    _qr_byte(out, bit_shr(v, 24));
+    _qr_byte(out, bit_shr(v, 16));
+    _qr_byte(out, bit_shr(v, 8));
+    _qr_byte(out, v);
+    return null;
+}
+
+any_t func _qr_be16(out, v) {
+    _qr_byte(out, bit_shr(v, 8));
+    _qr_byte(out, v);
+    return null;
+}
+
+any_t func _qr_chunk(out, type, data) {
+    _qr_be32(out, arr_len(data));
+    var tmp = arr_new();
+    var i = 0;
+    loop (i < 4) { var b = str_byte_at(type, i) + 0; arr_push(tmp, b); arr_push(out, b); i = i + 1; }
+    i = 0;
+    loop (i < arr_len(data)) { arr_push(tmp, data[i]); arr_push(out, data[i]); i = i + 1; }
+    _qr_be32(out, _qr_crc32(tmp, 0, arr_len(tmp)));
+    return null;
+}
+
+array_t func _qr_png_bytes(text, ecc, scale) {
+    var f = _qr_flat(text, ecc);
+    if (arr_len(f) < 2) { return []; }
+    var sz = f[0] + 0;
+    var px = (sz + 12) * scale;                 // 6 模块静默区 × scale 像素
+                                                // （ISO 要求 4，但 OpenCV 的
+                                                // 检测器对 v1 小码要 6 才稳）
+    var raw = arr_new();
+    var y = 0;
+    loop (y < px) {
+        arr_push(raw, 0);                       // filter = None
+        var acc = 0;
+        var x = 0;
+        loop (x < px) {
+            var dark = 0;
+            var r = int_floor_div(y, scale) - 6;
+            var c = int_floor_div(x, scale) - 6;
+            if (r >= 0 && r < sz && c >= 0 && c < sz) {
+                dark = f[1 + r * sz + c] + 0;
+            }
+            // PNG 灰度 1-bit：样本 0=黑、1=白，而模块的 1 表示暗 —— 取反。
+            dark = 1 - dark;
+            acc = bit_or(acc, bit_shl(dark, 7 - int_mod(x, 8)));
+            if (int_mod(x, 8) == 7) { arr_push(raw, bit_and(acc, 255)); acc = 0; }
+            x = x + 1;
+        }
+        if (int_mod(px, 8) != 0) { arr_push(raw, bit_and(acc, 255)); }
+        y = y + 1;
+    }
+
+    // zlib 头 + 存储型 deflate 块（BFINAL=1, BTYPE=00）+ 原始扫描行 + Adler-32
+    var z = [120, 1, 1];
+    var len = arr_len(raw);
+    arr_push(z, bit_and(len, 255));
+    arr_push(z, bit_and(bit_shr(len, 8), 255));
+    arr_push(z, bit_and(bit_xor(len, 65535), 255));
+    arr_push(z, bit_and(bit_shr(bit_xor(len, 65535), 8), 255));
+    r = 0;
+    loop (r < len) { arr_push(z, raw[r]); r = r + 1; }
+    var ad = _qr_adler32(raw, 0, len);
+    // zlib 的 Adler-32 是**大端**（与 chunk CRC 一致），写反会报
+    // libpng "IDAT: incorrect data check"。
+    _qr_byte(z, bit_shr(ad, 24)); _qr_byte(z, bit_shr(ad, 16));
+    _qr_byte(z, bit_shr(ad, 8)); _qr_byte(z, ad);
+
+    var out = [137, 80, 78, 71, 13, 10, 26, 10];
+    var ihdr = arr_new();
+    _qr_be32(ihdr, px); _qr_be32(ihdr, px);
+    arr_push(ihdr, 1); arr_push(ihdr, 0); arr_push(ihdr, 0);
+    arr_push(ihdr, 0); arr_push(ihdr, 0);
+    _qr_chunk(out, "IHDR", ihdr);
+    _qr_chunk(out, "IDAT", z);
+    _qr_chunk(out, "IEND", arr_new());
+    return out;
+}
+
+// ============================================================================
+// 公开 API
+// ============================================================================
+
+// ---- version：所用版本，放不下/档位非法返回 0 --------------------------------
+number_t func version(text, ecc) {
+    var ei = _qr_level(ecc);
+    if (ei < 0) { return 0; }
+    return _qr_choose(text, ei);
+}
+
+// ---- matrix：二维 0/1 数组（不含静默区）；失败 null --------------------------
+array_t func matrix(text, ecc) {
+    var f = _qr_flat(text, ecc);
+    if (arr_len(f) < 2) { return null; }
+    var sz = f[0] + 0;
+    var rows = arr_new();
+    var r = 0;
+    loop (r < sz) {
+        var row = arr_new();
+        var c = 0;
+        loop (c < sz) { arr_push(row, f[1 + r * sz + c]); c = c + 1; }
+        arr_push(rows, row);
+        r = r + 1;
+    }
+    return rows;
+}
+
+// ---- ascii：终端字符画，四周 4 模块静默区；失败 "" --------------------------
+string_t func ascii(text, ecc) {
+    var f = _qr_flat(text, ecc);
+    if (arr_len(f) < 2) { return ""; }
+    var sz = f[0] + 0;
+    var parts = arr_new();
+    var total = sz + 8;
+    var k = 0;
+    loop (k < total) { arr_push(parts, "  "); k = k + 1; }
+    arr_push(parts, "\n");
+    var r = 0;
+    loop (r < sz) {
+        k = 0;
+        loop (k < 4) { arr_push(parts, "  "); k = k + 1; }
+        var c = 0;
+        loop (c < sz) {
+            if (f[1 + r * sz + c] + 0 == 1) { arr_push(parts, "██"); }
+            else { arr_push(parts, "  "); }
+            c = c + 1;
+        }
+        k = 0;
+        loop (k < 4) { arr_push(parts, "  "); k = k + 1; }
+        arr_push(parts, "\n");
+        r = r + 1;
+    }
+    k = 0;
+    loop (k < total) { arr_push(parts, "  "); k = k + 1; }
+    return arr_join(parts, "");
+}
+
+string_t func text(text, ecc) { return ascii(text, ecc); }
+
+// ---- svg：纯矢量输出，无需 zlib / 图像库；失败 false -------------------------
+boolean_t func svg(path, text, ecc) {
+    var f = _qr_flat(text, ecc);
+    if (arr_len(f) < 2) { return false; }
+    var sz = f[0] + 0;
+    var side = sz + 12;                // 6 模块静默区（与 png 一致）
+    var parts = arr_new();
+    arr_push(parts, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ");
+    arr_push(parts, num_to_str(side));
+    arr_push(parts, " ");
+    arr_push(parts, num_to_str(side));
+    arr_push(parts, "\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>");
+    var r = 0;
+    loop (r < sz) {
+        var c = 0;
+        loop (c < sz) {
+            if (f[1 + r * sz + c] + 0 == 1) {
+                arr_push(parts, "<rect x=\"");
+                arr_push(parts, num_to_str(c + 6));
+                arr_push(parts, "\" y=\"");
+                arr_push(parts, num_to_str(r + 6));
+                arr_push(parts, "\" width=\"1\" height=\"1\" fill=\"#000\"/>");
+            }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    arr_push(parts, "</svg>\n");
+    // file_write 的第一个参数是**句柄**，不是路径（见 std/fs.qot）
+    var h = file_open(path, "w");
+    if (is_null(h)) { return false; }
+    var written = file_write(h, arr_join(parts, ""));
+    var closed = file_close(h);
+    return written > 0 && closed;
+}
+
+// ---- png：1-bit 灰度 PNG（6 模块静默区，每模块 8 像素）；失败 false ---------
+// 拆成 _png_write + 两个固定 arity 的包装，是因为 Python 前端不支持默认参数；
+// 标准库应当在三个执行引擎与 oracle 侧都能解析。
+boolean_t func png(path, text, ecc) { return _png_write(path, text, ecc, 8); }
+
+boolean_t func png_scaled(path, text, ecc, scale) {
+    return _png_write(path, text, ecc, scale);
+}
+
+boolean_t func _png_write(path, text, ecc, scale) {
+    var bs = _qr_png_bytes(text, ecc, scale);
+    if (arr_len(bs) == 0) { return false; }
+    var hexchars = "0123456789abcdef";
+    var parts = arr_new();
+    var i = 0;
+    loop (i < arr_len(bs)) {
+        var b = bs[i] + 0;
+        arr_push(parts, str_slice(hexchars, int_floor_div(b, 16), int_floor_div(b, 16) + 1));
+        arr_push(parts, str_slice(hexchars, int_mod(b, 16), int_mod(b, 16) + 1));
+        i = i + 1;
+    }
+    var h = file_open(path, "w");
+    if (is_null(h)) { return false; }
+    var written = file_write(h, bytes_from_hex(arr_join(parts, "")));
+    var closed = file_close(h);
+    return written > 0 && closed;
+}
