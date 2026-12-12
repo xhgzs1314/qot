@@ -1,0 +1,35 @@
+// ============================================================================
+// std/net keep-alive 连接复用钉（HTTP/1.1）
+// 规格：README「请求固定 HTTP/1.1 + Connection: keep-alive」
+// ----------------------------------------------------------------------------
+// 夹具 testing/tools/http_keepalive_srv.py 在同一 TCP 连接上处理多个请求，
+// 并在 X-Connects / X-Requests 头里回报计数。
+// 连发 3 次 http_get → 必须 1 个连接、3 个请求。
+// ============================================================================
+
+require "../../../std/net.qot";
+
+var a = null;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    a = net##http_get("http://127.0.0.1:47305/a");
+    if (a != null) {
+        ready = true;
+    } else {
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(dict_get(a, "body"));                        // ok
+
+var b = net##http_get("http://127.0.0.1:47305/b");
+output(dict_get(b, "body"));                        // ok（复用同一连接）
+
+var c = net##http_get("http://127.0.0.1:47305/stats");
+output(dict_get(dict_get(c, "headers"), "x-connects"));  // 1
+output(dict_get(dict_get(c, "headers"), "x-requests"));  // 3

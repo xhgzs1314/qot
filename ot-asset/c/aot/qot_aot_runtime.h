@@ -125,24 +125,21 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
     }
     V16(const volatile V16 &o)
     {
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
     }
     V16 &operator=(const V16 &o)
     {
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *this;
     }
     V16 &operator=(const V16 &o) volatile
@@ -150,8 +147,7 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *const_cast<V16 *>(this);
     }
     // volatile 槽作右值的赋值（`g[10] = s47;` / `a[0] = s48;`）：
@@ -161,8 +157,7 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *this;
     }
     V16 &operator=(const volatile V16 &o) volatile
@@ -170,12 +165,28 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *const_cast<V16 *>(this);
     }
 };
 #undef QRT_V16_U_BYTES
+// 裸档：避免 V16 拷贝赋值触发 IPA 内联；逐成员拷贝 t+u 与 V16 拷贝控制等价。
+#define QOTRT_V16_U_BYTES(v) \
+    (reinterpret_cast<char *>(const_cast<void *>( \
+         static_cast<const volatile void *>(&(v).u))))
+#define QOTRT_COPY_V16(dst, src) do { \
+    (dst).t = (src).t; \
+    std::memcpy(QOTRT_V16_U_BYTES(dst), \
+                (const char *)QOTRT_V16_U_BYTES(src), 8); \
+} while (0)
+
+
+// QOT 裸档直接赋值宏：绕过 qotrt_int/num/bool 的 IPA 内联放大（语义与构造器逐位一致）。
+#define QOTRT_SET_INT(dst, v) do { (dst).t = VT_INT; (dst).u.i = (long long)(v); } while (0)
+#define QOTRT_SET_NUM(dst, v) do { (dst).t = VT_NUM; (dst).u.d = (double)(v); } while (0)
+#define QOTRT_SET_BOOL(dst, v) do { (dst).t = VT_BOOL; (dst).u.d = (v) ? 1.0 : 0.0; } while (0)
+#define QOTRT_SET_NONE(dst) do { (dst).t = VT_NONE; (dst).u.p = nullptr; } while (0)
+#define QOTRT_SET_NULL(dst) do { (dst).t = VT_NULL; (dst).u.p = nullptr; } while (0)
 
 // ---------------------------------------------------------------- QStr（M-PERF 布局）
 // len/cap/s 语义不变；新增：hash 缓存（T-33 的 qotrt 版，VM StringBox 同能力）
@@ -11253,10 +11264,15 @@ static void qotrt_net_ipv4_str(const in_addr *a, char *out, int outsz)
                   v & 0xFF);
 }
 
+// TLS 客户端端点（平台后端在 qot_tls.h：Windows SChannel / POSIX OpenSSL）。
+// 放在这里：句柄模型与 socket_* 同槽表，socket_send/recv/close 直接分支到 TLS。
+#include "qot_tls.h"
+
 struct QrtSock
 {
     qrt_net_sock_t fd;
     bool udp;
+    QrtTls *tls; // nullptr = 明文；非空 = 该句柄的收发全部走 TLS
     char peer[64]; // 最近对端 "ip:port"（accept/recvfrom 填充；remote_addr 用）
     int32_t timeout_ms; // 收发与 accept 的超时（0 = 阻塞）。accept 不受
                         // SO_RCVTIMEO 约束（Windows 明确不、POSIX 不保证）——
@@ -11415,6 +11431,7 @@ static V16 qotrt_socket_new(V16 *args, int argc)
     QrtSock *p = static_cast<QrtSock *>(qotrt_xalloc(sizeof(QrtSock)));
     p->fd = fd;
     p->udp = false;
+    p->tls = nullptr;
     p->peer[0] = 0;
     p->timeout_ms = 0;
     return qotrt_num(static_cast<double>(qotrt_stab_add(p)));
@@ -11522,6 +11539,7 @@ static V16 qotrt_socket_accept(V16 *args, int argc)
     QrtSock *np = static_cast<QrtSock *>(qotrt_xalloc(sizeof(QrtSock)));
     np->fd = c;
     np->udp = false;
+    np->tls = nullptr;
     np->peer[0] = 0;
     np->timeout_ms = 0;
     qotrt_sock_set_peer(np, &peer);
@@ -11537,6 +11555,13 @@ static V16 qotrt_socket_send(V16 *args, int argc)
         return qotrt_num(-1.0);
     QrtBytes b;
     qotrt_prim_bytes(&args[1], &b);
+    if (p->tls)
+    {
+        int tn = qrt_tls_send(p->tls, b.p ? b.p : "",
+                              static_cast<int>(b.len));
+        qotrt_prim_bytes_free(&b);
+        return qotrt_num(static_cast<double>(tn));
+    }
     int n = static_cast<int>(::send(p->fd, b.p ? b.p : "",
                                     static_cast<int>(b.len), 0));
     qotrt_prim_bytes_free(&b);
@@ -11552,6 +11577,16 @@ static V16 qotrt_socket_send_all(V16 *args, int argc)
         return qotrt_num(-1.0);
     QrtBytes b;
     qotrt_prim_bytes(&args[1], &b);
+    if (p->tls)
+    {
+        // TLS 侧按记录分片发送；qrt_tls_send 内部循环到全部交出去为止
+        int tn = qrt_tls_send(p->tls, b.p ? b.p : "",
+                              static_cast<int>(b.len));
+        qotrt_prim_bytes_free(&b);
+        if (tn < 0)
+            return qotrt_num(-1.0);
+        return qotrt_int(b.len); // 与明文路径同型（字节数 = i64）
+    }
     int32_t off = 0;
     while (off < b.len)
     {
@@ -11585,8 +11620,18 @@ static V16 qotrt_socket_recv(V16 *args, int argc)
         return qotrt_str("", 0);
     QStr *q = static_cast<QStr *>(qotrt_xalloc(sizeof(QStr) +
                                                static_cast<size_t>(want) + 1));
-    int n = static_cast<int>(::recv(p->fd, reinterpret_cast<char *>(q + 1),
+    int n;
+    if (p->tls)
+    {
+        // EOF / 失败 / 超时统一 ""（与明文路径同一契约）
+        n = qrt_tls_recv(p->tls, reinterpret_cast<char *>(q + 1),
+                         static_cast<int>(want));
+    }
+    else
+    {
+        n = static_cast<int>(::recv(p->fd, reinterpret_cast<char *>(q + 1),
                                     static_cast<int>(want), 0));
+    }
     if (n <= 0)
     {
         // n==0 = 对端关序（EOF）；<0 = 错误/超时 —— 契约统一 ""（规格如此，
@@ -11617,7 +11662,11 @@ static V16 qotrt_socket_recv_line(V16 *args, int argc)
     int32_t n = 0;
     while (n < 65536)
     {
-        int r = static_cast<int>(::recv(p->fd, buf + n, 1, 0));
+        int r;
+        if (p->tls)
+            r = qrt_tls_recv(p->tls, buf + n, 1); // 明文已在 TLS 缓冲内，无系统调用放大
+        else
+            r = static_cast<int>(::recv(p->fd, buf + n, 1, 0));
         if (r <= 0)
             break; // EOF/失败：返回已收到的部分（对端半关语义）
         if (buf[n] == '\n')
@@ -11650,6 +11699,12 @@ static V16 qotrt_socket_close(V16 *args, int argc)
     QrtSock *p = qotrt_sock_of(&args[0]);
     if (!p)
         return qotrt_bool(false);
+    if (p->tls)
+    {
+        // TLS 关闭必须先于 close(fd)：close_notify 要经同一个 fd 发出
+        qrt_tls_close(p->tls);
+        p->tls = nullptr;
+    }
 #if defined(_WIN32)
     bool ok = closesocket(p->fd) == 0;
 #else
@@ -11671,6 +11726,8 @@ static V16 qotrt_socket_set_timeout(V16 *args, int argc)
     if (!okn || ms < 0)
         return qotrt_bool(false);
     p->timeout_ms = static_cast<int32_t>(ms); // accept 的超时经 select（见上）
+    if (p->tls != nullptr)
+        p->tls->timeout_ms = static_cast<int32_t>(ms); // TLS 读写循环的截止时间同源
     bool ok = true;
 #if defined(_WIN32)
     // 0 = 永不超时（Windows DWORD 无穷大哨兵不可用 → 0 表示还原阻塞）
@@ -11812,6 +11869,7 @@ static V16 qotrt_socket_udp_new(V16 *args, int argc)
     QrtSock *p = static_cast<QrtSock *>(qotrt_xalloc(sizeof(QrtSock)));
     p->fd = fd;
     p->udp = true;
+    p->tls = nullptr;
     p->peer[0] = 0;
     p->timeout_ms = 0;
     return qotrt_num(static_cast<double>(qotrt_stab_add(p)));
@@ -11951,4 +12009,292 @@ static V16 qotrt_socket_select(V16 *args, int argc)
             qotrt_arr_push(a, qotrt_num(in->a[i].u.d)); // 原句柄值直通
     }
     return out;
+}
+
+// ================================================================ O 组 · TLS 客户端
+// docs/QOT-HTTPS端点能力-规格与验收.md §4.1/§4.2。纪律与 socket_* 同源：
+//   * 句柄与 socket_* 同一槽表（tls_connect 返回新句柄，tls_upgrade 不换句柄）；
+//   * 失败契约：建/查侧 null、升级 false、pending 0、诊断串 ""；
+//   * 失败一律 fail-closed：调用方（std/net）绝不回退明文；
+//   * 错误文本走单实例 qotrt_tls_err（`stage: detail`），跨 TU 同一份（§5.3）。
+static V16 qotrt_tls_connect(V16 *args, int argc)
+{
+    qotrt_tls_err[0] = 0;
+    if (argc < 6)
+    {
+        qrt_tls_seterr2("api", "tls_connect expects (host, port, servername, "
+                               "verify, timeout_ms, ca_file)");
+        return qotrt_null_v();
+    }
+    QrtBytes host;
+    QrtBytes sname;
+    QrtBytes caf;
+    qotrt_prim_bytes(&args[0], &host);
+    qotrt_prim_bytes(&args[2], &sname);
+    qotrt_prim_bytes(&args[5], &caf);
+    bool ok_port = false;
+    bool ok_tmo = false;
+    int64_t port = qotrt_prim_i64(&args[1], &ok_port);
+    int64_t tmo = qotrt_prim_i64(&args[4], &ok_tmo);
+    bool verify = (args[3].t == VT_BOOL) ? (args[3].u.d != 0.0) : true;
+    // servername 为空 → 用 host（SNI 与校验名同源；IP 由 TLS 层自动不发 SNI）
+    const char *vname = (sname.p != nullptr && sname.p[0] != 0) ? sname.p : host.p;
+    if (!ok_tmo || tmo < 0)
+        tmo = 0;
+
+    if (!qotrt_net_init())
+    {
+        qrt_tls_seterr2("tcp", "socket subsystem init failed");
+        qotrt_prim_bytes_free(&host);
+        qotrt_prim_bytes_free(&sname);
+        qotrt_prim_bytes_free(&caf);
+        return qotrt_null_v();
+    }
+    sockaddr_in sa;
+    if (!ok_port || port < 0 || port > 65535 || host.p == nullptr || host.p[0] == 0 ||
+        !qotrt_net_host_addr(host.p, static_cast<int>(port), &sa))
+    {
+        qrt_tls_seterr2("tcp", "cannot resolve host or invalid port");
+        qotrt_prim_bytes_free(&host);
+        qotrt_prim_bytes_free(&sname);
+        qotrt_prim_bytes_free(&caf);
+        return qotrt_null_v();
+    }
+
+    qrt_net_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == QRT_NET_SOCK_INVALID)
+    {
+        qrt_tls_seterr2("tcp", "socket() failed");
+        qotrt_prim_bytes_free(&host);
+        qotrt_prim_bytes_free(&sname);
+        qotrt_prim_bytes_free(&caf);
+        return qotrt_null_v();
+    }
+    if (tmo > 0)
+        qrt_tls_set_sock_timeout(fd, static_cast<int32_t>(tmo));
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&sa), sizeof(sa)) != 0)
+    {
+        qrt_tls_seterr2("tcp", "connection failed");
+#if defined(_WIN32)
+        closesocket(fd);
+#else
+        ::close(fd);
+#endif
+        qotrt_prim_bytes_free(&host);
+        qotrt_prim_bytes_free(&sname);
+        qotrt_prim_bytes_free(&caf);
+        return qotrt_null_v();
+    }
+
+    QrtTls *t = qrt_tls_open(fd, vname, verify, static_cast<int32_t>(tmo),
+                             caf.p != nullptr ? caf.p : "");
+    if (t == nullptr)
+    {
+        // fail-closed：握手/校验失败的 fd 必须关掉，绝不降级明文复用
+#if defined(_WIN32)
+        closesocket(fd);
+#else
+        ::close(fd);
+#endif
+        qotrt_prim_bytes_free(&host);
+        qotrt_prim_bytes_free(&sname);
+        qotrt_prim_bytes_free(&caf);
+        return qotrt_null_v();
+    }
+    qotrt_prim_bytes_free(&host);
+    qotrt_prim_bytes_free(&sname);
+    qotrt_prim_bytes_free(&caf);
+
+    QrtSock *p = static_cast<QrtSock *>(qotrt_xalloc(sizeof(QrtSock)));
+    p->fd = fd;
+    p->udp = false;
+    p->tls = t;
+    p->peer[0] = 0;
+    p->timeout_ms = static_cast<int32_t>(tmo);
+    qotrt_sock_set_peer(p, &sa);
+    return qotrt_num(static_cast<double>(qotrt_stab_add(p)));
+}
+
+static V16 qotrt_tls_upgrade(V16 *args, int argc)
+{
+    qotrt_tls_err[0] = 0;
+    if (argc < 5)
+    {
+        qrt_tls_seterr2("api", "tls_upgrade expects (handle, servername, verify, "
+                               "timeout_ms, ca_file)");
+        return qotrt_bool(false);
+    }
+    QrtSock *p = qotrt_sock_of(&args[0]);
+    if (!p)
+    {
+        qrt_tls_seterr2("api", "invalid socket handle");
+        return qotrt_bool(false);
+    }
+    if (p->udp)
+    {
+        qrt_tls_seterr2("api", "udp socket cannot be upgraded to TLS");
+        return qotrt_bool(false);
+    }
+    if (p->tls != nullptr)
+    {
+        qrt_tls_seterr2("api", "socket already uses TLS");
+        return qotrt_bool(false);
+    }
+    QrtBytes sname;
+    QrtBytes caf;
+    qotrt_prim_bytes(&args[1], &sname);
+    qotrt_prim_bytes(&args[4], &caf);
+    bool ok_tmo = false;
+    int64_t tmo = qotrt_prim_i64(&args[3], &ok_tmo);
+    bool verify = (args[2].t == VT_BOOL) ? (args[2].u.d != 0.0) : true;
+
+    // 校验名：显式 servername 优先；否则取对端地址的 ip 段（peer = "ip:port"）
+    char peer_ip[64];
+    peer_ip[0] = 0;
+    if (sname.p != nullptr && sname.p[0] != 0)
+    {
+        std::snprintf(peer_ip, sizeof(peer_ip), "%s", sname.p);
+    }
+    else
+    {
+        size_t k = 0;
+        while (k + 1 < sizeof(peer_ip) && p->peer[k] != 0 && p->peer[k] != ':')
+        {
+            peer_ip[k] = p->peer[k];
+            k++;
+        }
+        peer_ip[k] = 0;
+    }
+    if (!ok_tmo || tmo < 0)
+        tmo = p->timeout_ms;
+    if (tmo > 0)
+    {
+        p->timeout_ms = static_cast<int32_t>(tmo);
+        qrt_tls_set_sock_timeout(p->fd, static_cast<int32_t>(tmo));
+    }
+    QrtTls *t = qrt_tls_open(p->fd, peer_ip, verify, static_cast<int32_t>(tmo),
+                             caf.p != nullptr ? caf.p : "");
+    qotrt_prim_bytes_free(&sname);
+    qotrt_prim_bytes_free(&caf);
+    if (t == nullptr)
+        return qotrt_bool(false); // 句柄保持明文态（调用方可关闭或重试）
+    p->tls = t;
+    return qotrt_bool(true);
+}
+
+static V16 qotrt_tls_pending(V16 *args, int argc)
+{
+    (void)argc;
+    if (argc < 1)
+        return qotrt_int(0);
+    QrtSock *p = qotrt_sock_of(&args[0]);
+    if (!p || p->tls == nullptr)
+        return qotrt_int(0);
+    return qotrt_int(static_cast<long long>(qrt_tls_pending(p->tls)));
+}
+
+static V16 qotrt_tls_peer_subject(V16 *args, int argc)
+{
+    if (argc < 1)
+        return qotrt_str("", 0);
+    QrtSock *p = qotrt_sock_of(&args[0]);
+    if (!p || p->tls == nullptr)
+        return qotrt_str("", 0);
+    char buf[256];
+    qrt_tls_peer_subject(p->tls, buf, static_cast<int>(sizeof(buf)));
+    return qotrt_str(buf, static_cast<int32_t>(std::strlen(buf)));
+}
+
+static V16 qotrt_tls_cipher(V16 *args, int argc)
+{
+    if (argc < 1)
+        return qotrt_str("", 0);
+    QrtSock *p = qotrt_sock_of(&args[0]);
+    if (!p || p->tls == nullptr)
+        return qotrt_str("", 0);
+    char buf[128];
+    qrt_tls_cipher(p->tls, buf, static_cast<int>(sizeof(buf)));
+    return qotrt_str(buf, static_cast<int32_t>(std::strlen(buf)));
+}
+
+
+// ---- HTTP/2 内建（RFC 7541 Huffman 解码） ----
+// 数据来自 RFC 7541 Appendix B：257 项，每项 10 hex（2 位 bits + 8 位 code）。
+// 放在 C++ 侧是为了避免 QOT 层 257 项数组/字典初始化在 AOT 展开导致编译爆炸。
+// 返回解码后的字节串；失败返回 ""。
+static V16 qotrt_h2_huffman(V16 *args, int argc)
+{
+    if (argc < 3)
+        return qotrt_str("", 0);
+    QrtBytes b;
+    qotrt_prim_bytes(&args[0], &b);
+    bool ok = false;
+    int64_t at = qotrt_prim_i64(&args[1], &ok);
+    if (!ok) at = 0;
+    int64_t nbytes = qotrt_prim_i64(&args[2], &ok);
+    if (!ok || at < 0 || nbytes < 0 || at + nbytes > b.len)
+    {
+        qotrt_prim_bytes_free(&b);
+        return qotrt_str("", 0);
+    }
+    const char *blob = "0d00001ff817007fffd81c0fffffe21c0fffffe31c0fffffe41c0fffffe51c0fffffe61c0fffffe71c0fffffe81800ffffea1e3ffffffc1c0fffffe91c0fffffea1e3ffffffd1c0fffffeb1c0fffffec1c0fffffed1c0fffffee1c0fffffef1c0ffffff01c0ffffff11c0ffffff21e3ffffffe1c0ffffff31c0ffffff41c0ffffff51c0ffffff61c0ffffff71c0ffffff81c0ffffff91c0ffffffa1c0ffffffb06000000140a000003f80a000003f90c00000ffa0d00001ff9060000001508000000f80b000007fa0a000003fa0a000003fb08000000f90b000007fb08000000fa0600000016060000001706000000180500000000050000000105000000020600000019060000001a060000001b060000001c060000001d060000001e060000001f070000005c08000000fb0f00007ffc06000000200c00000ffb0a000003fc0d00001ffa0600000021070000005d070000005e070000005f0700000060070000006107000000620700000063070000006407000000650700000066070000006707000000680700000069070000006a070000006b070000006c070000006d070000006e070000006f07000000700700000071070000007208000000fc070000007308000000fd0d00001ffb130007fff00d00001ffc0e00003ffc06000000220f00007ffd0500000003060000002305000000040600000024050000000506000000250600000026060000002705000000060700000074070000007506000000280600000029060000002a0500000007060000002b0700000076060000002c05000000080500000009060000002d070000007707000000780700000079070000007a070000007b0f00007ffe0b000007fc0e00003ffd0d00001ffd1c0ffffffc14000fffe616003fffd214000fffe714000fffe816003fffd316003fffd416003fffd517007fffd916003fffd617007fffda17007fffdb17007fffdc17007fffdd17007fffde1800ffffeb17007fffdf1800ffffec1800ffffed16003fffd717007fffe01800ffffee17007fffe117007fffe217007fffe317007fffe415001fffdc16003fffd817007fffe516003fffd917007fffe617007fffe71800ffffef16003fffda15001fffdd14000fffe916003fffdb16003fffdc17007fffe817007fffe915001fffde17007fffea16003fffdd16003fffde1800fffff015001fffdf16003fffdf17007fffeb17007fffec15001fffe015001fffe116003fffe015001fffe217007fffed16003fffe117007fffee17007fffef14000fffea16003fffe216003fffe316003fffe417007ffff016003fffe516003fffe617007ffff11a03ffffe01a03ffffe114000fffeb130007fff116003fffe717007ffff216003fffe81901ffffec1a03ffffe21a03ffffe31a03ffffe41b07ffffde1b07ffffdf1a03ffffe51800fffff11901ffffed130007fff215001fffe31a03ffffe61b07ffffe01b07ffffe11a03ffffe71b07ffffe21800fffff215001fffe415001fffe51a03ffffe81a03ffffe91c0ffffffd1b07ffffe31b07ffffe41b07ffffe514000fffec1800fffff314000fffed15001fffe616003fffe915001fffe715001fffe817007ffff316003fffea16003fffeb1901ffffee1901ffffef1800fffff41800fffff51a03ffffea17007ffff41a03ffffeb1b07ffffe61a03ffffec1a03ffffed1b07ffffe71b07ffffe81b07ffffe91b07ffffea1b07ffffeb1c0ffffffe1b07ffffec1b07ffffed1b07ffffee1b07ffffef1b07fffff01a03ffffee1e3fffffff";
+    auto hx = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    // HTTP 头解码输出远小于 16KB；不用 STL（qotrt_lib.cpp 会翻转 static 宏，
+    // 此时 include <string> 会污染标准库头）。
+    char out[16384];
+    int outn = 0;
+    uint32_t code = 0;
+    int len = 0;
+    bool bad = false;
+    for (int64_t k = 0; k < nbytes * 8 && !bad; ++k)
+    {
+        int bit = (static_cast<unsigned char>(b.p[at + (k >> 3)]) >> (7 - (k & 7))) & 1;
+        code = (code << 1) | static_cast<uint32_t>(bit);
+        ++len;
+        for (int i = 0; i < 257; ++i)
+        {
+            const char *e = blob + i * 10;
+            int eb = (hx(e[0]) << 4) | hx(e[1]);
+            uint32_t ec = 0;
+            for (int j = 2; j < 10; ++j) ec = (ec << 4) | static_cast<uint32_t>(hx(e[j]));
+            if (eb == len && ec == code)
+            {
+                if (i == 256) { bad = true; }
+                else if (outn < static_cast<int>(sizeof(out)))
+                    out[outn++] = static_cast<char>(i);
+                else bad = true;
+                code = 0;
+                len = 0;
+                break;
+            }
+        }
+        if (len > 30) bad = true;
+    }
+    qotrt_prim_bytes_free(&b);
+    if (bad || len > 7) return qotrt_str("", 0);
+    return qotrt_str(out, outn);
+}
+
+// ALPN 协商结果："h2" / "http/1.1" / ""（坏句柄与未协商均为 ""）
+static V16 qotrt_tls_alpn(V16 *args, int argc)
+{
+    if (argc < 1)
+        return qotrt_str("", 0);
+    QrtSock *p = qotrt_sock_of(&args[0]);
+    if (!p || p->tls == nullptr)
+        return qotrt_str("", 0);
+    const char *a = p->tls->alpn;
+    return qotrt_str(a, static_cast<int32_t>(std::strlen(a)));
+}
+
+static V16 qotrt_tls_last_error(V16 *args, int argc)
+{
+    (void)args;
+    (void)argc;
+    const char *e = qotrt_tls_last_error_text();
+    return qotrt_str(e, static_cast<int32_t>(std::strlen(e)));
 }

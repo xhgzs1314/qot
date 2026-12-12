@@ -52,6 +52,20 @@
 #include <io.h>
 #include <direct.h>
 #include <sys/stat.h>
+// TLS 后端（qot_tls.h）的平台头必须在 `#define static extern "C"` 之前展开：
+// 否则 sspi/schannel 的内部 static 会被改写成 extern "C"，语义与链接都不可控。
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32 1
+#endif
+#include <wincrypt.h>
+#include <sspi.h>
+#include <schannel.h>
+#else
+// POSIX 侧同理：OpenSSL 头必须在宏翻转前展开。
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #endif
 
 // FFI 模板区还原字面 static 的开关（runtime.h 内 push_macro/pop_macro 对）
@@ -73,6 +87,7 @@ extern "C" {
 QotrtArenaMark qotrt_arena_stack[8];
 V16 qotrt_thrown;
 char qotrt_ffi_err[256];
+char qotrt_tls_err[256]; // qot_tls.h：tls_last_error 的错误缓冲（单实例）
 QotrtCharIntern qotrt_char_intern[256];
 QotrtCharInternInit qotrt_char_intern_init;
 QotrtScLut qotrt_sc_lut;

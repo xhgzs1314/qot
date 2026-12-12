@@ -5,3 +5,8 @@
 2026-12-09 18:05:32  commit=bec9497  reason=新增 std.qrcode 标准库差分用例
 2026-12-09 18:09:07  commit=bec9497  reason=修正版本口径并补 v6 四块交织
 2026-12-09 19:02:17  commit=bec9497  reason=补 PNG 字节流与失败哨兵钉
+2026-12-09 20:38:38  commit=e48d129  reason=新增三个标准库差分用例
+2026-12-09 20:38:54  commit=e48d129  reason=新增三个标准库差分用例
+2026-12-09 20:39:10  commit=e48d129  reason=新增三个标准库差分用例
+2026-12-09 21:03:21  commit=e48d129  reason=CRC 损坏钉定位到数据起点 + 去 emoji 防控制台编码炸
+2026-12-09 22:37:29  commit=e48d129  reason=新增 SSA 内联循环形参槽冲突回归用例（修复后首录 golden）

@@ -275,8 +275,9 @@ class LirLowerTest(unittest.TestCase):
         #   feat_finally（QOT 语言特性补齐第一批四项）→ 84。
         # 【std.qrcode】std_qrcode（纯 QOT 标准库；只用已有内建，Python
         #   前端可降级运行，oracle 对账已注册）→ 85。
+        # 【第三批标准库】std_crypto_hash / std_algo / std_codec_zip → 88。
         # 新增用例须同步本锚点
-        self.assertEqual(lowered, 85, 'native 用例应全部可降级（新增用例须同步本锚点）')
+        self.assertEqual(lowered, 88, 'native 用例应全部可降级（新增用例须同步本锚点）')
 
     def test_arena_no_instrument_std_text(self):
         """P0-POOL-1 回归钉（编译期半）：std_text 程序 arena 插桩必须为 0。

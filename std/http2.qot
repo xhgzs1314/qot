@@ -1,0 +1,339 @@
+// ============================================================================
+// std/http2 —— HTTP/2 客户端（HPACK + 帧层，纯 QOT）
+// ----------------------------------------------------------------------------
+// RFC 7540 帧层 + RFC 7541 HPACK。零外部依赖，Windows/Linux/直译器/AOT 同源。
+// 目前面向 std/net 的同步请求模型：单流（stream 1）、请求完即关流，
+// 不做服务端推送与多路复用（实现边界见文件末尾）。
+// ============================================================================
+
+require "http2_static.qot";
+// Huffman 解码走 C++ 内建 h2_huffman（RFC 7541 表在运行时头，编译期不展开）。
+
+// ---- 工具：字节数组 → 字节串 ----
+string_t func _h2_hex2(v) {
+    var h = "0123456789abcdef";
+    var hi = (v >> 4) & 15;
+    var lo = v & 15;
+    return str_slice(h, hi, hi + 1) + str_slice(h, lo, lo + 1);
+}
+
+any_t func _h2_tostr(arr) {
+    var parts = arr_new();
+    var i = 0;
+    loop (i < arr_len(arr)) {
+        arr_push(parts, _h2_hex2(arr_get(arr, i)));
+        i = i + 1;
+    }
+    return bytes_from_hex(arr_join(parts, ""));
+}
+
+// ---- HPACK 整数（RFC 7541 §5.1） → dict{v, at} ----
+any_t func _h2_int(data, at, prefix_bits) {
+    var mask = 0;
+    var i = 0;
+    loop (i < prefix_bits) { mask = mask | (1 << i); i = i + 1; }
+    var b = str_byte_at(data, at);
+    if (b < 0) { return null; }
+    var v = b & mask;
+    var p = at + 1;
+    if (v == mask) {
+        var m = 0;
+        var guard = 0;
+        loop (guard < 16) {
+            guard = guard + 1;
+            var c = str_byte_at(data, p);
+            if (c < 0) { return null; }
+            v = v + (c & 127) * (1 << m);
+            p = p + 1;
+            if ((c & 128) == 0) { stop; }
+            m = m + 7;
+        }
+    }
+    var r = dict_new();
+    r["v"] = v;
+    r["at"] = p;
+    return r;
+}
+
+// ---- Huffman 字符串解码（RFC 7541 §5.2） ----
+any_t func _h2_huffstr(data, at, nbytes) {
+    // C++ 内建：RFC 7541 Appendix B 表；失败返回 ""。
+    // 空串也可能是合法解码结果，此时由外层按长度 0 处理。
+    return h2_huffman(data, at, nbytes);
+}
+
+// ---- HPACK 字符串（返回 dict{s, at}；s 是 QOT 字节串） ----
+any_t func _h2_str(data, at) {
+    var huff = (str_byte_at(data, at) & 128) != 0;
+    var iv = _h2_int(data, at, 7);
+    if (iv == null) { return null; }
+    var n = iv["v"];
+    var p = iv["at"];
+    if (n < 0 || p + n > str_len(data)) { return null; }
+    var s = huff ? _h2_huffstr(data, p, n) : bytes_slice(data, p, p + n);
+    if (s == null) { return null; }
+    var r = dict_new();
+    r["s"] = s;
+    r["at"] = p + n;
+    return r;
+}
+
+// ---- HPACK 动态表 ----
+var H2_DYN = arr_new();
+var H2_DYN_MAX = 4096;
+
+any_t func _h2_dyn_add(name, value) {
+    var e = dict_new();
+    e["name"] = name;
+    e["value"] = value;
+    e["size"] = str_len(name) + str_len(value) + 32;
+    arr_insert(H2_DYN, 0, e);
+    var total = 0;
+    var i = 0;
+    loop (i < arr_len(H2_DYN)) { total = total + H2_DYN[i]["size"]; i = i + 1; }
+    loop (total > H2_DYN_MAX && arr_len(H2_DYN) > 0) {
+        var last = arr_len(H2_DYN) - 1;
+        total = total - H2_DYN[last]["size"];
+        arr_remove_at(H2_DYN, last);
+    }
+}
+
+any_t func _h2_lookup(idx) {
+    var names = http2_static##static_names();
+    var values = http2_static##static_values();
+    if (idx <= 0) { return null; }
+    if (idx <= 61) {
+        var e = dict_new();
+        e["name"] = names[idx - 1];
+        e["value"] = values[idx - 1];
+        return e;
+    }
+    var di = arr_len(H2_DYN) - 1 - (idx - 62);
+    if (di < 0 || di >= arr_len(H2_DYN)) { return null; }
+    return H2_DYN[di];
+}
+
+// ---- HPACK 块解码（返回 dict{name→value}，含 ':status'） ----
+any_t func _h2_hpack_decode(block) {
+    var out = dict_new();
+    var pos = 0;
+    var n = str_len(block);
+    var guard = 0;
+    loop (pos < n && guard < 100000) {
+        guard = guard + 1;
+        var b = str_byte_at(block, pos);
+        if (b < 0) { return null; }
+        if ((b & 128) != 0) {
+            // indexed header field
+            var iv = _h2_int(block, pos, 7);
+            if (iv == null) { return null; }
+            var e = _h2_lookup(iv["v"]);
+            if (e == null) { return null; }
+            out[e["name"]] = e["value"];
+            pos = iv["at"];
+        } eif ((b & 96) == 32) {
+            // dynamic table size update
+            var iv2 = _h2_int(block, pos, 5);
+            if (iv2 == null) { return null; }
+            H2_DYN_MAX = iv2["v"];
+            pos = iv2["at"];
+        } else {
+            // literal（with / without indexing / never indexed）
+            var indexed = (b & 64) != 0;
+            var name = "";
+            var at = pos;
+            // 4 位名字索引：1..14 直接索引；15 = 后续整数；0 = 名字随字符串给出。
+            // 必须统一走 _h2_int(prefix=4)，否则索引 >=15 的头全部解析错位。
+            var iv3 = _h2_int(block, pos, indexed ? 6 : 4);
+            if (iv3 == null) { return null; }
+            if (iv3["v"] > 0) {
+                var ne = _h2_lookup(iv3["v"]);
+                if (ne == null) { return null; }
+                name = ne["name"];
+                at = iv3["at"];
+            } else {
+                var ns = _h2_str(block, iv3["at"]);
+                if (ns == null) { return null; }
+                name = ns["s"];
+                at = ns["at"];
+            }
+            var vs = _h2_str(block, at);
+            if (vs == null) { return null; }
+            if (indexed) { _h2_dyn_add(name, vs["s"]); }
+            out[name] = vs["s"];
+            pos = vs["at"];
+        }
+    }
+    return out;
+}
+
+// ---- 请求头编码（literal without indexing，值不用 Huffman） ----
+any_t func _h2_strlit(s) {
+    var out = arr_new();
+    var n = str_len(s);
+    if (n < 127) {
+        arr_push(out, n);
+    } else {
+        arr_push(out, 127);
+        var rest = n - 127;
+        loop (rest >= 128) {
+            arr_push(out, (rest & 127) | 128);
+            rest = rest >> 7;
+        }
+        arr_push(out, rest);
+    }
+    var i = 0;
+    loop (i < n) { arr_push(out, str_byte_at(s, i)); i = i + 1; }
+    return out;
+}
+
+any_t func _h2_request_block(authority, path, scheme) {
+    var out = arr_new();
+    arr_push(out, 0x82);                          // :method GET（静态 2）
+    arr_push(out, scheme == "https" ? 0x87 : 0x86); // :scheme（静态 7/6）
+    if (path == "/") {
+        arr_push(out, 0x84);                      // :path /（静态 4）
+    } else {
+        arr_push(out, 0x04);                      // literal without indexing, 名字索引 4
+        var pb = _h2_strlit(path);
+        var i = 0;
+        loop (i < arr_len(pb)) { arr_push(out, pb[i]); i = i + 1; }
+    }
+    arr_push(out, 0x01);                          // :authority（名字索引 1）
+    var ab = _h2_strlit(authority);
+    var j = 0;
+    loop (j < arr_len(ab)) { arr_push(out, ab[j]); j = j + 1; }
+    return _h2_tostr(out);
+}
+
+// ---- HTTP/2 帧 ----
+any_t func _h2_frame(type, flags, sid, payload) {
+    var n = str_len(payload);
+    var out = arr_new();
+    arr_push(out, (n >> 16) & 255);
+    arr_push(out, (n >> 8) & 255);
+    arr_push(out, n & 255);
+    arr_push(out, type);
+    arr_push(out, flags);
+    arr_push(out, (sid >> 24) & 127);
+    arr_push(out, (sid >> 16) & 255);
+    arr_push(out, (sid >> 8) & 255);
+    arr_push(out, sid & 255);
+    var i = 0;
+    loop (i < n) { arr_push(out, str_byte_at(payload, i)); i = i + 1; }
+    return _h2_tostr(out);
+}
+
+any_t func _h2_be32(v) {
+    var a = arr_new();
+    arr_push(a, (v >> 24) & 255);
+    arr_push(a, (v >> 16) & 255);
+    arr_push(a, (v >> 8) & 255);
+    arr_push(a, v & 255);
+    return _h2_tostr(a);
+}
+
+any_t func _h2_read_exact(h, want) {
+    var got = "";
+    var guard = 0;
+    loop (str_len(got) < want && guard < 4096) {
+        guard = guard + 1;
+        var ch = socket_recv(h, want - str_len(got));
+        if (str_empty(ch)) { return null; }
+        got = got + ch;
+    }
+    return str_len(got) >= want ? bytes_slice(got, 0, want) : null;
+}
+
+// ---- HTTP/2 同步请求（在已建立、已协商 h2 的句柄上） ----
+// 成功 → dict{status, body, headers}；失败 → null
+any_t func request(h, hosthdr, scheme, path) {
+    var prefix = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    if (socket_send_all(h, prefix) < 0) { return null; }
+    // SETTINGS：禁用服务端推送，其余默认
+    var settings = bytes_from_hex("000200000000");
+    if (socket_send_all(h, _h2_frame(4, 0, 0, settings)) < 0) { return null; }
+
+    var hb = _h2_request_block(hosthdr, path, scheme);
+    if (socket_send_all(h, _h2_frame(1, 0x5, 1, hb)) < 0) { return null; }
+
+    var body = "";
+    var status = 0;
+    var headers = dict_new();
+    var got_head = false;
+    var stream_done = false;
+    var settings_ack = false;
+    var guard = 0;
+    var window_credited = 0;
+
+    loop (stream_done == false && guard < 100000) {
+        guard = guard + 1;
+        var fh = _h2_read_exact(h, 9);
+        if (fh == null) { return null; }
+        var len = (str_byte_at(fh, 0) << 16) | (str_byte_at(fh, 1) << 8) |
+                  str_byte_at(fh, 2);
+        var typ = str_byte_at(fh, 3);
+        var flags = str_byte_at(fh, 4);
+        var sid = ((str_byte_at(fh, 5) & 127) << 24) |
+                  (str_byte_at(fh, 6) << 16) | (str_byte_at(fh, 7) << 8) |
+                  str_byte_at(fh, 8);
+        var payload = len > 0 ? _h2_read_exact(h, len) : "";
+        if (len > 0 && payload == null) { return null; }
+
+        if (typ == 4) {
+            // SETTINGS → ACK（只 ACK 非 ACK 帧）
+            if ((flags & 1) == 0) {
+                socket_send_all(h, _h2_frame(4, 1, 0, ""));
+            }
+        } eif (typ == 6) {
+            if ((flags & 1) == 0) {
+                socket_send_all(h, _h2_frame(6, 1, 0, payload));
+            }
+        } eif (typ == 1 && sid == 1) {
+            // HEADERS：先吃掉 1 字节 padding 长度（若有 PADDED）
+            var p = payload;
+            if ((flags & 8) != 0 && str_len(p) > 0) {
+                var pad = str_byte_at(p, 0);
+                p = bytes_slice(p, 1, str_len(p) - pad);
+            }
+            if ((flags & 0x20) != 0 && str_len(p) >= 5) {
+                // PRIORITY 5 字节（flag 0x20；0x4 是 END_HEADERS）
+                p = bytes_slice(p, 5, str_len(p));
+            }
+            var hs = _h2_hpack_decode(p);
+            if (hs == null) { return null; }
+            headers = hs;
+            if (dict_has(hs, ":status")) {
+                status = str_to_int(hs[":status"]);
+            }
+            got_head = true;
+            if ((flags & 1) != 0) { stream_done = true; }
+        } eif (typ == 0 && sid == 1) {
+            var p2 = payload;
+            if ((flags & 8) != 0 && str_len(p2) > 0) {
+                var pad2 = str_byte_at(p2, 0);
+                p2 = bytes_slice(p2, 1, str_len(p2) - pad2);
+            }
+            body = body + p2;
+            // 流控：每收 16KB 补 16KB 窗口
+            var consumed = str_len(p2);
+            var credits = (consumed / 16384) * 16384;
+            if (credits > 0) {
+                socket_send_all(h, _h2_frame(8, 0, 1, _h2_be32(credits)));
+                socket_send_all(h, _h2_frame(8, 0, 0, _h2_be32(credits)));
+            }
+            if ((flags & 1) != 0) { stream_done = true; }
+        } eif (typ == 3 && sid == 1) {
+            return null;   // RST_STREAM
+        } eif (typ == 7 && sid == 0) {
+            return null;   // GOAWAY
+        }
+    }
+    if (got_head == false) { return null; }
+    var out = dict_new();
+    out["status"] = status;
+    out["body"] = body;
+    out["headers"] = headers;
+    out["h2"] = true;
+    return out;
+}

@@ -1,0 +1,37 @@
+// std.codec_zip 差分：method=0 打包/解包闭环 + 字节级钉 + CRC 损坏拒绝
+// 不在用例里落 ZIP 文件：create/parse_bytes 全在内存完成，保持测试无副作用。
+require "../../../std/codec_zip.qot";
+
+var files = dict_new();
+files["a.txt"] = "hello";
+files["dir/b.txt"] = "world!";
+
+var bs = codec_zip##create(files);
+output(arr_len(bs));
+output(bs[0]);
+output(bs[1]);
+output(bs[2]);
+output(bs[3]);
+output(bs[arr_len(bs) - 1]);
+
+var back = codec_zip##parse_bytes(bs);
+output(is_null(back));
+output(back["a.txt"]);
+output(back["dir/b.txt"]);
+
+// 改一个**数据**字节 → CRC 不符 → parse_bytes 返回 null（不静默产错数据）
+// 数据起点 = 30(本地头) + 文件名长(偏移 26) + 扩展长(偏移 28)，不能写死：
+// 字典迭代顺序会变，首条可能是 "dir/b.txt" 也可能是 "a.txt"。
+var broken = arr_new();
+var i = 0;
+loop (i < arr_len(bs)) { arr_push(broken, bs[i]); i = i + 1; }
+var doff = 30 + bs[26] + bs[28];
+broken[doff] = int_mod(broken[doff] + 1, 256);
+output(is_null(codec_zip##parse_bytes(broken)));
+
+// UTF-8 路径与内容
+var u = dict_new();
+u["日本/テスト.txt"] = "你好，世界";
+var uzip = codec_zip##create(u);
+var ub = codec_zip##parse_bytes(uzip);
+output(ub["日本/テスト.txt"]);

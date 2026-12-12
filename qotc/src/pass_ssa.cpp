@@ -919,7 +919,9 @@ void DomainAlloc::buildGraph() {
             const SeqEntry& e = seqB[(size_t)k];
             if (e.defVal) {
                 const int d = e.defVal->vid;
-                if (e.i->op == movOp_ && !e.isProtected) {
+                if (e.i->op == movOp_ && !e.isProtected && e.defVal->kind != KIND_CARRY) {
+                    // 循环携带槽的所有写共享同一个 SsaVal；与源值合并会让
+                    // 循环内的后续写覆盖仍活跃的源（如 i=from 后 i 自增）。
                     for (const auto& pr : e.useVals) {
                         if (pr.second->kind != KIND_GLOBAL) {
                             copyRaw_.push_back(normPair(d, pr.second->vid));

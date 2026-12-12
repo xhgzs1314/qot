@@ -1,0 +1,51 @@
+// ============================================================================
+// HTTP chunked 解码钉（P1 · std/net）
+// 规格：docs/QOT-HTTPS端点能力-规格与验收.md §7.2「http_get / http_post 状态/体正确」
+// ----------------------------------------------------------------------------
+// setup 起 testing/tools/http_chunked_srv.py（明文，恒回 chunked）。
+// 夹具刻意让「大小行」与「块数据」都跨 TCP 包，并带 chunk-ext / 大写 hex /
+// trailer / 头值 token 列表，钉住解码器的边界处理。
+// ============================================================================
+
+require "../../../std/net.qot";
+
+// setup 起的服务可能还没 bind（后台进程，无就绪握手）→ 失败重试 ≤5s。
+// 上限后仍失败就让断言以确定性失败收场，不挂起套件。
+var r = null;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    r = net##http_get("http://127.0.0.1:47302/demo");
+    if (r != null) {
+        ready = true;
+    } else {
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(r != null);                                   // true
+output(dict_get(r, "status"));                       // 200
+output(dict_get(r, "body"));                         // Hello, chunked world!
+output(str_len(dict_get(r, "body")));                // 21
+output(dict_get(dict_get(r, "headers"), "content-type"));  // text/plain
+
+var r2 = net##http_get("http://127.0.0.1:47302/list");
+output(r2 != null);                                  // true
+output(dict_get(r2, "status"));                      // 200
+output(dict_get(r2, "body"));                        // list-ok
+output(str_len(dict_get(r2, "body")));               // 7
+
+// download 落盘的是解码后的正文（file_write 要传句柄，不是路径）
+dir_mkdirs("build/artifacts");
+var dlp = "build/artifacts/http_chunked_dl.txt";
+output(net##download("http://127.0.0.1:47302/demo", dlp));   // true
+var dh = file_open(dlp, "rb");
+if (dh != null) {
+    output(file_read_all(dh));                       // Hello, chunked world!
+    file_close(dh);
+}
+file_remove(dlp);

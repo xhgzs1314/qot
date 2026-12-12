@@ -26,16 +26,35 @@ OUT="${1:-qotc/qotc}"
 # GUI 桩：从 interp_dispatch_gen.cpp 的声明块重生成（builtins 增减后自动跟上）
 python3 qotc/tools/gen_gui_stub_posix.py
 
+# TLS 客户端后端（ot-asset/c/aot/qot_tls.h）链接系统 OpenSSL。
+# 缺头/缺库时明确失败，而不是让链接错误在最后一步才暴露。
+# 不硬依赖 pkg-config（最小化镜像常没有）：先探头文件，再用 pkg-config 补
+# 非标准安装前缀的 cflags/libs。
+if [ ! -f /usr/include/openssl/ssl.h ] && [ ! -f /usr/local/include/openssl/ssl.h ]; then
+    echo "[FAIL] 需要 openssl 开发包（Ubuntu/Debian: apt-get install -y libssl-dev；RHEL/Fedora: dnf install openssl-devel）"
+    exit 1
+fi
+SSL_CFLAGS=""
+SSL_LIBS="-lssl -lcrypto"
+if command -v pkg-config >/dev/null 2>&1; then
+    SSL_CFLAGS="$(pkg-config --cflags openssl 2>/dev/null || true)"
+    SSL_LIBS="$(pkg-config --libs openssl 2>/dev/null || true)"
+    if [ -z "$SSL_LIBS" ]; then
+        SSL_LIBS="-lssl -lcrypto"
+    fi
+fi
+
 g++ -std=c++17 -O2 -ffp-contract=off -Wall \
-    -Iqotc/include -I. \
+    -Iqotc/include -I. $SSL_CFLAGS \
     $SRC $S4SRC qotc/src/gui_stub_posix.cpp \
     ot-asset/c/aot/qotrt_lib.cpp \
-    -o "$OUT" -lm -lpthread
+    -o "$OUT" -lm -lpthread $SSL_LIBS
 
 # --native 的运行时静态库（对位 Windows 的 qotrt/qotrt.lib）：打包进
 # qotc/runtime/，`qotc build --native` 的 exeResolveRt 由此解析。
+# 注：Linux 侧静态库只含运行时符号，OpenSSL 由最终链接显式带上（见上）。
 mkdir -p qotc/runtime
-g++ -std=c++17 -O2 -ffp-contract=off -Iqotc/include -I. \
+g++ -std=c++17 -O2 -ffp-contract=off -Iqotc/include -I. $SSL_CFLAGS \
     -c ot-asset/c/aot/qotrt_lib.cpp -o /tmp/qotrt_lib_sysv.o
 ar rcs qotc/runtime/libqotrt.a /tmp/qotrt_lib_sysv.o
 rm -f /tmp/qotrt_lib_sysv.o

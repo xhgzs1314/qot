@@ -1,0 +1,247 @@
+// ============================================================================
+// qotweb —— 纯 QOT 后端引擎门面
+// ----------------------------------------------------------------------------
+// 对外只暴露这几个动作：
+//   app_new(config)                 → app
+//   use(app, middleware)            → app
+//   route(app, method, pattern, h)  → app
+//   use_session(app)                → app
+//   use_static(app, root, prefix)   → app
+//   handle(app, req)                → res    纯分发，无任何 I/O
+//   start(app) / shutdown(app)      → boolean 只管理注入资源，不监听
+//
+// 边界铁律：
+//   * 本目录（engine/）不出现任何连接/字节流调用；网络只在 adapters/ 里；
+//   * handle 不读 stdin、不写 stdout（日志经 ctx.log 注入，缺省写 stderr）；
+//   * 请求态只存在于 ctx / session，app 上只有"表"与"配置"这类可重入结构。
+// ============================================================================
+
+// 依赖顺序：叶子模块先入，门面最后。
+// 注意：这里是整个引擎**唯一**的 require 汇聚点 —— qotc 的内联器按"路径字符串"
+// 去重，同一文件用不同相对拼写 require 会被当成两份（重复定义）。所以子模块
+// 之间不再互相 require，函数在同一编译单元内本就全局可见。
+require "./callable.qot";
+require "./response.qot";
+require "./json_body.qot";
+require "./request.qot";
+require "./context.qot";
+require "./errors.qot";
+require "./router.qot";
+require "./session.qot";
+require "./static_file.qot";
+require "./middleware.qot";
+
+// ---- 取配置项（app/config 可能为 null）----
+any_t func config_get(app, key, fallback) {
+    if (is_null(app)) {
+        return fallback;
+    }
+    var cfg = dict_get(app, "config");
+    if (is_null(cfg)) {
+        return fallback;
+    }
+    var v = dict_get(cfg, key);
+    if (is_null(v)) {
+        return fallback;
+    }
+    return v;
+}
+
+// ---- 新建 app ----
+any_t func app_new(config) {
+    var cfg = config;
+    if (is_null(cfg)) {
+        cfg = dict_new();
+    }
+    var app = dict_new();
+    dict_set(app, "config", cfg);
+    dict_set(app, "routes", arr_new());
+    dict_set(app, "middlewares", arr_new());
+    dict_set(app, "warnings", arr_new());
+    dict_set(app, "started", false);
+    dict_set(app, "session_store", dict_get(cfg, "session_store"));
+    dict_set(app, "stats", dict_new());
+    return app;
+}
+
+// ---- 注册中间件 ----
+any_t func use(app, mw) {
+    return attach(app, mw);
+}
+
+// ---- 注册路由 ----
+any_t func route(app, method, pattern, handler) {
+    return add(app, method, pattern, handler);
+}
+
+// ---- 注册静态文件中间件 ----
+any_t func use_static(app, root, prefix) {
+    return attach(app, mount(root, prefix));
+}
+
+// ---- 取（必要时构造）会话 store ----
+any_t func session_store(app) {
+    if (is_null(app)) {
+        return null;
+    }
+    var store = dict_get(app, "session_store");
+    if (is_null(store) == false) {
+        return store;
+    }
+    var scfg = config_get(app, "session", null);
+    if (is_null(scfg)) {
+        return null;
+    }
+    var dir = dict_get(scfg, "dir");
+    var secret = dict_get(scfg, "secret");
+    store = store_file(dir, secret, scfg);
+    dict_set(app, "session_store", store);
+    return store;
+}
+
+// ---- 安装会话中间件（store 由 config.session 派生或由 config.session_store 注入）----
+any_t func use_session(app) {
+    var store = session_store(app);
+    if (is_null(store)) {
+        return app;
+    }
+    return attach(app, middleware(store));
+}
+
+// ---- 构造规范化请求（适配器翻译层用）----
+any_t func request(fields) {
+    return create(fields);
+}
+
+// ---- 构造结构化错误响应（适配器在协议层出错时用）----
+any_t func error_response(status, code, message) {
+    return payload(status, code, message);
+}
+
+// ---- 异常值 → 可读字符串 ----
+string_t func describe_error(e) {
+    if (is_null(e)) {
+        return "null";
+    }
+    if (type_is(e, "string")) {
+        return e;
+    }
+    var out = "";
+    try {
+        out = json_encode(e);
+    } catch (e2) {
+        out = "";
+    }
+    if (str_empty(out) || out == "null") {
+        out = type_of(e);
+    }
+    return out;
+}
+
+// ---- 私有：响应规整（null / 非法结构 → 500）----
+any_t func _qw_normalize_response(app, ctx, res) {
+    if (is_null(res)) {
+        log_write(ctx, "error", "handler returned null", null);
+        return internal("handler returned no response");
+    }
+    if (is_dict(res) == false) {
+        log_write(ctx, "error", "handler returned non-dict response", null);
+        return internal("invalid response object");
+    }
+    if (is_null(dict_get(res, "status"))) {
+        dict_set(res, "status", 200);
+    }
+    if (is_null(dict_get(res, "headers"))) {
+        dict_set(res, "headers", dict_new());
+    }
+    return res;
+}
+
+// ---- 私有：统计（只增不改，可重入）----
+any_t func _qw_stat(app, key, delta) {
+    if (is_null(app)) {
+        return null;
+    }
+    var stats = dict_get(app, "stats");
+    if (is_null(stats)) {
+        stats = dict_new();
+        dict_set(app, "stats", stats);
+    }
+    var cur = dict_get(stats, key);
+    var n = 0;
+    if (is_null(cur) == false) {
+        n = to_num(cur);
+    }
+    dict_set(stats, key, n + delta);
+    return stats;
+}
+
+// ---- 纯分发入口：Request → Response ----
+any_t func handle(app, req) {
+    if (is_null(app)) {
+        return internal("app is null");
+    }
+    var the_req = req;
+    if (is_null(the_req)) {
+        the_req = create(null);
+    }
+    var ctx = build(app, the_req);
+    var res = null;
+    try {
+        res = run(app, ctx);
+    } catch (e) {
+        var detail = describe_error(e);
+        log_write(ctx, "error", "unhandled exception: " + detail, null);
+        res = internal("internal error");
+    }
+    res = _qw_normalize_response(app, ctx, res);
+    res = commit(ctx, res);
+    dict_set(ctx, "res", res);
+    _qw_stat(app, "handled", 1);
+    var status = to_num(dict_get(res, "status"));
+    if (status >= 500) {
+        _qw_stat(app, "failed", 1);
+    }
+    return res;
+}
+
+// ---- 启动：只初始化注入资源（会话目录等），不监听端口 ----
+boolean_t func start(app) {
+    if (is_null(app)) {
+        return false;
+    }
+    if (dict_get(app, "started") == true) {
+        return true;
+    }
+    var store = session_store(app);
+    if (is_null(store) == false) {
+        var dir = dict_get(store, "dir");
+        if (is_null(dir) == false) {
+            if (str_empty(strings(dir)) == false) {
+                dir_mkdirs(strings(dir));
+            }
+        }
+    }
+    var logf = config_get(app, "logger", QW_CONTEXT_DEFAULT_LOG);
+    var warnings = dict_get(app, "warnings");
+    if (is_null(warnings) == false) {
+        var i = 0;
+        var n = arr_len(warnings);
+        loop (i < n) {
+            call3(logf, "warn", strings(arr_get(warnings, i)), null);
+            i += 1;
+        }
+        arr_clear(warnings);
+    }
+    dict_set(app, "started", true);
+    return true;
+}
+
+// ---- 停止：释放注入资源（当前仅置状态，未来可关连接池/落盘）----
+boolean_t func shutdown(app) {
+    if (is_null(app)) {
+        return false;
+    }
+    dict_set(app, "started", false);
+    return true;
+}

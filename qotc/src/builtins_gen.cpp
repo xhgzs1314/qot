@@ -619,8 +619,16 @@ const GenBuiltin kGenBuiltins[] = {
     {"socket_udp_send", 4, "any|string|number|string", "number", false, 3, "socket_udp_send", "interp|native"},
     {"socket_udp_recv", 2, "any|number", "string", false, 1, "socket_udp_recv", "interp|native"},
     {"socket_select", 2, "any|number", "array", false, 1, "socket_select", "interp|native"},
+    {"tls_connect", 6, "string|number|string|boolean|number|string", "any", false, 5, "tls_connect", "interp|native"},
+    {"tls_upgrade", 5, "any|string|boolean|number|string", "boolean", false, 1, "tls_upgrade", "interp|native"},
+    {"tls_pending", 1, "any", "number", false, 3, "tls_pending", "interp|native"},
+    {"tls_peer_subject", 1, "any", "string", false, 1, "tls_peer_subject", "interp|native"},
+    {"tls_cipher", 1, "any", "string", false, 1, "tls_cipher", "interp|native"},
+    {"h2_huffman", 3, "any", "string", false, 1, "h2_huffman", "interp|native"},
+    {"tls_alpn", 1, "any", "string", false, 1, "tls_alpn", "interp|native"},
+    {"tls_last_error", 0, "any", "string", false, 1, "tls_last_error", "interp|native"},
 };
 
-const int kGenBuiltinCount = 615;
+const int kGenBuiltinCount = 623;
 
 }  // namespace qotc

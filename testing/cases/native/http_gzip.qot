@@ -1,0 +1,35 @@
+// ============================================================================
+// std/net 自动 gzip 解压钉
+// 规格：请求 Accept-Encoding: gzip；响应 Content-Encoding: gzip → 自动解压
+// ----------------------------------------------------------------------------
+// 夹具 testing/tools/http_gzip_srv.py 提供两条路径：
+//   /gz    → Content-Length + gzip
+//   /chunk → Transfer-Encoding: chunked + gzip（分帧 + 内容编码叠加）
+// ============================================================================
+
+require "../../../std/net.qot";
+
+var r = null;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    r = net##http_get("http://127.0.0.1:47304/gz");
+    if (r != null) {
+        ready = true;
+    } else {
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(r != null);                                   // true
+output(dict_get(r, "status"));                       // 200
+output(dict_get(r, "body"));                         // Hello gzip HTTP world!
+output(dict_get(dict_get(r, "headers"), "content-encoding"));  // gzip
+
+var r2 = net##http_get("http://127.0.0.1:47304/chunk");
+output(r2 != null);                                  // true
+output(dict_get(r2, "body"));                        // Hello gzip HTTP world!

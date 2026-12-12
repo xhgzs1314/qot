@@ -25,13 +25,19 @@ def main():
     os.makedirs(RT_DIR, exist_ok=True)
     ok = True
 
-    # 1) runtime 头
+    # 1) runtime 头（qot_aot_runtime.h + 它 #include 的 qot_tls.h）
     header = os.path.join(ROOT, 'ot-asset', 'c', 'aot', 'qot_aot_runtime.h')
     if not os.path.exists(header):
         print('[FAIL] 缺 runtime 头: %s' % header)
         return 1
     shutil.copyfile(header, os.path.join(RT_DIR, 'qot_aot_runtime.h'))
     print('header  -> qotc/runtime/qot_aot_runtime.h')
+    tls_header = os.path.join(ROOT, 'ot-asset', 'c', 'aot', 'qot_tls.h')
+    if not os.path.exists(tls_header):
+        print('[FAIL] 缺 TLS 后端头: %s' % tls_header)
+        return 1
+    shutil.copyfile(tls_header, os.path.join(RT_DIR, 'qot_tls.h'))
+    print('header  -> qotc/runtime/qot_tls.h')
 
     # 2) qotrt.lib（native 链接必需；缺则用 Python 管线现编一次）
     try:

@@ -105,6 +105,8 @@ CASES = ['p10_prim_str', 'p11_prim_num', 'p12_prim_arr', 'p13_prim_dict',
          'std_data', 'std_cli',
         # 【std.qrcode】纯 QOT 的 QR 生成器（无新内建，两侧同源码）
         'std_qrcode',
+        # 【标准库第三批】哈希 / 通用算法 / ZIP（纯 QOT，无内建依赖）
+        'std_crypto_hash', 'std_algo', 'std_codec_zip',
          # 【P1030-2】模块内前向互调（module 作用域注册 + inliner 函数前置）
          'mod_forward',
          # 【P1030-3 · CP-4】FFI v0（真实 C 库：msvcrt sqrt/strlen/atoi）
@@ -276,6 +278,18 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
     def test_std_qrcode_oracle(self):
         """std.qrcode：字节模式 / RS 交织 / 掩码罚分在 oracle 侧同果。"""
         self._check('std_qrcode')
+
+    def test_std_crypto_hash_oracle(self):
+        """std.crypto_hash：SHA-256/CRC32/Adler32 官方向量两侧同果。"""
+        self._check('std_crypto_hash')
+
+    def test_std_algo_oracle(self):
+        """std.algo：稳定排序 / 闭包 keyFn / 分组两侧同果。"""
+        self._check('std_algo')
+
+    def test_std_codec_zip_oracle(self):
+        """std.codec_zip：method=0 打包/解包内存闭环两侧同果。"""
+        self._check('std_codec_zip')
 
     def test_demo_csv_report_oracle(self):
         """CP-3 端到端验收的 oracle 对账（CSV→统计→报表）。"""

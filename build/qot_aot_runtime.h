@@ -125,24 +125,21 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
     }
     V16(const volatile V16 &o)
     {
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
     }
     V16 &operator=(const V16 &o)
     {
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *this;
     }
     V16 &operator=(const V16 &o) volatile
@@ -150,8 +147,7 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *const_cast<V16 *>(this);
     }
     // volatile 槽作右值的赋值（`g[10] = s47;` / `a[0] = s48;`）：
@@ -161,8 +157,7 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *this;
     }
     V16 &operator=(const volatile V16 &o) volatile
@@ -170,12 +165,28 @@ struct V16
         t = o.t;
         char *du = QRT_V16_U_BYTES(*this);
         const char *su = QRT_V16_U_BYTES(o);
-        for (int k = 0; k < 8; k++)
-            du[k] = su[k];
+        std::memcpy(du, su, 8);
         return *const_cast<V16 *>(this);
     }
 };
 #undef QRT_V16_U_BYTES
+// 裸档：避免 V16 拷贝赋值触发 IPA 内联；逐成员拷贝 t+u 与 V16 拷贝控制等价。
+#define QOTRT_V16_U_BYTES(v) \
+    (reinterpret_cast<char *>(const_cast<void *>( \
+         static_cast<const volatile void *>(&(v).u))))
+#define QOTRT_COPY_V16(dst, src) do { \
+    (dst).t = (src).t; \
+    std::memcpy(QOTRT_V16_U_BYTES(dst), \
+                (const char *)QOTRT_V16_U_BYTES(src), 8); \
+} while (0)
+
+
+// QOT 裸档直接赋值宏：绕过 qotrt_int/num/bool 的 IPA 内联放大（语义与构造器逐位一致）。
+#define QOTRT_SET_INT(dst, v) do { (dst).t = VT_INT; (dst).u.i = (long long)(v); } while (0)
+#define QOTRT_SET_NUM(dst, v) do { (dst).t = VT_NUM; (dst).u.d = (double)(v); } while (0)
+#define QOTRT_SET_BOOL(dst, v) do { (dst).t = VT_BOOL; (dst).u.d = (v) ? 1.0 : 0.0; } while (0)
+#define QOTRT_SET_NONE(dst) do { (dst).t = VT_NONE; (dst).u.p = nullptr; } while (0)
+#define QOTRT_SET_NULL(dst) do { (dst).t = VT_NULL; (dst).u.p = nullptr; } while (0)
 
 // ---------------------------------------------------------------- QStr（M-PERF 布局）
 // len/cap/s 语义不变；新增：hash 缓存（T-33 的 qotrt 版，VM StringBox 同能力）

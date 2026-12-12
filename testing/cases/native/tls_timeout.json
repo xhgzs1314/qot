@@ -1,0 +1,26 @@
+{
+ "name": "tls_timeout",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "{PY} testing/tools/tls_blackhole_srv.py 47450"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "true",
+   "true",
+   "true"
+  ]
+ },
+ "tags": [
+  "net",
+  "tls",
+  "p1"
+ ],
+ "note": "P1 TLS 握手超时钉（docs/QOT-HTTPS端点能力-规格与验收.md §7.2）：setup 起 testing/tools/tls_blackhole_srv.py（只 accept 不应答），tls_connect(timeout_ms=500) 必须在 500ms 预算内以 handshake: timeout 失败返回 null，且总耗时 < 3s（不挂起）。输出只钉布尔，不钉具体耗时数值（机器差异）。"
+}

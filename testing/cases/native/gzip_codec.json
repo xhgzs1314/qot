@@ -1,0 +1,25 @@
+{
+ "name": "gzip_codec",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "small match",
+   "big match",
+   "utf8 match",
+   "stored match",
+   "true"
+  ]
+ },
+ "tags": [
+  "net",
+  "gzip",
+  "p1"
+ ],
+ "note": "std/gzip.qot 纯 QOT inflate：testing/fixtures/gz/ 下 4 份确定性样本覆盖 stored / fixed / dynamic Huffman + LZ77 长匹配 + UTF-8 字节串，逐字节对账；bad.gz 截断 → CRC32/ISIZE 校验失败返回 null。"
+}

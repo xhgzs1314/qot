@@ -1,0 +1,229 @@
+// ============================================================================
+// qotweb / examples / hello —— 纯后端示例（JSON API + 表单 + 会话 + 文件）
+// ----------------------------------------------------------------------------
+// 运行（在仓库根目录）：
+//   qotc run qotweb/examples/hello/main.qot --port=18765 --duration-ms=5000
+// 说明：
+//   * --port          监听端口（缺省 8080）
+//   * --host          绑定地址（缺省 127.0.0.1）
+//   * --duration-ms   运行时长；0（缺省）= 长期运行，Ctrl+C 结束
+//   * 路由表见 qotweb/README.md
+// ============================================================================
+
+require "../../../std/cli.qot";
+require "../../engine/qotweb.qot";
+require "../../adapters/dev_http.qot";
+
+// ---- 私有：数据目录探测（兼容"仓库根目录运行"与"示例目录内运行"两种 cwd）----
+string_t func pick_data_dir() {
+    var from_root = "qotweb/examples/hello/data";
+    if (path_is_dir(from_root)) {
+        return from_root;
+    }
+    if (path_is_dir("data")) {
+        return "data";
+    }
+    return from_root;
+}
+
+// ---- 业务入口：装配中间件与路由，返回 app ----
+// 注意：handler 必须是闭包（QOT 的顶层函数不是一等值），所以这里全部写成
+// 工厂内的局部函数。
+any_t func build_hello_app(cfg, data_dir) {
+    var app = qotweb##app_new(cfg);
+    var boot_ms = time_now_ms();
+    var note_path = path_join(data_dir, "note.txt");
+
+    // ① 访问日志中间件：进入记开始时间，返回时记状态与耗时
+    any_t func mw_access_log(ctx, next) {
+        var t0 = context##now_ms(ctx);
+        var res = next();
+        var dt = context##now_ms(ctx) - t0;
+        var req = dict_get(ctx, "req");
+        context##log_write(ctx, "info", "request", &<
+            "method": dict_get(req, "method"),
+            "path": dict_get(req, "path"),
+            "status": dict_get(res, "status"),
+            "ms": dt,
+            "rid": dict_get(req, "request_id")
+        >&);
+        return res;
+    }
+
+    // ② GET / —— 欢迎信息（JSON）
+    any_t func h_root(ctx) {
+        var payload = dict_new();
+        dict_set(payload, "name", "qotweb");
+        dict_set(payload, "version", "0.1.0");
+        dict_set(payload, "welcome", "QOT backend engine is running");
+        dict_set(payload, "routes", arr_from(["/", "/hello", "/api/echo", "/counter", "/health", "/file"]));
+        return response##json(200, payload);
+    }
+
+    // ③ GET /hello?name= —— 展示 query 解析与中文百分号解码
+    any_t func h_hello(ctx) {
+        var req = dict_get(ctx, "req");
+        var q = json_body##parse_query(req);
+        var who = dict_get(q, "name");
+        if (is_null(who) || str_empty(strings(who))) {
+            who = "world";
+        }
+        var payload = dict_new();
+        dict_set(payload, "greeted", strings(who));
+        dict_set(payload, "query", q);
+        return response##json(200, payload);
+    }
+
+    // ④ POST /api/echo —— 回显 form + query + content-type
+    any_t func h_echo(ctx) {
+        var req = dict_get(ctx, "req");
+        var payload = dict_new();
+        dict_set(payload, "method", dict_get(req, "method"));
+        dict_set(payload, "content_type", json_body##content_type(req));
+        dict_set(payload, "form", request##form(req));
+        dict_set(payload, "query", json_body##parse_query(req));
+        dict_set(payload, "request_id", dict_get(req, "request_id"));
+        return response##json(200, payload);
+    }
+
+    // ⑤ GET /counter —— 会话计数（同一 cookie 连续请求累加）
+    any_t func h_counter(ctx) {
+        var n = session##bump(ctx, "counter", 1);
+        var payload = dict_new();
+        dict_set(payload, "counter", n);
+        var sess = dict_get(ctx, "session");
+        if (is_null(sess) == false) {
+            dict_set(payload, "session_id", dict_get(sess, "id"));
+            dict_set(payload, "is_new", dict_get(sess, "is_new"));
+        }
+        return response##json(200, payload);
+    }
+
+    // ⑥ GET /health —— 健康探针
+    any_t func h_health(ctx) {
+        var payload = dict_new();
+        dict_set(payload, "status", "ok");
+        dict_set(payload, "uptime_ms", time_now_ms() - boot_ms);
+        dict_set(payload, "engine", "qotweb");
+        dict_set(payload, "started", dict_get(app, "started"));
+        return response##json(200, payload);
+    }
+
+    // ⑦ GET /file —— 文件响应（核心只给路径，适配器读盘发送）
+    any_t func h_file(ctx) {
+        if (file_exists(note_path) == false) {
+            return errors##not_found("note.txt not found");
+        }
+        return response##file(200, note_path, "text/plain; charset=utf-8");
+    }
+
+    qotweb##use(app, mw_access_log);
+    qotweb##use_session(app);
+    qotweb##use_static(app, data_dir, "/static");
+
+    qotweb##route(app, "GET", "/", h_root);
+    qotweb##route(app, "GET", "/hello", h_hello);
+    qotweb##route(app, "POST", "/api/echo", h_echo);
+    qotweb##route(app, "GET", "/counter", h_counter);
+    qotweb##route(app, "GET", "/health", h_health);
+    qotweb##route(app, "GET", "/file", h_file);
+    return app;
+}
+
+// ---- 命令行 ----
+// 取值优先级：命令行 --flag > 环境变量 > 缺省值。
+// 之所以还要环境变量：`qotc run <src>` 目前不把多余参数透传给脚本
+// （未知选项直接报错），而 AOT 产出的 exe 又能收到 --flag。两条路径都支持。
+number_t func pick_number(flags, flag_key, env_key, fallback, allow_zero) {
+    var raw = null;
+    if (is_null(flags) == false) {
+        raw = dict_get(flags, flag_key);
+    }
+    if (is_null(raw)) {
+        var env_raw = env_get(env_key);
+        if (str_empty(env_raw) == false) {
+            raw = env_raw;
+        }
+    }
+    if (is_null(raw) == false) {
+        var v = str_to_int(strings(raw));
+        if (v > 0) {
+            return v;
+        }
+        if (v == 0 && allow_zero) {
+            return 0;
+        }
+    }
+    return fallback;
+}
+
+string_t func pick_string(flags, flag_key, env_key, fallback) {
+    var raw = null;
+    if (is_null(flags) == false) {
+        raw = dict_get(flags, flag_key);
+    }
+    if (is_null(raw)) {
+        var env_raw = env_get(env_key);
+        if (str_empty(env_raw) == false) {
+            raw = env_raw;
+        }
+    }
+    if (is_null(raw)) {
+        return fallback;
+    }
+    var v = strings(raw);
+    if (str_empty(v)) {
+        return fallback;
+    }
+    return v;
+}
+
+var argv = args_get();
+var parsed_args = cli##parse_flags(argv);
+var flags = dict_get(parsed_args, "flags");
+if (is_null(flags)) {
+    flags = dict_new();
+}
+
+var port = pick_number(flags, "port", "QOTWEB_PORT", 8080, false);
+var host = pick_string(flags, "host", "QOTWEB_HOST", "127.0.0.1");
+var duration = pick_number(flags, "duration-ms", "QOTWEB_DURATION_MS", 0, true);
+
+// ---- 配置：适配器参数 + 会话目录 ----
+var data_dir = pick_data_dir();
+var sess_dir = path_join(data_dir, "sessions");
+var cfg = dict_new();
+dict_set(cfg, "http_host", host);
+dict_set(cfg, "http_port", port);
+dict_set(cfg, "http_duration_ms", duration);
+dict_set(cfg, "http_max_body", 262144);
+dict_set(cfg, "http_max_head", 16384);
+dict_set(cfg, "http_max_conns", 32);
+dict_set(cfg, "http_idle_ms", 5000);
+var session_cfg = dict_new();
+dict_set(session_cfg, "dir", sess_dir);
+dict_set(session_cfg, "secret", "qotweb-dev-secret");
+dict_set(session_cfg, "secure", false);
+dict_set(cfg, "session", session_cfg);
+
+var app = build_hello_app(cfg, data_dir);
+
+// ---- 起服务 ----
+var stats = dev_http##serve(app, null);
+var served_ok = dict_get(stats, "ok") == true;
+if (served_ok == false) {
+    stderr_write("dev_http failed: " + strings(dict_get(stats, "error")) + "\n");
+}
+
+var summary = dict_new();
+dict_set(summary, "event", "qotweb.stop");
+dict_set(summary, "ok", served_ok);
+dict_set(summary, "error", dict_get(stats, "error"));
+dict_set(summary, "host", host);
+dict_set(summary, "port", port);
+dict_set(summary, "served", dict_get(stats, "served"));
+dict_set(summary, "bytes_out", dict_get(stats, "bytes_out"));
+dict_set(summary, "peak_conns", dict_get(stats, "peak_conns"));
+dict_set(summary, "errors", dict_get(stats, "errors"));
+dict_set(summary, "engine_stats", dict_get(app, "stats"));
+output(json_encode(summary));

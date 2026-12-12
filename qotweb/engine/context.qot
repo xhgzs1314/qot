@@ -1,0 +1,146 @@
+// ============================================================================
+// qotweb.engine.context —— 每请求上下文
+// ----------------------------------------------------------------------------
+// Context 固定字段：
+//   app        app 实例
+//   req        Request dict
+//   res        当前响应（未生成 null）
+//   session    Session 句柄（未启用 null）
+//   state      请求内共享 dict（中间件之间传递数据）
+//   config     app 配置快照（只读约定，非语言级强制）
+//   log        注入的日志函数 log(level, message, fields)
+//   now_ms     注入的当前时间函数 now_ms() -> number
+//   request_id 与 req.request_id 一致
+//
+// 引擎核心不得持有全局可变请求状态：一切请求态都挂在 ctx / session 上。
+// ============================================================================
+
+// ---- 缺省日志器：写 stderr，形状 "[level] message {fields}" ----
+any_t func default_logger() {
+    any_t func ctx_emit(level, message, fields) {
+        var line = "[" + strings(level) + "] " + strings(message);
+        if (is_null(fields) == false) {
+            var extra = "";
+            try {
+                extra = json_encode(fields);
+            } catch (e) {
+                extra = "";
+            }
+            if (str_empty(extra) == false && extra != "null") {
+                line = line + " " + extra;
+            }
+        }
+        stderr_write(line + "\n");
+        return null;
+    }
+    return ctx_emit;
+}
+
+// ---- 缺省时钟：毫秒 ----
+any_t func default_clock() {
+    number_t func ctx_tick() {
+        return time_now_ms();
+    }
+    return ctx_tick;
+}
+
+var QW_CONTEXT_DEFAULT_LOG = default_logger();
+var QW_CONTEXT_DEFAULT_CLOCK = default_clock();
+
+// ---- 私有：app 配置 dict 快照（缺失给空字典）----
+any_t func _ctx_app_config(app) {
+    if (is_null(app)) {
+        return dict_new();
+    }
+    var cfg = dict_get(app, "config");
+    if (is_null(cfg)) {
+        return dict_new();
+    }
+    return cfg;
+}
+
+// ---- 私有：取 app 配置里的一项 ----
+any_t func _ctx_cfg(app, key) {
+    var cfg = _ctx_app_config(app);
+    return dict_get(cfg, key);
+}
+
+// ---- 构造上下文 ----
+any_t func build(app, req) {
+    var ctx = dict_new();
+    dict_set(ctx, "app", app);
+    dict_set(ctx, "req", req);
+    dict_set(ctx, "res", null);
+    dict_set(ctx, "session", null);
+    dict_set(ctx, "state", dict_new());
+    dict_set(ctx, "config", _ctx_app_config(app));
+
+    var logf = _ctx_cfg(app, "logger");
+    if (is_null(logf)) {
+        logf = QW_CONTEXT_DEFAULT_LOG;
+    }
+    dict_set(ctx, "log", logf);
+
+    var clockf = _ctx_cfg(app, "now_ms");
+    if (is_null(clockf)) {
+        clockf = QW_CONTEXT_DEFAULT_CLOCK;
+    }
+    dict_set(ctx, "now_ms", clockf);
+
+    var rid = "";
+    if (is_null(req) == false) {
+        rid = strings(dict_get(req, "request_id"));
+    }
+    dict_set(ctx, "request_id", rid);
+    return ctx;
+}
+
+// ---- 记一条日志 ----
+any_t func log_write(ctx, level, message, fields) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var f = dict_get(ctx, "log");
+    if (is_null(f)) {
+        return null;
+    }
+    call3(f, level, message, fields);
+    return null;
+}
+
+// ---- 取当前毫秒 ----
+number_t func now_ms(ctx) {
+    if (is_null(ctx)) {
+        return time_now_ms();
+    }
+    var f = dict_get(ctx, "now_ms");
+    if (is_null(f)) {
+        return time_now_ms();
+    }
+    return to_num(call0(f));
+}
+
+// ---- 请求内共享状态 ----
+any_t func state_get(ctx, key) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var st = dict_get(ctx, "state");
+    if (is_null(st)) {
+        return null;
+    }
+    return dict_get(st, key);
+}
+
+any_t func state_set(ctx, key, value) {
+    if (is_null(ctx)) {
+        return value;
+    }
+    var st = dict_get(ctx, "state");
+    if (is_null(st)) {
+        st = dict_new();
+        dict_set(ctx, "state", st);
+    }
+    dict_set(st, key, value);
+    return value;
+}

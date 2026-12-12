@@ -1,0 +1,369 @@
+// ============================================================================
+// qotweb.engine.session —— Session 抽象 + 文件 store
+// ----------------------------------------------------------------------------
+// 核心只依赖 store 的四个动作（由 store dict 里的闭包提供）：
+//     load(id)        -> dict | null
+//     save(id, data)  -> boolean
+//     destroy(id)     -> boolean
+//     cookie_name     -> string（store 字段）
+// 引擎自己不认"文件"这个词：文件 store 只是当前唯一实现，换成内存/远端 KV
+// 时只需再给一个同形 dict，session 的语义不变。
+//
+// 首期文件 store 的明确限制（设计如此，不是缺陷）：
+//   * cookie 值不签名、不加密 —— 本地/开发用途；
+//   * 不做分布式一致性、不做并发锁；
+//   * 会话 id = sha256(secret + 时间 + 进程内序号) 的前 32 个 hex 字符。
+// ============================================================================
+
+require "../../std/crypto_hash.qot";
+
+// 进程内会话序号（保证同毫秒内 id 不同）
+var QW_SESSION_SEQ = 0;
+
+// ---- id 合法性（32 位小写 hex，兼防路径穿越）----
+boolean_t func valid_id(id) {
+    if (is_null(id)) {
+        return false;
+    }
+    var s = strings(id);
+    if (str_len(s) != 32) {
+        return false;
+    }
+    var i = 0;
+    loop (i < 32) {
+        var ch = str_slice(s, i, i + 1);
+        if (str_contains("0123456789abcdef", ch) == false) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// ---- 文件 store：dir 为会话目录，secret 为 id 派生材料 ----
+any_t func store_file(dir, secret, opts) {
+    var cfg = opts;
+    if (is_null(cfg)) {
+        cfg = dict_new();
+    }
+    var base = "";
+    if (is_null(dir) == false) {
+        base = strings(dir);
+    }
+    var key = "";
+    if (is_null(secret) == false) {
+        key = strings(secret);
+    }
+    var sid_cookie = "qot_sid";
+    var given_name = dict_get(cfg, "cookie_name");
+    if (is_null(given_name) == false) {
+        if (str_empty(strings(given_name)) == false) {
+            sid_cookie = strings(given_name);
+        }
+    }
+    var secure = false;
+    if (dict_get(cfg, "secure") == true) {
+        secure = true;
+    }
+    // 目录惰性创建：store 一建好就保证可写（失败时 save 自然返回 false）
+    if (str_empty(base) == false) {
+        dir_mkdirs(base);
+    }
+
+    var store = dict_new();
+    dict_set(store, "kind", "file");
+    dict_set(store, "dir", base);
+    dict_set(store, "secret", key);
+    dict_set(store, "cookie_name", sid_cookie);
+    dict_set(store, "secure", secure);
+
+    var dir_local = base;
+
+    any_t func st_load(id) {
+        if (valid_id(id) == false) {
+            return null;
+        }
+        var path = path_join(dir_local, strings(id) + ".json");
+        if (file_exists(path) == false) {
+            return null;
+        }
+        var h = file_open(path, "r");
+        if (is_null(h)) {
+            return null;
+        }
+        var raw = file_read_all(h);
+        file_close(h);
+        var value = null;
+        try {
+            value = json_decode(raw);
+        } catch (e) {
+            value = null;
+        }
+        if (is_dict(value) == false) {
+            return null;
+        }
+        return value;
+    }
+
+    any_t func st_save(id, data) {
+        if (valid_id(id) == false) {
+            return false;
+        }
+        var payload = "{}";
+        try {
+            payload = json_encode(data);
+        } catch (e) {
+            payload = "{}";
+        }
+        var path = path_join(dir_local, strings(id) + ".json");
+        var h = file_open(path, "w");
+        if (is_null(h)) {
+            return false;
+        }
+        file_write(h, payload);
+        return file_close(h);
+    }
+
+    any_t func st_drop(id) {
+        if (valid_id(id) == false) {
+            return false;
+        }
+        var path = path_join(dir_local, strings(id) + ".json");
+        if (file_exists(path) == false) {
+            return false;
+        }
+        return file_remove(path);
+    }
+
+    dict_set(store, "load", st_load);
+    dict_set(store, "save", st_save);
+    dict_set(store, "destroy", st_drop);
+    return store;
+}
+
+// ---- store 接口薄包装（保持"核心只依赖接口"）----
+any_t func load(store, id) {
+    if (is_null(store)) {
+        return null;
+    }
+    var f = dict_get(store, "load");
+    if (is_null(f)) {
+        return null;
+    }
+    return call1(f, id);
+}
+
+boolean_t func save(store, id, data) {
+    if (is_null(store)) {
+        return false;
+    }
+    var f = dict_get(store, "save");
+    if (is_null(f)) {
+        return false;
+    }
+    return call2(f, id, data) == true;
+}
+
+boolean_t func destroy_id(store, id) {
+    if (is_null(store)) {
+        return false;
+    }
+    var f = dict_get(store, "destroy");
+    if (is_null(f)) {
+        return false;
+    }
+    return call1(f, id) == true;
+}
+
+string_t func cookie_name(store) {
+    if (is_null(store)) {
+        return "qot_sid";
+    }
+    var v = dict_get(store, "cookie_name");
+    if (is_null(v)) {
+        return "qot_sid";
+    }
+    return strings(v);
+}
+
+// ---- 新会话 id：sha256(secret + 材料) 前 32 hex ----
+string_t func id_new(store) {
+    var secret_value = "";
+    if (is_null(store) == false) {
+        var s = dict_get(store, "secret");
+        if (is_null(s) == false) {
+            secret_value = strings(s);
+        }
+    }
+    QW_SESSION_SEQ = QW_SESSION_SEQ + 1;
+    var material = int_to_str(time_now_ms()) + ":" + int_to_str(QW_SESSION_SEQ)
+        + ":" + int_to_str(time_now_us());
+    var digest = sha256(secret_value + "|" + material);
+    return str_slice(digest, 0, 32);
+}
+
+// ---- 打开（或新建）会话，挂到 ctx.session ----
+any_t func open(ctx, store) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var req = dict_get(ctx, "req");
+    var cookies = null;
+    if (is_null(req) == false) {
+        cookies = dict_get(req, "cookies");
+    }
+    var raw = null;
+    if (is_null(cookies) == false) {
+        raw = dict_get(cookies, cookie_name(store));
+    }
+    var sid = "";
+    if (is_null(raw) == false) {
+        sid = strings(raw);
+    }
+    var data = null;
+    var is_new = true;
+    if (valid_id(sid)) {
+        data = load(store, sid);
+        if (is_null(data) == false) {
+            is_new = false;
+        }
+    }
+    if (is_new) {
+        sid = id_new(store);
+        data = dict_new();
+    }
+    var sess = dict_new();
+    dict_set(sess, "id", sid);
+    dict_set(sess, "data", data);
+    dict_set(sess, "store", store);
+    dict_set(sess, "is_new", is_new);
+    dict_set(sess, "dirty", is_new);
+    dict_set(sess, "committed", false);
+    dict_set(ctx, "session", sess);
+    return sess;
+}
+
+// ---- 读会话数据 ----
+any_t func read(ctx, key) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var sess = dict_get(ctx, "session");
+    if (is_null(sess)) {
+        return null;
+    }
+    var data = dict_get(sess, "data");
+    if (is_null(data)) {
+        return null;
+    }
+    return dict_get(data, key);
+}
+
+// ---- 写会话数据（标记 dirty，commit 时落盘）----
+any_t func write(ctx, key, value) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var sess = dict_get(ctx, "session");
+    if (is_null(sess)) {
+        return null;
+    }
+    var data = dict_get(sess, "data");
+    if (is_null(data)) {
+        data = dict_new();
+        dict_set(sess, "data", data);
+    }
+    dict_set(data, key, value);
+    dict_set(sess, "dirty", true);
+    return value;
+}
+
+// ---- 数值累加（计数器场景的便利函数）----
+number_t func bump(ctx, key, delta) {
+    var cur = read(ctx, key);
+    var n = 0;
+    if (is_null(cur) == false) {
+        n = to_num(cur);
+    }
+    n = n + delta;
+    write(ctx, key, n);
+    return n;
+}
+
+any_t func clear(ctx) {
+    if (is_null(ctx)) {
+        return null;
+    }
+    var sess = dict_get(ctx, "session");
+    if (is_null(sess)) {
+        return null;
+    }
+    dict_set(sess, "data", dict_new());
+    dict_set(sess, "dirty", true);
+    return sess;
+}
+
+// ---- 销毁会话（删后端数据，并让浏览器立刻过期）----
+boolean_t func destroy(ctx) {
+    if (is_null(ctx)) {
+        return false;
+    }
+    var sess = dict_get(ctx, "session");
+    if (is_null(sess)) {
+        return false;
+    }
+    var ok = destroy_id(dict_get(sess, "store"), dict_get(sess, "id"));
+    var res = dict_get(ctx, "res");
+    if (is_null(res) == false) {
+        var expired = cookie_name(dict_get(sess, "store")) + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+        set_header(res, "Set-Cookie", expired);
+    }
+    dict_set(sess, "committed", true);
+    dict_set(sess, "dirty", false);
+    return ok;
+}
+
+// ---- Set-Cookie 值 ----
+string_t func cookie_value(store, id) {
+    var name = cookie_name(store);
+    var value = name + "=" + strings(id) + "; Path=/; HttpOnly; SameSite=Lax";
+    if (is_null(store) == false) {
+        if (dict_get(store, "secure") == true) {
+            value = value + "; Secure";
+        }
+    }
+    return value;
+}
+
+// ---- 提交：写数据 + 下发/更新 cookie（幂等）----
+any_t func commit(ctx, res) {
+    if (is_null(ctx) == false) {
+        var sess = dict_get(ctx, "session");
+        if (is_null(sess) == false && is_null(res) == false) {
+            if (dict_get(sess, "committed") == true) {
+                return res;
+            }
+            var store = dict_get(sess, "store");
+            var sid = dict_get(sess, "id");
+            var dirty = dict_get(sess, "dirty") == true;
+            var is_new = dict_get(sess, "is_new") == true;
+            if (dirty || is_new) {
+                save(store, sid, dict_get(sess, "data"));
+                dict_set(sess, "dirty", false);
+                set_header(res, "Set-Cookie", cookie_value(store, sid));
+            }
+            dict_set(sess, "committed", true);
+        }
+    }
+    return res;
+}
+
+// ---- 会话中间件：进入时打开，返回时提交 ----
+any_t func middleware(store) {
+    any_t func sess_mw(ctx, next) {
+        open(ctx, store);
+        var res = call0(next);
+        return commit(ctx, res);
+    }
+    return sess_mw;
+}

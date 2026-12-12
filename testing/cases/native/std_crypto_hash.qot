@@ -1,0 +1,19 @@
+// std.crypto_hash 差分：SHA-256 官方向量 + 多块/UTF-8/原始字节 + CRC32/Adler32
+require "../../../std/crypto_hash.qot";
+
+output(crypto_hash##sha256(""));
+output(crypto_hash##sha256("abc"));
+output(crypto_hash##sha256("hello world"));
+output(crypto_hash##sha256("The quick brown fox jumps over the lazy dog"));
+output(crypto_hash##sha256(str_repeat("A", 1000)));
+output(crypto_hash##sha256(bytes_from_hex("000102030405060708090a0b0c0d0e0f")));
+
+var dg = crypto_hash##sha256_bytes("abc");
+output(arr_len(dg));
+output(dg[0]);
+output(dg[31]);
+
+output(num_to_str(crypto_hash##crc32("123456789")));
+output(num_to_str(crypto_hash##adler32("Wikipedia")));
+output(num_to_str(crypto_hash##crc32("")));
+output(num_to_str(crypto_hash##adler32("")));

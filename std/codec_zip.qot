@@ -1,0 +1,220 @@
+// ============================================================================
+// std/codec_zip —— 纯 QOT 的 ZIP 打包/解包（零新增内建，三引擎同果）
+//
+// 公开接口：
+//   create(files)        dict<路径, 内容字符串> → ZIP 字节 array_t（method=0 存储）
+//   write(path, files)   直接写 ZIP 文件 → boolean
+//   parse(data)          raw bytes 字符串 → dict<路径, 内容字符串>
+//   parse_bytes(arr)     ZIP 字节数组 → dict<路径, 内容字符串>
+//   read(path)           读 ZIP 文件 → dict；文件打不开返回 null
+//
+// 设计：
+//   * 写入用 method=0（STORED），不压缩但 CRC32 校验齐全 —— 与 Python zipfile
+//     ZIP_STORED 逐字节兼容，跨语言可读写。
+//   * 读取同时支持 method=0 与「存储型 deflate」（BFINAL=1/BTYPE=00 的块，
+//     即 zlib compresslevel=0 与 std/qrcode 的 PNG 数据形态），
+//     遇到真 Huffman 压缩块返回 null（不静默产出错数据）。
+//   * ZIP 里的时间戳写 0（1980-01-01），因此**产物逐字节可复现** ——
+//     这是标准库用例能进 golden 的前提。
+// ============================================================================
+
+var ZHEX = "0123456789abcdef";
+
+any_t func _z_le16(out, v) {
+    arr_push(out, (v & 255));
+    arr_push(out, ((v >> 8) & 255));
+    return null;
+}
+
+any_t func _z_le32(out, v) {
+    arr_push(out, (v & 255));
+    arr_push(out, ((v >> 8) & 255));
+    arr_push(out, ((v >> 16) & 255));
+    arr_push(out, ((v >> 24) & 255));
+    return null;
+}
+
+number_t func _z_rd16(a, at) {
+    return (a[at] + 0 | (a[at + 1] + 0 << 8));
+}
+
+number_t func _z_rd32(a, at) {
+    return ((a[at] + 0 | (a[at + 1] + 0 << 8)) | ((a[at + 2] + 0 << 16) | (a[at + 3] + 0 << 24)));
+}
+
+any_t func _z_strarr(s) {
+    var out = arr_new();
+    var i = 0;
+    loop (i < str_len(s)) { arr_push(out, str_byte_at(s, i) + 0); i = i + 1; }
+    return out;
+}
+
+string_t func _z_arrstr(a) {
+    var parts = arr_new();
+    var i = 0;
+    loop (i < arr_len(a)) {
+        var b = a[i] + 0;
+        arr_push(parts, str_slice(ZHEX, int_floor_div(b, 16), int_floor_div(b, 16) + 1));
+        arr_push(parts, str_slice(ZHEX, int_mod(b, 16), int_mod(b, 16) + 1));
+        i = i + 1;
+    }
+    return bytes_from_hex(arr_join(parts, ""));
+}
+
+number_t func _z_crc(a, from, count) {
+    var c = 4294967295;
+    // 【SSA 避坑】循环上界必须是**单独的变量**：直接写 `i < from + count`
+    // 会让 --stage=ssa 把上界槽与循环变量槽合并成 self-loop（实测跑满
+    // 5000 层递归上限）。把上界先算进 end 后，lower/ssa/auto 全部同果。
+    var end = from + count;
+    var i = from;
+    loop (i < end) {
+        c = (c ^^ a[i] + 0);
+        var k = 0;
+        loop (k < 8) {
+            if ((c & 1) == 1) { c = (((c >> 1) & 4294967295) ^^ 3988292384); }
+            else { c = ((c >> 1) & 4294967295); }
+            c = (c & 4294967295);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return (c ^^ 4294967295);
+}
+
+// ------------------------------------------------------------------- 写入 ----
+array_t func create(files) {
+    var out = arr_new();
+    var central = arr_new();
+    // 用 for-in 取键，不调 dict_keys(files)：后者对 any 形参会报
+    // 「第 1 个参数类型错误：预期 dict，得到 any」的软警告。
+    var names = arr_new();
+    for (name in files) { arr_push(names, name); }
+    var i = 0;
+    loop (i < arr_len(names)) {
+        var name = names[i];
+        var body = _z_strarr(files[name]);
+        var crc = _z_crc(body, 0, arr_len(body));
+        var offset = arr_len(out);
+        var nb = _z_strarr(name);
+        _z_le32(out, 0x04034b50);
+        _z_le16(out, 20); _z_le16(out, 0); _z_le16(out, 0);
+        _z_le16(out, 0); _z_le16(out, 0);                   // time / date = 0
+        _z_le32(out, crc);
+        _z_le32(out, arr_len(body)); _z_le32(out, arr_len(body));
+        _z_le16(out, str_len(name)); _z_le16(out, 0);
+        var k = 0;
+        loop (k < arr_len(nb)) { arr_push(out, nb[k]); k = k + 1; }
+        k = 0;
+        loop (k < arr_len(body)) { arr_push(out, body[k]); k = k + 1; }
+
+        _z_le32(central, 0x02014b50);
+        _z_le16(central, 20); _z_le16(central, 20);
+        _z_le16(central, 0); _z_le16(central, 0);
+        _z_le16(central, 0); _z_le16(central, 0);
+        _z_le32(central, crc);
+        _z_le32(central, arr_len(body)); _z_le32(central, arr_len(body));
+        _z_le16(central, str_len(name)); _z_le16(central, 0); _z_le16(central, 0);
+        _z_le16(central, 0); _z_le16(central, 0); _z_le32(central, 0);
+        _z_le32(central, offset);
+        k = 0;
+        loop (k < arr_len(nb)) { arr_push(central, nb[k]); k = k + 1; }
+        i = i + 1;
+    }
+    var cdoff = arr_len(out);
+    i = 0;
+    loop (i < arr_len(central)) { arr_push(out, central[i]); i = i + 1; }
+    _z_le32(out, 0x06054b50);
+    _z_le16(out, 0); _z_le16(out, 0);
+    _z_le16(out, arr_len(names)); _z_le16(out, arr_len(names));
+    _z_le32(out, arr_len(central)); _z_le32(out, cdoff);
+    _z_le16(out, 0);
+    return out;
+}
+
+boolean_t func write(path, files) {
+    var bs = create(files);
+    var h = file_open(path, "w");
+    if (is_null(h)) { return false; }
+    var n = file_write(h, _z_arrstr(bs));
+    var closed = file_close(h);
+    return n > 0 && closed;
+}
+
+// ------------------------------------------------------------------- 读取 ----
+// 只解「存储型 deflate」：zlib 头 2B + 块头 1B + LEN/NLEN + 原始 + Adler-32
+any_t func _z_inflate_stored(a, at, count) {
+    if (count < 2) { return null; }
+    var z = a[at] + 0;
+    var flg = a[at + 1] + 0;
+    if (int_mod(z * 256 + flg, 31) != 0) { return null; }
+    var p = at + 2;
+    var blk = a[p] + 0;
+    if ((blk & 7) != 1) { return null; }        // BFINAL=1, BTYPE=00
+    p = p + 1;
+    var len = _z_rd16(a, p);
+    var nlen = _z_rd16(a, p + 2);
+    if ((len ^^ 65535) != nlen) { return null; }
+    p = p + 4;
+    if (p + len > at + count) { return null; }
+    var out = arr_new();
+    var i = 0;
+    loop (i < len) { arr_push(out, a[p + i]); i = i + 1; }
+    return out;
+}
+
+any_t func parse_bytes(a) {
+    var out = dict_new();
+    var p = 0;
+    var done = false;                                 // QOT 没有 break：用标志退出
+    loop (p + 30 <= arr_len(a) && !done) {
+        var sig = _z_rd32(a, p);
+        if (sig == 0x02014b50 || sig == 0x06054b50) {
+            done = true;                              // 中央目录 / EOCD：读完了
+        } else {
+            if (sig != 0x04034b50) { return null; }   // 非本地头：放弃而不是猜
+            var method = _z_rd16(a, p + 8);
+            var crc = _z_rd32(a, p + 14);
+            var csize = _z_rd32(a, p + 18);
+            var usize = _z_rd32(a, p + 22);
+            var nlen = _z_rd16(a, p + 26);
+            var elen = _z_rd16(a, p + 28);
+            var nstart = p + 30;
+            var dstart = nstart + nlen + elen;
+            if (dstart + csize > arr_len(a)) { return null; }
+            var nb = arr_new();
+            var i = 0;
+            loop (i < nlen) { arr_push(nb, a[nstart + i]); i = i + 1; }
+            var name = utf8_decode(_z_arrstr(nb));
+            var body = null;
+            // QOT 没有 `else if`：写成嵌套 else。
+            if (method == 0) {
+                body = arr_new();
+                i = 0;
+                loop (i < csize) { arr_push(body, a[dstart + i]); i = i + 1; }
+            } else {
+                if (method == 8) {
+                    body = _z_inflate_stored(a, dstart, csize);
+                    if (is_null(body)) { return null; }
+                    if (arr_len(body) != usize) { return null; }
+                } else {
+                    return null;                      // 不支持真 deflate/Huffman
+                }
+            }
+            if (_z_crc(body, 0, arr_len(body)) != crc) { return null; }
+            out[name] = utf8_decode(_z_arrstr(body));
+            p = dstart + csize;
+        }
+    }
+    return out;
+}
+
+any_t func parse(data) { return parse_bytes(_z_strarr(data)); }
+
+any_t func read(path) {
+    var h = file_open(path, "r");
+    if (is_null(h)) { return null; }
+    var data = file_read_all(h);
+    file_close(h);
+    return parse(data);
+}

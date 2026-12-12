@@ -6,7 +6,8 @@ set OUT=qotc\qotc.exe
 set GUIOBJ=qotc\runtime\gui_qotgui_abi.o qotc\runtime\gui_modern_window.o qotc\runtime\gui_renderer.o qotc\runtime\gui_qotrt_gui.o
 set GUILIB=-ld2d1 -ldwrite -lole32 -luuid -lcomctl32 -limm32 -lgdi32 -luser32 -ld3d11 -ldxgi -ldwmapi -lwindowscodecs -lshell32
 
-g++ -std=c++17 -O2 -static -ffp-contract=off -Wall -Wextra -Iqotc\include -I. %SRC% %S4SRC% qotc\runtime\qotrt.lib %GUIOBJ% -lws2_32 %GUILIB% -o %OUT%
+rem -lsecur32 -lcrypt32：TLS 客户端走 SChannel（SSPI + 证书链/策略），见 qot_tls.h
+g++ -std=c++17 -O2 -static -ffp-contract=off -Wall -Wextra -Iqotc\include -I. %SRC% %S4SRC% qotc\runtime\qotrt.lib %GUIOBJ% -lws2_32 -lsecur32 -lcrypt32 %GUILIB% -o %OUT%
 if errorlevel 1 (
   echo [FAIL] qotc build
   exit /b 1

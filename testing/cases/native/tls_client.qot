@@ -1,0 +1,197 @@
+// ============================================================================
+// TLS 客户端端点钉（P1）
+// 规格：docs/QOT-HTTPS端点能力-规格与验收.md §7.2
+// ----------------------------------------------------------------------------
+// 正路径靠 setup 钩子起本地 openssl s_server（测试证书见 testing/fixtures/tls/，
+// 仅测试用途，私钥禁止用于生产）。服务器启动有窗口 → 连接失败重试（≤5s）。
+// 输出只打印状态码/布尔/短诊断标志，不打印平台相关的错误原文：
+// SChannel 与 OpenSSL 的文案不同，钉的是契约而非措辞。
+// ============================================================================
+
+require "../../../std/net.qot";
+
+// 私有：在 47443 上完成一次 TLS GET（正确 CA + localhost），失败重试等服务器起。
+// caf 由调用方给绝对/相对路径；strings() 只为满足语义检查的静态类型。
+any_t func tls_probe(caf) {
+    var h = null;
+    var tries = 0;
+    var ready = false;
+    loop (ready == false) {
+        h = tls_connect("127.0.0.1", 47443, "localhost", true, 10000, strings(caf));
+        if (h != null) {
+            ready = true;
+        } else {
+            tries = tries + 1;
+            if (tries >= 25) {
+                ready = true;   // 上限 5s：让用例以确定性失败收场，不挂起套件
+            } else {
+                time_sleep_ms(200);
+            }
+        }
+    }
+    if (h == null) {
+        return null;
+    }
+    var req = "GET / HTTP/1.0\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n";
+    if (socket_send_all(h, req) < 0) {
+        socket_close(h);
+        return null;
+    }
+    var buf = "";
+    var reading = true;
+    loop (reading) {
+        var chunk = socket_recv(h, 4096);
+        if (str_empty(chunk)) {
+            reading = false;
+        } else {
+            buf = buf + chunk;
+        }
+    }
+    var subj = tls_peer_subject(h);
+    var ciph = tls_cipher(h);
+    var pend = tls_pending(h);
+    socket_close(h);
+    // 句柄关闭后诊断接口必须安全返回哨兵（跨引擎同口径）
+    var pend2 = tls_pending(h);
+    var subj2 = tls_peer_subject(h);
+    var out = dict_new();
+    dict_set(out, "body", buf);
+    dict_set(out, "subject", subj);
+    dict_set(out, "cipher", ciph);
+    dict_set(out, "pending", pend);
+    dict_set(out, "pending_after_close", pend2);
+    dict_set(out, "subject_after_close", subj2);
+    return out;
+}
+
+// ============================================================================
+// 1) url_parse：scheme 归一/默认端口/scheme 白名单/端口越界
+// ============================================================================
+var u1 = net##url_parse("https://example.com/a/b?q=1");
+output(dict_get(u1, "scheme"));                     // https
+output(dict_get(u1, "port"));                       // 443
+output(dict_get(u1, "path"));                       // /a/b?q=1
+var u2 = net##url_parse("HTTPS://Example.COM/x");
+output(dict_get(u2, "scheme"));                     // https（ASCII 小写归一）
+output(dict_get(u2, "host"));                       // Example.COM（host 不做归一）
+var u3 = net##url_parse("http://example.com");
+output(dict_get(u3, "port"));                       // 80
+output(dict_get(u3, "path"));                       // /
+var u4 = net##url_parse("ftp://example.com/");
+output(u4 == null);                                 // true（scheme 白名单）
+var u5 = net##url_parse("https://example.com:70000/");
+output(u5 == null);                                 // true（端口越界）
+var u6 = net##url_parse("https:///nohost");
+output(u6 == null);                                 // true（空主机）
+
+// ============================================================================
+// 2) 本地 TLS 正路径：正确 CA + localhost → 握手成功 + HTTP 200 + 诊断可用
+// ============================================================================
+var r = tls_probe("testing/fixtures/tls/ca.crt");
+output(r != null);                                  // true
+if (r != null) {
+    var body = dict_get(r, "body");
+    output(str_find(body, " 200 ", 0) > 0);         // true（状态行 HTTP/1.0 200 ok）
+    output(str_len(body) > 0);                      // true
+    output(str_find(dict_get(r, "subject"), "localhost", 0) >= 0);  // true
+    output(str_len(dict_get(r, "cipher")) > 0);     // true（协议/套件描述非空）
+    output(dict_get(r, "pending"));                 // 0（读到 EOF 后无残留明文）
+    output(dict_get(r, "pending_after_close"));     // 0（坏句柄哨兵）
+    output(str_len(dict_get(r, "subject_after_close")));  // 0（坏句柄 → ""）
+}
+
+// ============================================================================
+// 3) 负路径：fail-closed（绝不返回明文连接，也绝不降级）
+// ============================================================================
+// 3.1 自签服务 + 空 ca_file → 链校验失败
+var bad1 = tls_connect("127.0.0.1", 47443, "localhost", true, 10000, "");
+output(bad1 == null);                               // true
+var e1 = tls_last_error();
+output(str_find(e1, "verify", 0) == 0);             // true（stage = verify）
+
+// 3.2 证书主机名不匹配（servername 用了证书里没有的名字）
+var bad2 = tls_connect("127.0.0.1", 47443, "wrong.example", true, 10000,
+                       "testing/fixtures/tls/ca.crt");
+output(bad2 == null);                               // true
+var e2 = tls_last_error();
+output(str_find(e2, "hostname", 0) >= 0);           // true
+
+// 3.3 IP SAN 校验：servername 用 127.0.0.1（证书含 IP SAN）→ 应成功
+var ipok = tls_connect("127.0.0.1", 47443, "127.0.0.1", true, 10000,
+                       "testing/fixtures/tls/ca.crt");
+output(ipok != null);                               // true
+if (ipok != null) {
+    socket_close(ipok);
+}
+
+// 3.4 连接被拒绝（回环保留端口）
+var bad3 = tls_connect("127.0.0.1", 1, "localhost", true, 10000, "");
+output(bad3 == null);                               // true
+var e3 = tls_last_error();
+output(str_find(e3, "tcp", 0) == 0);                // true（stage = tcp）
+
+// 3.5 verify=false 只允许测试/本地 mock（生产评审必须拒绝）
+var nv = tls_connect("127.0.0.1", 47443, "localhost", false, 10000, "");
+output(nv != null);                                 // true（仅测试路径）
+if (nv != null) {
+    socket_close(nv);
+}
+
+// ============================================================================
+// 4) tls_upgrade：在已 connect 的明文句柄上升级，之后 socket_* 自动走 TLS
+// ============================================================================
+var uh = null;
+var utries = 0;
+var uready = false;
+loop (uready == false) {
+    var ns = socket_new();
+    var okc = socket_connect(ns, "127.0.0.1", 47443);
+    if (okc) {
+        var up = tls_upgrade(ns, "localhost", true, 10000, "testing/fixtures/tls/ca.crt");
+        if (up) {
+            uh = ns;
+            uready = true;
+        } else {
+            socket_close(ns);
+            utries = utries + 1;
+            if (utries >= 25) {
+                uready = true;
+            } else {
+                time_sleep_ms(200);
+            }
+        }
+    } else {
+        socket_close(ns);
+        utries = utries + 1;
+        if (utries >= 25) {
+            uready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(uh != null);                                 // true
+if (uh != null) {
+    var up2 = tls_upgrade(uh, "localhost", true, 10000, "testing/fixtures/tls/ca.crt");
+    output(up2);                                    // false（已升级：拒绝二次升级）
+    socket_send_all(uh, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+    var uline = socket_recv_line(uh);
+    output(str_find(uline, "200", 0) > 0);           // true
+    socket_close(uh);
+}
+
+// ============================================================================
+// 5) std/net 透明 HTTPS：http_get 按 scheme 自动走 TLS，校验失败必须 null
+//    （本地服务是测试 CA 自签：系统信任库不认 → 契约要求 fail-closed，
+//    绝不回退明文；真实公网端点见验收清单 §7.4 的人工记录）
+// ============================================================================
+var gr = net##http_get("https://localhost:47443/tls");
+output(gr == null);                                 // true
+var ge = tls_last_error();
+output(str_find(ge, "verify", 0) == 0);              // true（stage = verify）
+
+// POST 与 download 同样继承该契约（失败 false，不抛异常）
+var gp = net##http_post("https://localhost:47443/tls", "k=v", "text/plain");
+output(gp == null);                                 // true
+var gd = net##download("https://localhost:47443/tls", "build/tls_dl_probe.txt");
+output(gd == false);                                // true

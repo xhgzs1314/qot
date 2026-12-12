@@ -1,0 +1,262 @@
+// ============================================================================
+// qotweb.engine.router —— 路由匹配与 404 / 405 分派
+// ----------------------------------------------------------------------------
+// 支持三种模式：
+//   精确路径        "/health"
+//   单段参数        "/notes/:id"      → 命中值写入 req.params
+//   前缀通配        "/static/*"       → 匹配所有以 "/static/" 开头的路径
+//
+// 规则：
+//   * 路径命中但方法不匹配 → 405，并带 Allow 头；
+//   * 路径不存在 → 404；
+//   * 同一 method+pattern 重复注册 → 后者覆盖，覆盖动作在 start 时告警；
+//   * 优先级：精确 > 参数 > 通配；同优先级"后者覆盖"。
+// ============================================================================
+
+// ---- 路径 → 段数组（去掉首尾 "/"；"/" → 空数组）----
+array_t func segments(path) {
+    var p = "";
+    if (is_null(path) == false) {
+        p = strings(path);
+    }
+    p = str_trim(p);
+    if (str_starts_with(p, "/")) {
+        p = str_slice(p, 1, str_len(p));
+    }
+    loop (str_ends_with(p, "/") && str_len(p) > 0) {
+        p = str_slice(p, 0, str_len(p) - 1);
+    }
+    var out = arr_new();
+    if (str_empty(p)) {
+        return out;
+    }
+    return str_split(p, "/");
+}
+
+// ---- 模式的静态优先级：精确 3 > 参数 2 > 通配 1 ----
+number_t func pattern_score(pattern) {
+    var p = "";
+    if (is_null(pattern) == false) {
+        p = strings(pattern);
+    }
+    if (str_ends_with(p, "*")) {
+        return 1;
+    }
+    if (str_contains(p, ":")) {
+        return 2;
+    }
+    return 3;
+}
+
+// ---- 模式规整（补前导 "/"，去多余尾 "/"）----
+string_t func normalize_pattern(pattern) {
+    var p = "";
+    if (is_null(pattern) == false) {
+        p = str_trim(strings(pattern));
+    }
+    if (str_empty(p)) {
+        p = "/";
+    }
+    if (str_starts_with(p, "/") == false) {
+        p = "/" + p;
+    }
+    if (str_ends_with(p, "*") == false) {
+        loop (str_len(p) > 1 && str_ends_with(p, "/")) {
+            p = str_slice(p, 0, str_len(p) - 1);
+        }
+    }
+    return p;
+}
+
+// ---- 单条模式 × 路径 → {ok, params} ----
+any_t func match_pattern(pattern, path) {
+    var out = dict_new();
+    dict_set(out, "ok", false);
+    dict_set(out, "params", dict_new());
+
+    var pat = normalize_pattern(pattern);
+    var target = "/";
+    if (is_null(path) == false) {
+        target = strings(path);
+    }
+    if (str_empty(target)) {
+        target = "/";
+    }
+
+    if (str_ends_with(pat, "*")) {
+        var prefix = str_slice(pat, 0, str_len(pat) - 1);
+        var hit = str_starts_with(target, prefix);
+        if (prefix == "/" || prefix == "") {
+            hit = true;
+        }
+        dict_set(out, "ok", hit);
+        return out;
+    }
+
+    var pat_segs = segments(pat);
+    var path_segs = segments(target);
+    if (arr_len(pat_segs) != arr_len(path_segs)) {
+        return out;
+    }
+    var got_params = dict_new();
+    var i = 0;
+    var n = arr_len(pat_segs);
+    loop (i < n) {
+        var seg = arr_get(pat_segs, i);
+        var got = arr_get(path_segs, i);
+        if (str_starts_with(seg, ":")) {
+            var name = str_slice(seg, 1, str_len(seg));
+            if (str_empty(name) || str_empty(got)) {
+                return out;
+            }
+            dict_set(got_params, name, got);
+        } else {
+            if (seg != got) {
+                return out;
+            }
+        }
+        i += 1;
+    }
+    dict_set(out, "ok", true);
+    dict_set(out, "params", got_params);
+    return out;
+}
+
+// ---- 注册路由（返回 app，便于链式）----
+any_t func add(app, method, pattern, handler) {
+    if (is_null(app)) {
+        return app;
+    }
+    var routes = dict_get(app, "routes");
+    if (is_null(routes)) {
+        routes = arr_new();
+        dict_set(app, "routes", routes);
+    }
+    var m = "GET";
+    if (is_null(method) == false) {
+        m = str_upper(str_trim(strings(method)));
+    }
+    var pat = normalize_pattern(pattern);
+
+    // 重复注册：先摘掉旧的，再追加新的（后者覆盖），并登记告警
+    var i = 0;
+    var found = -1;
+    loop (i < arr_len(routes)) {
+        var r = arr_get(routes, i);
+        if (dict_get(r, "method") == m && dict_get(r, "pattern") == pat) {
+            found = i;
+        }
+        i += 1;
+    }
+    if (found >= 0) {
+        var warnings = dict_get(app, "warnings");
+        if (is_null(warnings)) {
+            warnings = arr_new();
+            dict_set(app, "warnings", warnings);
+        }
+        arr_push(warnings, "duplicate route override: " + m + " " + pat);
+        arr_remove_at(routes, found);
+    }
+
+    var entry = dict_new();
+    dict_set(entry, "method", m);
+    dict_set(entry, "pattern", pat);
+    dict_set(entry, "handler", handler);
+    dict_set(entry, "score", pattern_score(pat));
+    arr_push(routes, entry);
+    return app;
+}
+
+// ---- 匹配：{status: "hit"|"not_found"|"method_not_allowed", ...} ----
+any_t func match(app, method, path) {
+    var out = dict_new();
+    dict_set(out, "status", "not_found");
+    dict_set(out, "handler", null);
+    dict_set(out, "params", dict_new());
+    dict_set(out, "allow", arr_new());
+    if (is_null(app)) {
+        return out;
+    }
+    var routes = dict_get(app, "routes");
+    if (is_null(routes)) {
+        return out;
+    }
+
+    var m = "GET";
+    if (is_null(method) == false) {
+        m = str_upper(str_trim(strings(method)));
+    }
+
+    var allow = arr_new();
+    var best = null;
+    var best_score = 0;
+    var best_params = dict_new();
+    var path_hit = false;
+
+    var i = 0;
+    var n = arr_len(routes);
+    loop (i < n) {
+        var entry = arr_get(routes, i);
+        var pm = match_pattern(dict_get(entry, "pattern"), path);
+        if (dict_get(pm, "ok") == true) {
+            path_hit = true;
+            var rm = strings(dict_get(entry, "method"));
+            if (arr_contains(allow, rm) == false) {
+                arr_push(allow, rm);
+            }
+            if (rm == m) {
+                var score = dict_get(entry, "score");
+                if (score >= best_score) {
+                    best = entry;
+                    best_score = score;
+                    best_params = dict_get(pm, "params");
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if (is_null(best) == false) {
+        dict_set(out, "status", "hit");
+        dict_set(out, "handler", dict_get(best, "handler"));
+        dict_set(out, "params", best_params);
+        dict_set(out, "allow", allow);
+        return out;
+    }
+    if (path_hit) {
+        dict_set(out, "status", "method_not_allowed");
+    }
+    dict_set(out, "allow", allow);
+    return out;
+}
+
+// ---- 分派：命中则调用 handler(ctx)；否则产出 404 / 405 响应 ----
+any_t func dispatch(ctx) {
+    if (is_null(ctx)) {
+        return internal("router dispatch without context");
+    }
+    var req = dict_get(ctx, "req");
+    var app = dict_get(ctx, "app");
+    var method = "GET";
+    var path = "/";
+    if (is_null(req) == false) {
+        method = strings(dict_get(req, "method"));
+        path = strings(dict_get(req, "path"));
+    }
+    var matched = match(app, method, path);
+    var kind = dict_get(matched, "status");
+    if (kind == "hit") {
+        if (is_null(req) == false) {
+            set_params(req, dict_get(matched, "params"));
+        }
+        var route_handler = dict_get(matched, "handler");
+        if (is_null(route_handler)) {
+            return internal("route has no handler: " + method + " " + path);
+        }
+        return call1(route_handler, ctx);
+    }
+    if (kind == "method_not_allowed") {
+        return method_not_allowed(dict_get(matched, "allow"));
+    }
+    return not_found("no route for " + method + " " + path);
+}

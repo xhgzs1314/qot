@@ -1,0 +1,158 @@
+// ============================================================================
+// std/algo —— 纯 QOT 的通用算法工具（零新增内建，三引擎同果）
+//
+// 公开接口：
+//   sort(arr)                 数值升序，稳定，返回**新数组**（不改原数组）
+//   sort_by(arr, keyFn)       按 keyFn(x) 排序，稳定；key 可为数值或字符串
+//   sort_str(arr)             字符串升序（逐字节 str_cmp，稳定）
+//   binary_search(arr, x)     已升序数组中查找数值 x，返回索引 / -1
+//   unique(arr)               保序去重（数值与字符串按 == 比较）
+//   group_by(arr, keyFn)      按 keyFn(x) 分组 → dict<key字符串, array>
+//   reverse(arr)              反转，返回新数组
+//
+// 说明：
+//   * keyFn 必须是**闭包**（`func(x) -> ...`），不是具名函数值。QOT 的具名
+//     函数不是一等值，直接传 `twice` 会在运行期报 "call on non-closure"；
+//     用 `func(x) -> twice(x)` 包一层即可。
+//   * 排序用稳定插入排序：元素量级小时比快排更快，且稳定（同 key 保序）是
+//     group_by / 多关键字排序的基础承诺。大数组（>10k）应改用专项算法。
+// ============================================================================
+
+number_t func _a_less(a, b) {
+    if (is_string(a) && is_string(b)) { return str_cmp(a, b) < 0; }
+    return (a + 0) < (b + 0);
+}
+
+array_t func sort(arr) {
+    var out = arr_new();
+    var i = 0;
+    loop (i < arr_len(arr)) { arr_push(out, arr[i]); i = i + 1; }
+    i = 1;
+    loop (i < arr_len(out)) {
+        var v = out[i];
+        var j = i - 1;
+        // 不用 `j >= 0 && out[j] > v`：Python oracle 侧的 && 不短路，
+        // j=-1 时会先取 out[-1] 再判界，直接抛「索引越界」。
+        var go = true;
+        loop (go) {
+            if (j < 0) { go = false; }
+            else {
+                if ((out[j] + 0) > (v + 0)) { out[j + 1] = out[j]; j = j - 1; }
+                else { go = false; }
+            }
+        }
+        out[j + 1] = v;
+        i = i + 1;
+    }
+    return out;
+}
+
+array_t func sort_str(arr) {
+    var out = arr_new();
+    var i = 0;
+    loop (i < arr_len(arr)) { arr_push(out, arr[i]); i = i + 1; }
+    i = 1;
+    loop (i < arr_len(out)) {
+        var v = out[i];
+        var j = i - 1;
+        var go = true;                        // 同上：不能靠 && 短路保护下标
+        loop (go) {
+            if (j < 0) { go = false; }
+            else {
+                if (str_cmp(out[j], v) > 0) { out[j + 1] = out[j]; j = j - 1; }
+                else { go = false; }
+            }
+        }
+        out[j + 1] = v;
+        i = i + 1;
+    }
+    return out;
+}
+
+array_t func sort_by(arr, keyFn) {
+    var vals = arr_new();
+    var keys = arr_new();
+    var i = 0;
+    loop (i < arr_len(arr)) {
+        arr_push(vals, arr[i]);
+        arr_push(keys, keyFn(arr[i]));
+        i = i + 1;
+    }
+    i = 1;
+    loop (i < arr_len(vals)) {
+        var v = vals[i];
+        var k = keys[i];
+        var j = i - 1;
+        var go = true;                        // 同上：不能靠 && 短路保护下标
+        loop (go) {
+            if (j < 0) { go = false; }
+            else {
+                if (_a_less(k, keys[j])) {
+                    vals[j + 1] = vals[j];
+                    keys[j + 1] = keys[j];
+                    j = j - 1;
+                } else { go = false; }
+            }
+        }
+        vals[j + 1] = v;
+        keys[j + 1] = k;
+        i = i + 1;
+    }
+    return vals;
+}
+
+number_t func binary_search(arr, x) {
+    var lo = 0;
+    var hi = arr_len(arr) - 1;
+    loop (lo <= hi) {
+        var mid = int_floor_div(lo + hi, 2);
+        var v = arr[mid] + 0;
+        if (v == x + 0) { return mid; }
+        if (v < x + 0) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+array_t func unique(arr) {
+    var out = arr_new();
+    var i = 0;
+    loop (i < arr_len(arr)) {
+        var seen = false;
+        var j = 0;
+        loop (j < arr_len(out)) {
+            // 先归一成字符串再比：直接 `arr[j] == arr[i]` 会让 sema 对
+            // any_t 元素报「== 左边必须是数字」的软警告（stderr 不干净）。
+            if (_a_keystr(out[j]) == _a_keystr(arr[i])) { seen = true; }
+            j = j + 1;
+        }
+        if (!seen) { arr_push(out, arr[i]); }
+        i = i + 1;
+    }
+    return out;
+}
+
+string_t func _a_keystr(v) {
+    if (is_string(v)) { return v; }
+    // 用 int_to_str 而不是 num_to_str：后者在 Python oracle 侧会把整键
+    // 打成 "0.000000"，于是 group_by 的字典键对不上（native 是 "0"）。
+    return int_to_str(v + 0);
+}
+
+any_t func group_by(arr, keyFn) {
+    var out = dict_new();
+    var i = 0;
+    loop (i < arr_len(arr)) {
+        var k = _a_keystr(keyFn(arr[i]));
+        if (!dict_has(out, k)) { out[k] = arr_new(); }
+        arr_push(out[k], arr[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+array_t func reverse(arr) {
+    var out = arr_new();
+    var i = arr_len(arr) - 1;
+    loop (i >= 0) { arr_push(out, arr[i]); i = i - 1; }
+    return out;
+}

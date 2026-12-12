@@ -1,0 +1,8 @@
+{
+ "name": "std_algo",
+ "runs_on": "native",
+ "compile": { "args": [], "expect_ok": true },
+ "expect": { "exit": 0, "stderr_empty": true },
+ "tags": ["stdlib", "algo"],
+ "note": "std.algo：稳定插入排序（数值/字符串/闭包 keyFn）+ 二分 + 保序去重 + 分组 + 反转。keyFn 用闭包（具名函数值在 QOT 里不是一等值）；所有 API 返回新数组不改入参；三引擎同果。"
+}

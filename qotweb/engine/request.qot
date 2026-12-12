@@ -1,0 +1,319 @@
+// ============================================================================
+// qotweb.engine.request —— 规范化请求构造
+// ----------------------------------------------------------------------------
+// Request 固定字段（适配器只能按这张表填，不允许塞私有字段进核心）：
+//   method       string  大写方法
+//   path         string  已 URL 解码的路径，不含 query
+//   raw_path     string  原始路径（排错用）
+//   query        string  原始查询串，无 "?" 时 ""
+//   params       dict    路由参数（路由命中后写入）
+//   headers      dict    请求头，键统一小写
+//   cookies      dict    解析后的 Cookie
+//   body         string  按 Content-Length 收齐的请求体
+//   form         dict    惰性解析结果（初值 null）
+//   json         any     惰性解析结果（初值 null）
+//   proto        string  如 "HTTP/1.1"
+//   remote_addr  string  对端地址，未知 ""
+//   request_id   string  本请求唯一 id
+// ============================================================================
+
+// 进程内请求序号（request_id 的一部分，便于同毫秒内区分）
+var QW_REQUEST_SEQ = 0;
+
+// ---- 私有：生成请求 id ----
+string_t func _req_new_id() {
+    QW_REQUEST_SEQ = QW_REQUEST_SEQ + 1;
+    return "rid-" + int_to_str(time_now_ms()) + "-" + int_to_str(QW_REQUEST_SEQ);
+}
+
+// ---- 私有：把 "a=1; b=2" 解析成 dict（Cookie 头）----
+any_t func _req_parse_cookies(raw) {
+    var out = dict_new();
+    if (is_null(raw)) {
+        return out;
+    }
+    var text_in = raw;
+    if (type_is(text_in, "string") == false) {
+        text_in = strings(text_in);
+    }
+    if (str_empty(text_in)) {
+        return out;
+    }
+    var pieces = str_split(text_in, ";");
+    var i = 0;
+    var n = arr_len(pieces);
+    loop (i < n) {
+        var piece = str_trim(arr_get(pieces, i));
+        if (str_empty(piece) == false) {
+            var eq = str_find(piece, "=", 0);
+            if (eq > 0) {
+                var key = str_trim(str_slice(piece, 0, eq));
+                var value = str_trim(str_slice(piece, eq + 1, str_len(piece)));
+                dict_set(out, key, value);
+            }
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ---- 私有：头名字典 → 全小写键的新字典（值去 CR/LF）----
+any_t func _req_lower_headers(src) {
+    var out = dict_new();
+    if (is_null(src)) {
+        return out;
+    }
+    if (is_dict(src) == false) {
+        return out;
+    }
+    var items = dict_items(src);
+    var i = 0;
+    var n = arr_len(items);
+    loop (i < n) {
+        var pair = arr_get(items, i);
+        var k = arr_get(pair, 0);
+        var v = arr_get(pair, 1);
+        var value_text = "";
+        if (is_null(v) == false) {
+            if (type_is(v, "string")) {
+                value_text = v;
+            } else {
+                value_text = strings(v);
+            }
+        }
+        value_text = str_replace(str_replace(value_text, "\r", ""), "\n", "");
+        dict_set(out, str_lower(str_trim(strings(k))), value_text);
+        i += 1;
+    }
+    return out;
+}
+
+// ---- 私有：普通字典键值规整（键保持原样，值转字符串；Cookie 用）----
+any_t func _req_plain_dict(src) {
+    var out = dict_new();
+    if (is_null(src)) {
+        return out;
+    }
+    if (is_dict(src) == false) {
+        return out;
+    }
+    var items = dict_items(src);
+    var i = 0;
+    var n = arr_len(items);
+    loop (i < n) {
+        var pair = arr_get(items, i);
+        var k = arr_get(pair, 0);
+        var v = arr_get(pair, 1);
+        var value_text = "";
+        if (is_null(v) == false) {
+            if (type_is(v, "string")) {
+                value_text = v;
+            } else {
+                value_text = strings(v);
+            }
+        }
+        dict_set(out, strings(k), str_replace(str_replace(value_text, "\r", ""), "\n", ""));
+        i += 1;
+    }
+    return out;
+}
+
+// ---- 私有："/a?b=c" → {path, raw_path, query} ----
+any_t func _req_split_target(target) {
+    var out = dict_new();
+    var t = "";
+    if (is_null(target) == false) {
+        if (type_is(target, "string")) {
+            t = target;
+        } else {
+            t = strings(target);
+        }
+    }
+    var qm = str_find(t, "?", 0);
+    var raw_path = t;
+    var query = "";
+    if (qm >= 0) {
+        raw_path = str_slice(t, 0, qm);
+        query = str_slice(t, qm + 1, str_len(t));
+    }
+    if (str_empty(raw_path)) {
+        raw_path = "/";
+    }
+    dict_set(out, "raw_path", raw_path);
+    dict_set(out, "path", url_decode(raw_path));
+    dict_set(out, "query", query);
+    return out;
+}
+
+// ---- 请求构造：fields 为 dict，缺失字段取缺省值 ----
+any_t func create(fields) {
+    var src = fields;
+    if (is_null(src)) {
+        src = dict_new();
+    }
+    var req = dict_new();
+
+    var method = dict_get(src, "method");
+    if (is_null(method)) {
+        method = "GET";
+    }
+    dict_set(req, "method", str_upper(str_trim(strings(method))));
+
+    var raw_path = dict_get(src, "raw_path");
+    var path = dict_get(src, "path");
+    var query = dict_get(src, "query");
+    var target = dict_get(src, "target");
+    if (is_null(target) == false) {
+        var split = _req_split_target(target);
+        raw_path = dict_get(split, "raw_path");
+        path = dict_get(split, "path");
+        query = dict_get(split, "query");
+    }
+    var rp = "/";
+    if (is_null(raw_path) == false) {
+        rp = strings(raw_path);
+    }
+    if (str_empty(rp)) {
+        rp = "/";
+    }
+    dict_set(req, "raw_path", rp);
+    var p = url_decode(rp);
+    if (is_null(path) == false) {
+        var given = strings(path);
+        if (str_empty(given) == false) {
+            p = given;
+        }
+    }
+    dict_set(req, "path", p);
+    var q = "";
+    if (is_null(query) == false) {
+        q = strings(query);
+    }
+    dict_set(req, "query", q);
+
+    dict_set(req, "params", dict_new());
+    dict_set(req, "headers", _req_lower_headers(dict_get(src, "headers")));
+
+    var cookies = dict_get(src, "cookies");
+    if (is_null(cookies)) {
+        cookies = _req_parse_cookies(header(req, "cookie"));
+    } else {
+        cookies = _req_plain_dict(cookies);
+    }
+    dict_set(req, "cookies", cookies);
+
+    var body = dict_get(src, "body");
+    var body_text = "";
+    if (is_null(body) == false) {
+        if (type_is(body, "string")) {
+            body_text = body;
+        } else {
+            body_text = strings(body);
+        }
+    }
+    dict_set(req, "body", body_text);
+    dict_set(req, "form", null);
+    dict_set(req, "json", null);
+
+    var proto = dict_get(src, "proto");
+    if (is_null(proto)) {
+        proto = "HTTP/1.0";
+    }
+    dict_set(req, "proto", strings(proto));
+
+    var addr = dict_get(src, "remote_addr");
+    if (is_null(addr)) {
+        addr = "";
+    }
+    dict_set(req, "remote_addr", strings(addr));
+
+    var rid = dict_get(src, "request_id");
+    if (is_null(rid)) {
+        rid = _req_new_id();
+    }
+    dict_set(req, "request_id", strings(rid));
+
+    return req;
+}
+
+// ---- 读请求头（大小写不敏感）----
+any_t func header(req, name) {
+    if (is_null(req)) {
+        return null;
+    }
+    var headers = dict_get(req, "headers");
+    if (is_null(headers)) {
+        return null;
+    }
+    return dict_get(headers, str_lower(str_trim(strings(name))));
+}
+
+// ---- 读 Cookie ----
+any_t func cookie(req, name) {
+    if (is_null(req)) {
+        return null;
+    }
+    var cookies = dict_get(req, "cookies");
+    if (is_null(cookies)) {
+        return null;
+    }
+    return dict_get(cookies, strings(name));
+}
+
+// ---- 惰性 form 解析（结果回填 req.form）----
+any_t func form(req) {
+    if (is_null(req)) {
+        return dict_new();
+    }
+    var f = dict_get(req, "form");
+    if (is_null(f)) {
+        f = parse_form(req);
+        dict_set(req, "form", f);
+    }
+    return f;
+}
+
+// ---- 惰性 JSON 解析（结果回填 req.json）----
+any_t func json_value(req) {
+    if (is_null(req)) {
+        return null;
+    }
+    var v = dict_get(req, "json");
+    if (is_null(v)) {
+        v = parse_json(req);
+        dict_set(req, "json", v);
+    }
+    return v;
+}
+
+// ---- 路由参数 ----
+any_t func params(req) {
+    if (is_null(req)) {
+        return dict_new();
+    }
+    var p = dict_get(req, "params");
+    if (is_null(p)) {
+        p = dict_new();
+        dict_set(req, "params", p);
+    }
+    return p;
+}
+
+any_t func set_params(req, new_params) {
+    if (is_null(req) == false) {
+        if (is_null(new_params)) {
+            dict_set(req, "params", dict_new());
+        } else {
+            dict_set(req, "params", new_params);
+        }
+    }
+    return req;
+}
+
+// ---- 单行描述（日志用）----
+string_t func describe(req) {
+    if (is_null(req)) {
+        return "(null request)";
+    }
+    return strings(dict_get(req, "method")) + " " + strings(dict_get(req, "path"));
+}

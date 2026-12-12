@@ -112,9 +112,29 @@ class FuncFlow {
         inout_;
 };
 
+// 裸档槽类型格（保守单值；冲突一律降级为 UNKNOWN）。
+enum SlotVType : uint8_t {
+    QVT_UNKNOWN = 0,
+    QVT_NONE,
+    QVT_NULL,
+    QVT_BOOL,
+    QVT_NUM,
+    QVT_INT,
+    QVT_STR,
+    QVT_ARR,
+    QVT_DICT,
+    QVT_OTHER,
+};
+
+struct CgenOptions {
+    // true = 安全档（现状：完整类型分派/边界/回边检查）；false = 裸档（默认）。
+    bool safe = false;
+};
+
 class Cgen {
   public:
-    Cgen(const LirProgram* prog, const std::map<std::string, LirFunction>* fastSnaps);
+    Cgen(const LirProgram* prog, const std::map<std::string, LirFunction>* fastSnaps,
+         const CgenOptions& opts = CgenOptions{});
     ~Cgen();
 
     // ---- 发射状态（Python 实例字段逐项对齐）----
@@ -128,6 +148,9 @@ class Cgen {
     std::unordered_map<const LirFunction*, std::unique_ptr<FuncFlow>> flowCache;
     std::unordered_map<const LirFunction*, std::set<int>> jumpTargetCache;
     std::unordered_map<const LirFunction*, bool> hasEnvCache;
+    // 裸档槽类型不动点：at[pc][slot] = 执行 pc 前该 v 槽的静态类型。
+    std::unordered_map<const LirFunction*, std::vector<std::vector<uint8_t>>> typeCache;
+    const std::vector<std::vector<uint8_t>>* curTypes = nullptr;
     std::map<std::pair<const LirFunction*, int>, bool> fusableCache;  // (f, cmp_pc) → ok
     std::map<std::string, int> cloIndex;                              // 闭包入口表下标
     std::shared_ptr<FastPlanner> fast;
@@ -141,6 +164,8 @@ class Cgen {
     // S3：QOT_NUM_LEGACY=1 → 关闭整数产生（字面量一律 double，旧输出格式）。
     bool numLegacyFlag = false;
     bool numLegacy() const { return numLegacyFlag; }
+    // v3 裸档：默认删除静态可证类型上的动态分派与冗余保护；--safe 保留现状。
+    bool safeMode = false;
 
     // 当前函数发射状态（严格 per-function）。
     std::string curEnv0;  // 'env0' 或空（无环境）
@@ -156,6 +181,10 @@ class Cgen {
     std::vector<int> curDepthsLin;  // 线性深度（旧口径；min 的保守侧）
 
     void emit(const std::string& s) { lines.push_back(s); }
+
+    // ---- 裸档槽类型分析（cgen.cpp）----
+    void computeSlotTypes(const LirFunction& f);
+    uint8_t slotTypeAt(int32_t slot, int pc) const;
 
     // ---- 槽引用 ----
     std::string vref(int32_t slot) const;
@@ -315,7 +344,7 @@ class FastPlanner {
 // ---- 产物发射（cgen_out.cpp）----
 std::string cgenGenerate(const LirProgram& prog, const std::string& sourceFile,
                          const std::map<std::string, LirFunction>* fastSnaps,
-                         bool dllExports);
+                         bool dllExports, const CgenOptions& opts = CgenOptions{});
 
 struct SplitCtx {
     const LirProgram* prog = nullptr;
@@ -338,10 +367,12 @@ struct SplitBundle {
 std::shared_ptr<SplitCtx> cgenPrepareSplit(
     const LirProgram& prog, const std::string& sourceFile,
     const std::map<std::string, LirFunction>* fastSnaps,
-    const std::map<std::string, std::string>* moduleOf);
+    const std::map<std::string, std::string>* moduleOf,
+    const CgenOptions& opts = CgenOptions{});
 std::string cgenEmitSplitTu(SplitCtx* ctx, const std::string& tu, bool isMainTu);
 SplitBundle cgenGenerateSplit(const LirProgram& prog, const std::string& sourceFile,
                               const std::map<std::string, LirFunction>* fastSnaps,
-                              const std::map<std::string, std::string>* moduleOf);
+                              const std::map<std::string, std::string>* moduleOf,
+                              const CgenOptions& opts = CgenOptions{});
 
 }  // namespace qotc

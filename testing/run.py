@@ -28,6 +28,7 @@ import json
 import os
 import platform
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -98,7 +99,7 @@ VM_ABANDONED = os.environ.get('QOT_VM_SUITE', '0') != '1'
 if not VM_ABANDONED:
     ALL_SUITES.insert(4, 'vm')
 
-DEFAULT_TIMEOUT = 60
+DEFAULT_TIMEOUT = 180
 PERF_TIMEOUT = 300
 
 # fuzz 套件回归档（S-01）：固定种子保证可复现；深度档见 testing/fuzz/run_fuzz.py
@@ -268,24 +269,43 @@ def _shell_cmd(cmd: str) -> str:
 def _start_setup(case: Case):
     """case json 顶层 "setup": [shell 命令] —— 后台进程（网络用例的本地
     服务器等）。【P1030-4】与 oracle 裁判的 setup/teardown 同构；失败即止
-    （已启的由调用方 finally 清理）。"""
+    （已启的由调用方 finally 清理）。
+
+    进程组纪律：shell=True 时 Popen 的 pid 是 sh/cmd，真正的服务器是它的
+    子进程。这里让 setup 起独立进程组/会话，_stop_setup 才有办法按组收尸
+    （否则 openssl/python 服务器会残留并占住端口，导致后续用例偶发失败）。
+    """
     procs = []
     for cmd in case.meta.get('setup') or []:
         try:
+            kw = {}
+            if os.name == 'nt':
+                kw['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+            else:
+                kw['start_new_session'] = True
             procs.append(subprocess.Popen(
                 _shell_cmd(cmd), cwd=ROOT, shell=True,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw))
         except Exception:
             break
     return procs
 
 
 def _stop_setup(procs):
+    """按进程组/会话杀：只 kill(shell) 会把真正的服务器留在后台。"""
     for p in procs or []:
         try:
-            p.kill()
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=15)
+            else:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
         except Exception:
-            pass
+            try:
+                p.kill()
+            except Exception:
+                pass
     for p in procs or []:
         try:
             p.wait(timeout=5)

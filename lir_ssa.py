@@ -639,7 +639,10 @@ class _DomainAlloc(object):
                 (i, use_vals, def_val) = seq[k]
                 if def_val is not None:
                     d = def_val.vid
-                    if i.op == mov_op and id(i) not in self.protected:
+                    if i.op == mov_op and id(i) not in self.protected and \
+                            def_val.kind != 'carry':
+                        # 循环携带槽的所有写共享同一个值；与源合并会让
+                        # 循环内后续写覆盖仍活跃的源（如 i=from 后 i 自增）。
                         for v in use_vals.values():
                             if v.kind != 'global':
                                 copy_edges.add(frozenset((d, v.vid)))

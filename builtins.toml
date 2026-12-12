@@ -7105,8 +7105,9 @@ native = "plugin_names"
 desc = "插件注册的函数名数组（注册序）；坏句柄 null"
 
 # ---- O 组 网络（P0.3 · 0，docs/ §4.9；生态入口）。
-#      TCP 14 + DNS 1 + UDP 3 = 18 条；tls_connect 留口 FFI（跨平台 TLS 库
-#      差异大，不自研）。VM 冻结不参与（§8.7）。
+#      TCP 14 + DNS 1 + UDP 3 = 18 条；TLS 另见本节末尾的 tls_* 组
+#      （由 qotc 本体封装平台 TLS：Windows SChannel / POSIX OpenSSL，
+#      不自研密码学，也不再把 TLS 留给每个项目自己做 FFI）。VM 冻结不参与（§8.7）。
 #      v0 契约：句柄 = 数字（本进程槽表，1 起，close 即失效——世代断复用）；
 #      失败：建/收 null、连接类 false、发送 -1、接收 ""；字符串 = 字节序列
 #      （D-12）；bind 恒设 SO_REUSEADDR；v0 = AF_INET，resolve 只产 v4 面。----
@@ -7325,6 +7326,100 @@ ret = "array"
 interp = "socket_select_handler"
 native = "socket_select"
 desc = "select 多路复用：句柄数组+超时ms → 就绪句柄数组（读就绪面；非法项跳过；超时/错误空数组；入参非数组 null；句柄上限 FD_SETSIZE-1）"
+
+# ---- O 组 TLS 客户端（qotc 本体封装平台 TLS，见 docs/QOT-HTTPS端点能力-规格与验收.md）。
+#      Windows = SChannel（系统 DLL，零分发负担）；POSIX = 系统 OpenSSL。
+#      最低 TLS 1.2；默认校验证书链 + 主机名；verify=false 仅测试。
+#      失败 fail-closed：https 失败绝不回退明文。句柄与 socket_* 同槽表。
+[[builtin]]
+name = "tls_connect"
+group = "net"
+engines = ["interp", "native"]
+argc = 6
+args = ["string", "number", "string", "boolean", "number", "string"]
+ret = "any"
+interp = "tls_connect_handler"
+native = "tls_connect"
+alloc_free = true
+desc = "TCP+TLS 客户端连接 → 句柄（与 socket_* 同槽表）；servername 为空用 host（IP 不发 SNI）；ca_file 空用系统信任库；verify=false 仅测试；失败 null"
+
+[[builtin]]
+name = "tls_upgrade"
+group = "net"
+engines = ["interp", "native"]
+argc = 5
+args = ["any", "string", "boolean", "number", "string"]
+ret = "boolean"
+interp = "tls_upgrade_handler"
+native = "tls_upgrade"
+desc = "在已 connect 的明文句柄上完成 TLS 握手（之后 socket_* 自动走 TLS）；失败 false 且句柄仍是明文"
+
+[[builtin]]
+name = "tls_pending"
+group = "net"
+engines = ["interp", "native"]
+argc = 1
+args = ["any"]
+ret = "number"
+interp = "tls_pending_handler"
+native = "tls_pending"
+numeric = true
+desc = "已解密、尚未被应用读走的明文字节数；非 TLS/失败 0"
+
+[[builtin]]
+name = "tls_peer_subject"
+group = "net"
+engines = ["interp", "native"]
+argc = 1
+args = ["any"]
+ret = "string"
+interp = "tls_peer_subject_handler"
+native = "tls_peer_subject"
+desc = "对端证书主体（DN）；非 TLS/失败 \"\""
+
+[[builtin]]
+name = "tls_cipher"
+group = "net"
+engines = ["interp", "native"]
+argc = 1
+args = ["any"]
+ret = "string"
+interp = "tls_cipher_handler"
+native = "tls_cipher"
+desc = "协商的协议/套件描述（如 \"TLS1.2 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384\"）；失败 \"\""
+
+[[builtin]]
+name = "h2_huffman"
+group = "net"
+engines = ["interp", "native"]
+argc = 3
+args = ["any"]
+ret = "string"
+interp = "h2_huffman_handler"
+native = "h2_huffman"
+desc = "HPACK Huffman decode (data, offset, nbytes); empty on failure"
+
+[[builtin]]
+name = "tls_alpn"
+group = "net"
+engines = ["interp", "native"]
+argc = 1
+args = ["any"]
+ret = "string"
+interp = "tls_alpn_handler"
+native = "tls_alpn"
+desc = "ALPN negotiated protocol (\"h2\" / \"http/1.1\" / \"\"); bad handle \"\""
+
+[[builtin]]
+name = "tls_last_error"
+group = "net"
+engines = ["interp", "native"]
+argc = 0
+args = []
+ret = "string"
+interp = "tls_last_error_handler"
+native = "tls_last_error"
+desc = "最近一次 TLS 失败原因（\"stage: detail\"；成功路径不保证清空，失败后读取）"
 
 
 

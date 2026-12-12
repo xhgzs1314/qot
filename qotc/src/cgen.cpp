@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>   // std::function（POSIX libstdc++ 不间接包含）
 
 #include "qotc/builtins.h"
@@ -41,6 +42,37 @@ bool envIsOne(const char* name) {
     const char* v = std::getenv(name);
     return v != nullptr && std::strcmp(v, "1") == 0;
 }
+
+std::string argCopyLine(bool safe, int pc, int k, const std::string& src) {
+    return safe ? fmt("    a%d[%d] = %s;", pc, k, src.c_str())
+                : fmt("    QOTRT_COPY_V16(a%d[%d], %s);", pc, k, src.c_str());
+}
+
+uint8_t constVType(const LirConstVal& cv) {
+    switch (cv.kind) {
+        case LirConstVal::Kind::Bool: return QVT_BOOL;
+        case LirConstVal::Kind::Int: return cv.big ? QVT_NUM : QVT_INT;
+        case LirConstVal::Kind::Float: return QVT_NUM;
+        case LirConstVal::Kind::Str: return QVT_STR;
+        case LirConstVal::Kind::None: return QVT_NONE;
+        default: return QVT_OTHER;
+    }
+}
+
+uint8_t guardVType(int pred) {
+    // GUARD_TYPE.pred 是运行时 VT tag：2=BOOL 3=NUM 4=STR 5=ARR 6=DICT 11=INT。
+    switch (pred) {
+        case 2: return QVT_BOOL;
+        case 3: return QVT_NUM;
+        case 4: return QVT_STR;
+        case 5: return QVT_ARR;
+        case 6: return QVT_DICT;
+        case 11: return QVT_INT;
+        default: return QVT_OTHER;
+    }
+}
+
+bool numLike(uint8_t t) { return t == QVT_NUM || t == QVT_INT; }
 
 }  // namespace
 
@@ -153,8 +185,9 @@ int upvalIdx(int32_t s) { return (int)(((uint32_t)s) & 0xFFFFF); }
 
 // ---------------------------------------------------------------- Cgen 生命周期
 
-Cgen::Cgen(const LirProgram* p, const std::map<std::string, LirFunction>* fastSnaps)
-    : prog(p) {
+Cgen::Cgen(const LirProgram* p, const std::map<std::string, LirFunction>* fastSnaps,
+           const CgenOptions& opts)
+    : prog(p), safeMode(opts.safe) {
     consts = p->const_pool;
     for (const auto& kv : p->funcs) {
         const LirFunction& f = kv.second;
@@ -171,6 +204,183 @@ Cgen::Cgen(const LirProgram* p, const std::map<std::string, LirFunction>* fastSn
 }
 
 Cgen::~Cgen() = default;
+
+// ---------------------------------------------------------------- 裸档槽类型不动点
+//
+// 保守单值格：所有写点必须给出同一个类型，否则降级 QVT_UNKNOWN。
+// 这是「静态可证才裸跑」的判据：拿不到证明的运算继续走现状的运行时分派。
+// 分支汇合用 meet（不同即 UNKNOWN）；GUARD_* 只在成功边窄化，失败边保留原状。
+void Cgen::computeSlotTypes(const LirFunction& f) {
+    auto cached = typeCache.find(&f);
+    if (cached != typeCache.end()) {
+        curTypes = &cached->second;
+        return;
+    }
+    const int n = (int)f.instrs.size();
+    const int nv = std::max(f.n_slots_v, f.n_bind_slots);
+    std::vector<std::vector<uint8_t>> st((size_t)n + 1,
+                                         std::vector<uint8_t>((size_t)nv, QVT_UNKNOWN));
+    std::deque<int> work;
+    std::vector<char> queued((size_t)n + 1, 0);
+    std::vector<char> visited((size_t)n + 1, 0);
+    work.push_back(0);
+    queued[0] = 1;
+    visited[0] = 1;
+
+    const auto local = [nv](int32_t s) {
+        return s >= 0 && s < nv &&
+               (((uint32_t)s & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) == 0);
+    };
+    const auto get = [&](const std::vector<uint8_t>& a, int32_t s) -> uint8_t {
+        return local(s) ? a[(size_t)s] : QVT_UNKNOWN;
+    };
+    const auto put = [&](std::vector<uint8_t>& a, int32_t s, uint8_t t) {
+        if (local(s)) a[(size_t)s] = t;
+    };
+    const auto merge = [&](int target, const std::vector<uint8_t>& src) -> bool {
+        if (target < 0 || target > n) return false;
+        std::vector<uint8_t>& dst = st[(size_t)target];
+        if (!visited[(size_t)target]) {
+            visited[(size_t)target] = 1;
+            dst = src;
+            return true;
+        }
+        bool changed = false;
+        for (int s = 0; s < nv; s++) {
+            const uint8_t old = dst[(size_t)s];
+            const uint8_t want = old == src[(size_t)s] ? old : QVT_UNKNOWN;
+            if (want != old) {
+                dst[(size_t)s] = want;
+                changed = true;
+            }
+        }
+        return changed;
+    };
+    const auto push = [&](int pc) {
+        if (pc >= 0 && pc <= n && !queued[(size_t)pc]) {
+            queued[(size_t)pc] = 1;
+            work.push_back(pc);
+        }
+    };
+    const auto mergeAt = [&](int target, const std::vector<uint8_t>& src) -> bool {
+        return merge(target, src);
+    };
+
+    while (!work.empty()) {
+        const int pc = work.front();
+        work.pop_front();
+        queued[(size_t)pc] = 0;
+        if (pc >= n) continue;
+        const LirInstr& in = f.instrs[(size_t)pc];
+        const std::vector<uint8_t>& before = st[(size_t)pc];
+        std::vector<uint8_t> after = before;
+        const uint8_t ta = get(before, in.a), tb = get(before, in.b);
+        switch (in.op) {
+            case LIR_CONST_VAL: {
+                const uint8_t t = in.a >= 0 && in.a < (int)consts.size()
+                                      ? constVType(consts[(size_t)in.a])
+                                      : QVT_UNKNOWN;
+                put(after, in.dst, t);
+                break;
+            }
+            case LIR_MOV_V:
+                put(after, in.dst, ta);
+                break;
+            case LIR_STORE_F64:
+                put(after, in.dst, QVT_NUM);
+                break;
+            case LIR_CMP_F:
+                put(after, in.dst, QVT_BOOL);
+                break;
+            case LIR_MAKE_ARRAY:
+                put(after, in.dst, QVT_ARR);
+                break;
+            case LIR_MAKE_DICT:
+                put(after, in.dst, QVT_DICT);
+                break;
+            case LIR_ARITH_GEN: {
+                uint8_t t = QVT_UNKNOWN;
+                if (in.pred >= 7 && in.pred <= 14) {
+                    t = QVT_BOOL;
+                } else if (in.pred >= 1 && in.pred <= 3) {
+                    if (ta == QVT_INT && tb == QVT_INT) t = QVT_INT;
+                    else if (ta == QVT_STR || tb == QVT_STR) t = QVT_STR;
+                    else if (numLike(ta) && numLike(tb)) t = QVT_NUM;
+                } else if (in.pred >= 4 && in.pred <= 6) {
+                    if (numLike(ta) && numLike(tb)) t = QVT_NUM;
+                }
+                put(after, in.dst, t);
+                break;
+            }
+            case LIR_UNARY_GEN: {
+                uint8_t t = QVT_UNKNOWN;
+                if (in.pred == 1) t = ta == QVT_INT ? QVT_INT : (ta == QVT_NUM ? QVT_NUM : QVT_UNKNOWN);
+                else if (in.pred == 2) t = QVT_BOOL;
+                put(after, in.dst, t);
+                break;
+            }
+            case LIR_GUARD_TYPE:
+                for (int32_t s : in.args) put(after, s, guardVType(in.pred));
+                break;
+            case LIR_GUARD_NUM:
+                for (int32_t s : in.args) put(after, s, QVT_NUM);
+                break;
+            case LIR_CALL_BUILTIN: {
+                uint8_t t = QVT_UNKNOWN;
+                if (in.name_idx >= 0 && in.name_idx < (int)f.name_table.size()) {
+                    const std::string& nm = f.name_table[(size_t)in.name_idx];
+                    // 只登记「任何输入都产出该 tag」的纯内建；返回 any / 可失败
+                    // 的内建一律保持 UNKNOWN，避免把 null 当裸值读。
+                    static const char* const kIntBuiltins[] = {
+                        "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl", "bit_shr",
+                        "glen", "arr_len", "str_len"};
+                    static const char* const kStrBuiltins[] = {"int_to_str"};
+                    for (const char* b : kIntBuiltins) {
+                        if (nm == b) { t = QVT_INT; break; }
+                    }
+                    if (t == QVT_UNKNOWN) {
+                        for (const char* b : kStrBuiltins) {
+                            if (nm == b) { t = QVT_STR; break; }
+                        }
+                    }
+                }
+                put(after, in.dst, t);
+                break;
+            }
+            case LIR_INDEX_GET:
+            case LIR_CALL_USER:
+            case LIR_CALL_MODULE:
+            case LIR_CALL_DYNAMIC:
+            case LIR_CALL_OMETHOD:
+            case LIR_FIELD_GET:
+                put(after, in.dst, QVT_UNKNOWN);
+                break;
+            default:
+                break;
+        }
+        if (in.op == LIR_JMP || in.op == LIR_STOP || in.op == LIR_THROW ||
+            in.op == LIR_THROWVAL) {
+            if (in.op == LIR_JMP && mergeAt(in.target, after)) push(in.target);
+            continue;
+        }
+        const bool isGuard = in.op == LIR_GUARD_NUM || in.op == LIR_GUARD_TYPE;
+        if (isGuard && mergeAt(in.target, before)) push(in.target);
+        if (mergeAt(pc + 1, after)) push(pc + 1);
+        if (!isGuard && (in.op == LIR_BR_IF_NOT || in.op == LIR_BR_IF ||
+                         in.op == LIR_BR_F)) {
+            if (mergeAt(in.target, after)) push(in.target);
+        }
+    }
+    auto inserted = typeCache.emplace(&f, std::move(st));
+    curTypes = &inserted.first->second;
+}
+
+uint8_t Cgen::slotTypeAt(int32_t slot, int pc) const {
+    if (curTypes == nullptr || pc < 0 || pc >= (int)curTypes->size()) return QVT_UNKNOWN;
+    if (slot < 0 || slot >= (int)(*curTypes)[(size_t)pc].size()) return QVT_UNKNOWN;
+    if (((uint32_t)slot & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) != 0) return QVT_UNKNOWN;
+    return (*curTypes)[(size_t)pc][(size_t)slot];
+}
 
 // ---------------------------------------------------------------- 槽引用
 
@@ -430,7 +640,27 @@ void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
     // F2：含 try 的函数槽声明 volatile —— setjmp/longjmp 契约。
     const char* vol = hasTry ? "volatile " : "";
     const int nv = std::max(f.n_slots_v, f.n_bind_slots);
-    for (int s = 0; s < nv; s++) emit(fmt("  %sV16 s%d = qotrt_none_v();", vol, s));
+    // 裸档：VT_NONE == 0，值初始化等价于 qotrt_none_v()；同时按实际引用
+    // 槽声明（SSA 合并后大量编号空洞），消除无人读写的槽声明与初始化。
+    std::vector<char> used((size_t)nv, 0);
+    if (!safeMode) {
+        for (const LirInstr& ins : f.instrs) {
+            std::vector<int32_t> slots = {ins.dst, ins.a, ins.b, ins.c};
+            slots.insert(slots.end(), ins.args.begin(), ins.args.end());
+            for (int32_t s : slots) {
+                if (s >= 0 && s < nv &&
+                    (((uint32_t)s & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) == 0)) {
+                    used[(size_t)s] = 1;
+                }
+            }
+        }
+        for (int k = 0; k < f.n_bind_slots && k < nv; k++) used[(size_t)k] = 1;
+    }
+    for (int s = 0; s < nv; s++) {
+        if (!safeMode && !used[(size_t)s]) continue;
+        emit(safeMode ? fmt("  %sV16 s%d = qotrt_none_v();", vol, s)
+                      : fmt("  %sV16 s%d = {};", vol, s));
+    }
     for (int s = 0; s < f.n_slots_f; s++) emit(fmt("  %sdouble f%d = 0.0;", vol, s));
     if (hasEnv) {
         emit("  QEnv *env0 = (QEnv *)0;");
@@ -459,7 +689,7 @@ void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
     std::vector<std::string> body;
     emitBody(f, &body, nt, isMain, isMain ? nullptr : "depth");
     for (const std::string& s : body) emit(s);
-    if (isMain) emit("  *ret = qotrt_null_v();");
+    if (isMain) emit(safeMode ? "  *ret = qotrt_null_v();" : "  QOTRT_SET_NULL(*ret);");
     emit("}");
     curEnv0.clear();
     curVolatile = false;
@@ -509,6 +739,8 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
                     const char* depthParam) {
     // E3：常量键折叠需要「槽 → 常量池」的函数内信息（发射顺序严格 per-function）。
     curF = &f;
+    if (safeMode) curTypes = nullptr;
+    else computeSlotTypes(f);
     const int n = (int)f.instrs.size();
     // F2 + 【F-EXDEPTH】：两条深度表 —— 线性（旧口径，TRY_PUSH/PO P顺序累加）
     // 与运行期（landing 视为已摘帧）。emitTryUnwind 取两者差值的 min。
@@ -534,12 +766,20 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
         const LirInstr& i = f.instrs[(size_t)pc];
         if (pc == 0 || isJumpTarget(f, pc)) out->push_back(fmt("L%d:;", pc));
         // 融合优先：裸比较+分支 → 未组化比较+分支 → F64 组 → 下标+算术 →
-        // 独占追加 → 通用组。
-        int consumed = tryFusedCmpBranch(f, pc, out);
-        if (!consumed) consumed = tryFusedArithBranch(f, pc, out);
-        if (!consumed) consumed = tryF64Group(f, pc, out);
-        if (!consumed) consumed = tryFusedIdxArith(f, pc, out);
-        if (!consumed) consumed = tryAppendPattern(f, pc, out);
+        // 独占追加 → 通用组。裸档下融合层的快/慢双体与逐指令静态单态化重复，
+        // 且会让 curPc 跨指令，故只走逐指令路径。
+        int consumed = 0;
+        if (safeMode) {
+            consumed = tryFusedCmpBranch(f, pc, out);
+            if (!consumed) consumed = tryFusedArithBranch(f, pc, out);
+            if (!consumed) consumed = tryF64Group(f, pc, out);
+            if (!consumed) consumed = tryFusedIdxArith(f, pc, out);
+            if (!consumed) consumed = tryAppendPattern(f, pc, out);
+        } else {
+            // F64 组携带「非 F64 值回退通用语义」的 srcOp 慢臂，属于语言语义，
+            // 不是冗余快路径；裸档必须保留，否则整数槽被 LOAD_F64 读成 0。
+            consumed = tryF64Group(f, pc, out);
+        }
         if (consumed) {
             pc += consumed;
             continue;
@@ -591,23 +831,31 @@ std::string Cgen::constInitLine(int32_t slot, int32_t idx) const {
     if (inRange) {
         const LirConstVal& cv = consts[(size_t)idx];
         if (cv.kind == LirConstVal::Kind::Bool) {
-            return fmt("  s%d = qotrt_bool(%s);", slot, cv.b ? "true" : "false");
+            return safeMode
+                       ? fmt("  s%d = qotrt_bool(%s);", slot, cv.b ? "true" : "false")
+                       : fmt("  QOTRT_SET_BOOL(s%d, %s);", slot, cv.b ? "true" : "false");
         }
         if (cv.kind == LirConstVal::Kind::Int && !cv.big && !numLegacy()) {
-            return fmt("  s%d = qotrt_int(%lldLL);", slot, (long long)cv.i);
+            return safeMode
+                       ? fmt("  s%d = qotrt_int(%lldLL);", slot, (long long)cv.i)
+                       : fmt("  QOTRT_SET_INT(s%d, %lldLL);", slot, (long long)cv.i);
         }
         if (cv.kind == LirConstVal::Kind::Int || cv.kind == LirConstVal::Kind::Float) {
             double d = cv.f;
             if (cv.kind == LirConstVal::Kind::Int) {
                 d = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
             }
-            return fmt("  s%d = qotrt_num(%s);", slot, cLiteralDouble(d).c_str());
+            return safeMode
+                       ? fmt("  s%d = qotrt_num(%s);", slot, cLiteralDouble(d).c_str())
+                       : fmt("  QOTRT_SET_NUM(s%d, %s);", slot, cLiteralDouble(d).c_str());
         }
-        return fmt("  s%d = qotrt_consts[%d];", slot, idx);
+        return safeMode ? fmt("  s%d = qotrt_consts[%d];", slot, idx)
+                        : fmt("  QOTRT_COPY_V16(s%d, qotrt_consts[%d]);", slot, idx);
     }
     // 与 lir_cgen._const_init_line 同形：越界下标也走 qotrt_consts[k] 直读，
     // 不退化成 qotrt_const(k) 调用（逐字节对拍口径）。
-    return fmt("  s%d = qotrt_consts[%d];", slot, idx);
+    return safeMode ? fmt("  s%d = qotrt_consts[%d];", slot, idx)
+                    : fmt("  QOTRT_COPY_V16(s%d, qotrt_consts[%d]);", slot, idx);
 }
 
 std::vector<std::string> Cgen::emitConstVal(const LirInstr& i) {
@@ -618,22 +866,33 @@ std::vector<std::string> Cgen::emitConstVal(const LirInstr& i) {
     if (inRange) {
         const LirConstVal& cv = consts[(size_t)i.a];
         if (cv.kind == LirConstVal::Kind::Bool) {
-            return {fmt("  %s = qotrt_bool(%s);", vref(i.dst).c_str(),
-                        cv.b ? "true" : "false")};
+            return {safeMode
+                        ? fmt("  %s = qotrt_bool(%s);", vref(i.dst).c_str(),
+                              cv.b ? "true" : "false")
+                        : fmt("  QOTRT_SET_BOOL(%s, %s);", vref(i.dst).c_str(),
+                              cv.b ? "true" : "false")};
         }
         if (cv.kind == LirConstVal::Kind::Int && !cv.big && !numLegacy()) {
-            return {fmt("  %s = qotrt_int(%lldLL);", vref(i.dst).c_str(),
-                        (long long)cv.i)};
+            return {safeMode
+                        ? fmt("  %s = qotrt_int(%lldLL);", vref(i.dst).c_str(),
+                              (long long)cv.i)
+                        : fmt("  QOTRT_SET_INT(%s, %lldLL);", vref(i.dst).c_str(),
+                              (long long)cv.i)};
         }
         if (cv.kind == LirConstVal::Kind::Int || cv.kind == LirConstVal::Kind::Float) {
             double d = cv.f;
             if (cv.kind == LirConstVal::Kind::Int) {
                 d = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
             }
-            return {fmt("  %s = qotrt_num(%s);", vref(i.dst).c_str(),
-                        cLiteralDouble(d).c_str())};
+            return {safeMode
+                        ? fmt("  %s = qotrt_num(%s);", vref(i.dst).c_str(),
+                              cLiteralDouble(d).c_str())
+                        : fmt("  QOTRT_SET_NUM(%s, %s);", vref(i.dst).c_str(),
+                              cLiteralDouble(d).c_str())};
         }
-        return {fmt("  %s = qotrt_consts[%d];", vref(i.dst).c_str(), i.a)};
+        return {safeMode ? fmt("  %s = qotrt_consts[%d];", vref(i.dst).c_str(), i.a)
+                         : fmt("  QOTRT_COPY_V16(%s, qotrt_consts[%d]);",
+                               vref(i.dst).c_str(), i.a)};
     }
     return {fmt("  %s = qotrt_const(%d);", vref(i.dst).c_str(), i.a)};
 }
@@ -678,8 +937,107 @@ static std::vector<std::string> intArmImpl(int pred, const std::string& ra,
     return out;
 }
 
+// 裸档算术：只在两侧类型都被静态证明时发射；语义与 qotrt_arith 的对应臂逐条一致
+// （int⊕int 溢出提升 double、% 的 0/-1 特例、/ 与 ** 恒 double、比较精确 i64）。
+static std::vector<std::string> nakedArith(int pred, uint8_t ta, uint8_t tb,
+                                           const std::string& ra,
+                                           const std::string& rb,
+                                           const std::string& rd) {
+    std::vector<std::string> E;
+    const auto numExpr = [](uint8_t t, const std::string& r) {
+        return t == QVT_INT ? fmt("(double)%s.u.i", r.c_str()) : fmt("%s.u.d", r.c_str());
+    };
+    if (pred >= 7 && pred <= 12 && numLike(ta) && numLike(tb)) {
+        const char* cmp = pred == 7 ? ">" : (pred == 8 ? "<" : (pred == 9 ? ">=" :
+                          (pred == 10 ? "<=" : (pred == 11 ? "==" : "!="))));
+        if (ta == QVT_INT && tb == QVT_INT) {
+            E.push_back(fmt("    QOTRT_SET_BOOL(%s, %s.u.i %s %s.u.i);", rd.c_str(),
+                            ra.c_str(), cmp, rb.c_str()));
+        } else {
+            E.push_back(fmt("    QOTRT_SET_BOOL(%s, %s %s %s);", rd.c_str(),
+                            numExpr(ta, ra).c_str(), cmp, numExpr(tb, rb).c_str()));
+        }
+        return E;
+    }
+    if (pred == 11 || pred == 12) {
+        if (ta == QVT_STR && tb == QVT_STR) {
+            E.push_back(fmt("    QStr *_sa = (QStr *)%s.u.p, *_sb = (QStr *)%s.u.p;",
+                            ra.c_str(), rb.c_str()));
+            E.push_back(fmt("    QOTRT_SET_BOOL(%s, (_sa == _sb) || "
+                            "(_sa->len == _sb->len && "
+                            "memcmp(_sa->s, _sb->s, (size_t)_sa->len) == 0));",
+                            rd.c_str()));
+            return E;
+        }
+        return E;
+    }
+    if (pred < 1 || pred > 6 || !numLike(ta) || !numLike(tb)) return E;
+    if (ta == QVT_INT && tb == QVT_INT) {
+        if (pred <= 3) {
+            const char* fn = pred == 1 ? "add" : (pred == 2 ? "sub" : "mul");
+            const char* op = pred == 1 ? "+" : (pred == 2 ? "-" : "*");
+            E.push_back("    long long _r;");
+            E.push_back(fmt("    if (!__builtin_%s_overflow(%s.u.i, %s.u.i, &_r)) "
+                            "{ QOTRT_SET_INT(%s, _r); }", fn, ra.c_str(), rb.c_str(),
+                            rd.c_str()));
+            E.push_back(fmt("    else { QOTRT_SET_NUM(%s, (double)%s.u.i %s "
+                            "(double)%s.u.i); }", rd.c_str(), ra.c_str(), op, rb.c_str()));
+        } else if (pred == 5) {
+            E.push_back(fmt("    if (%s.u.i == 0) QOTRT_SET_NUM(%s, 0.0);",
+                            rb.c_str(), rd.c_str()));
+            E.push_back(fmt("    else if (%s.u.i == -1) QOTRT_SET_INT(%s, 0);",
+                            rb.c_str(), rd.c_str()));
+            E.push_back(fmt("    else QOTRT_SET_INT(%s, %s.u.i %% %s.u.i);",
+                            rd.c_str(), ra.c_str(), rb.c_str()));
+        } else {
+            const char* fn = pred == 4 ? "qotrt_fdiv" : "pow";
+            E.push_back(fmt("    QOTRT_SET_NUM(%s, %s((double)%s.u.i, (double)%s.u.i));",
+                            rd.c_str(), fn, ra.c_str(), rb.c_str()));
+        }
+        return E;
+    }
+    const std::string ea = numExpr(ta, ra), eb = numExpr(tb, rb);
+    if (pred <= 3) {
+        const char* op = pred == 1 ? "+" : (pred == 2 ? "-" : "*");
+        E.push_back(fmt("    QOTRT_SET_NUM(%s, %s %s %s);", rd.c_str(), ea.c_str(), op,
+                        eb.c_str()));
+    } else {
+        const char* fn = pred == 4 ? "qotrt_fdiv" : (pred == 5 ? "qotrt_fmod_" : "pow");
+        E.push_back(fmt("    QOTRT_SET_NUM(%s, %s(%s, %s));", rd.c_str(), fn, ea.c_str(),
+                        eb.c_str()));
+    }
+    return E;
+}
+
 std::vector<std::string> Cgen::emitArithGen(const LirInstr& i) {
     const std::string ra = vref(i.a), rb = vref(i.b), rd = vref(i.dst);
+    if (!safeMode) {
+        const uint8_t ta = slotTypeAt(i.a, curPc), tb = slotTypeAt(i.b, curPc);
+        std::vector<std::string> naked = nakedArith(i.pred, ta, tb, ra, rb, rd);
+        if (!naked.empty()) {
+            naked.insert(naked.begin(), "  {");
+            naked.push_back("  }");
+            return naked;
+        }
+        // 无静态证明：保留紧凑的双数值快路径 + 通用运行时回退。
+        // 快路径只写 t/u 字段（不经 qotrt_int/num/bool 构造器），避免 IPA 放大。
+        const std::vector<std::string> integer =
+            nakedArith(i.pred, QVT_INT, QVT_INT, ra, rb, rd);
+        if (!integer.empty()) {
+            // 只内联 i64 分支：循环计数器/位掩码几乎全是 INT；NUM 路径交给
+            // 运行时通用实现，省掉一半快路径代码（编译时间 / 运行性能平衡点）。
+            std::vector<std::string> E = {
+                fmt("  if (%s.t == VT_INT && %s.t == VT_INT) {", ra.c_str(), rb.c_str())};
+            E.insert(E.end(), integer.begin(), integer.end());
+            E.push_back("  } else {");
+            E.push_back(fmt("    qotrt_arith(%d, %s, %s, %s);", i.pred, va(i.a).c_str(),
+                            va(i.b).c_str(), va(i.dst).c_str()));
+            E.push_back("  }");
+            return E;
+        }
+        return {fmt("  qotrt_arith(%d, %s, %s, %s);", i.pred, va(i.a).c_str(),
+                    va(i.b).c_str(), va(i.dst).c_str())};
+    }
     std::string fast;
     if (1 <= i.pred && i.pred <= 6) {
         if (i.pred <= 3) {
@@ -743,6 +1101,25 @@ std::vector<std::string> Cgen::emitArithGen(const LirInstr& i) {
 
 std::vector<std::string> Cgen::emitUnaryGen(const LirInstr& i) {
     const std::string ra = vref(i.a), rd = vref(i.dst);
+    if (!safeMode) {
+        const uint8_t ta = slotTypeAt(i.a, curPc);
+        if (i.pred == 1 && ta == QVT_NUM) {
+            return {fmt("  QOTRT_SET_NUM(%s, -%s.u.d);", rd.c_str(), ra.c_str())};
+        }
+        if (i.pred == 1 && ta == QVT_INT) {
+            return {"  {", "    long long _r;",
+                    fmt("    if (!__builtin_sub_overflow(0LL, %s.u.i, &_r)) "
+                        "{ QOTRT_SET_INT(%s, _r); }", ra.c_str(), rd.c_str()),
+                    fmt("    else { QOTRT_SET_NUM(%s, -(double)%s.u.i); }",
+                        rd.c_str(), ra.c_str()),
+                    "  }"};
+        }
+        if (i.pred == 2 && ta == QVT_BOOL) {
+            return {fmt("  QOTRT_SET_BOOL(%s, !(%s.u.d != 0));", rd.c_str(), ra.c_str())};
+        }
+        return {fmt("  qotrt_unary(%d, %s, %s);", i.pred, va(i.a).c_str(),
+                    va(i.dst).c_str())};
+    }
     if (i.pred == 1) {
         return {fmt("  if (%s.t == VT_NUM) {", ra.c_str()),
                 fmt("    %s = qotrt_num(-%s.u.d);", rd.c_str(), ra.c_str()),
@@ -757,9 +1134,44 @@ std::vector<std::string> Cgen::emitUnaryGen(const LirInstr& i) {
 std::vector<std::string> Cgen::emitIndexGet(const LirInstr& i) {
     const std::string rc = vref(i.a), rx = vref(i.b), rd = vref(i.dst);
     const std::string kh = keyhashExpr(i.b, rx);
+    if (!safeMode) {
+        const uint8_t tc = slotTypeAt(i.a, curPc), tx = slotTypeAt(i.b, curPc);
+        const std::string ix = tx == QVT_INT ? fmt("%s.u.i", rx.c_str())
+                                             : fmt("%s.u.d", rx.c_str());
+        if (tc == QVT_ARR && numLike(tx)) {
+            return {fmt("  { QArr* _a = (QArr*)%s.u.p; long long _i = (long long)%s;",
+                        rc.c_str(), ix.c_str()),
+                    fmt("    if (_i >= 0 && _i < _a->len) QOTRT_COPY_V16(%s, _a->a[(int)_i]); "
+                        "else QOTRT_SET_NONE(%s); }", rd.c_str(), rd.c_str())};
+        }
+        if (tc == QVT_STR && numLike(tx)) {
+            return {"  {",
+                    fmt("    QStr* _q = (QStr *)%s.u.p; long long _j = (long long)%s;",
+                        rc.c_str(), ix.c_str()),
+                    fmt("    if (_j >= 0 && _j < _q->len) { QStr* _ci = &qotrt_char_intern"
+                        "[(unsigned char)_q->s[(int)_j]].q; %s.t = VT_STR; %s.u.p = _ci; }",
+                        rd.c_str(), rd.c_str()),
+                    fmt("    else QOTRT_SET_NONE(%s);", rd.c_str()),
+                    "  }"};
+        }
+        if (tc == QVT_DICT && tx == QVT_STR) {
+            return {fmt("  { QStr* _k = (QStr *)%s.u.p; uint64_t _kh = %s;",
+                        rx.c_str(), kh.c_str()),
+                    fmt("    V16* _h = qotrt_dict_find1((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                        rc.c_str()),
+                    fmt("    if (!_h) _h = qotrt_dict_find((QDict*)%s.u.p, _k->s, _k->len, _kh);",
+                        rc.c_str()),
+                    fmt("    if (_h) QOTRT_COPY_V16(%s, *_h); else QOTRT_SET_NONE(%s); }",
+                        rd.c_str(), rd.c_str())};
+        }
+    }
     const std::string fallback =
         fmt("    qotrt_index_get(%s, %s, %s);", va(i.a).c_str(), va(i.b).c_str(),
             va(i.dst).c_str());
+    if (!safeMode) {
+        return {fmt("  qotrt_index_get(%s, %s, %s);", va(i.a).c_str(),
+                    va(i.b).c_str(), va(i.dst).c_str())};
+    }
     // PROMAX-G4：_spec_type（GUARD_TYPE 已证容器槽类型）→ 单容器分支
     // （容器 t 检查由 guard 承担，下标/键类型检查保留）。
     const int spec = i.spec_type;
@@ -856,9 +1268,30 @@ std::vector<std::string> Cgen::emitIndexGet(const LirInstr& i) {
 std::vector<std::string> Cgen::emitIndexSet(const LirInstr& i) {
     const std::string rc = vref(i.a), rx = vref(i.b), rv = vref(i.c);
     const std::string kh = keyhashExpr(i.b, rx);
+    if (!safeMode) {
+        const uint8_t tc = slotTypeAt(i.a, curPc), tx = slotTypeAt(i.b, curPc);
+        if (tc == QVT_ARR && numLike(tx)) {
+            const std::string ix = tx == QVT_INT
+                                       ? fmt("(long long)%s.u.i", rx.c_str())
+                                       : fmt("(long long)%s.u.d", rx.c_str());
+            return {fmt("  { QArr *_a = (QArr *)%s.u.p; long long _i = %s;",
+                        rc.c_str(), ix.c_str()),
+                    fmt("    if (_i >= 0 && _i < _a->len) "
+                        "QOTRT_COPY_V16(_a->a[(int)_i], %s); }", rv.c_str())};
+        }
+        if (tc == QVT_DICT && tx == QVT_STR) {
+            return {fmt("  { QStr *_k = (QStr *)%s.u.p;", rx.c_str()),
+                    fmt("    QOTRT_COPY_V16(*qotrt_dict_at((QDict *)%s.u.p, _k->s, _k->len, %s), %s); }",
+                        rc.c_str(), kh.c_str(), rv.c_str())};
+        }
+    }
     const std::string fallback =
         fmt("    qotrt_index_set(%s, %s, %s);", va(i.a).c_str(), va(i.b).c_str(),
             va(i.c).c_str());
+    if (!safeMode) {
+        return {fmt("  qotrt_index_set(%s, %s, %s);", va(i.a).c_str(),
+                    va(i.b).c_str(), va(i.c).c_str())};
+    }
     const int spec = i.spec_type;
     if (spec == 5) {  // VT_ARR
         if (unsafeIndex) {
@@ -910,7 +1343,7 @@ std::vector<std::string> Cgen::emitOmethod(const LirInstr& i,
     std::vector<std::string> E;
     E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
     for (int k = 0; k < (int)i.args.size(); k++) {
-        E.push_back(fmt("    a%d[%d] = %s;", pc, k, vref(i.args[(size_t)k]).c_str()));
+        E.push_back(argCopyLine(safeMode, pc, k, vref(i.args[(size_t)k])));
     }
     const std::string depthExpr = isMain ? std::string("1")
                                         : fmt("(%s + 1)", depthParam);
@@ -997,7 +1430,12 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
         case LIR_CONST_VAL:
             return emitConstVal(i);
         case LIR_MOV_V:
-            E.push_back(fmt("  %s = %s;", vref(i.dst).c_str(), vref(i.a).c_str()));
+            if (safeMode) {
+                E.push_back(fmt("  %s = %s;", vref(i.dst).c_str(), vref(i.a).c_str()));
+            } else {
+                E.push_back(fmt("  QOTRT_COPY_V16(%s, %s);", vref(i.dst).c_str(),
+                                vref(i.a).c_str()));
+            }
             return E;
         case LIR_MOV_F:
             E.push_back(fmt("  f%d = f%d;", (int)i.dst, (int)i.a));
@@ -1096,7 +1534,8 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                 E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
                             "qotrt_landings = qotrt_landings->prev;");
             }
-            E.push_back(fmt("  *ret = %s; return;", vref(i.a).c_str()));
+            E.push_back(safeMode ? fmt("  *ret = %s; return;", vref(i.a).c_str())
+                                 : fmt("  QOTRT_COPY_V16(*ret, %s); return;", vref(i.a).c_str()));
             return E;
         case LIR_RET_F:
             if (curVolatile) {
@@ -1153,16 +1592,14 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                 } else if (nm == "output") {
                     E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
                     for (int k = 0; k < (int)i.args.size(); k++) {
-                        E.push_back(fmt("    a%d[%d] = %s;", pc, k,
-                                        vref(i.args[(size_t)k]).c_str()));
+                        E.push_back(argCopyLine(safeMode, pc, k, vref(i.args[(size_t)k])));
                     }
                     E.push_back(fmt("    qotrt_output(a%d, %d); }", pc, i.argc));
                     E.push_back(fmt("  %s = qotrt_null_v();", vref(i.dst).c_str()));
                 } else {
                     E.push_back(fmt("  { V16 a%d[%d];", pc, std::max(1, i.argc)));
                     for (int k = 0; k < (int)i.args.size(); k++) {
-                        E.push_back(fmt("    a%d[%d] = %s;", pc, k,
-                                        vref(i.args[(size_t)k]).c_str()));
+                        E.push_back(argCopyLine(safeMode, pc, k, vref(i.args[(size_t)k])));
                     }
                     E.push_back(fmt("    %s = qotrt_%s(a%d, %d); }", vref(i.dst).c_str(),
                                     symSuffix, pc, i.argc));

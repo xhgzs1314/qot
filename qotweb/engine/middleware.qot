@@ -1,0 +1,55 @@
+// ============================================================================
+// qotweb.engine.middleware —— 洋葱模型执行器
+// ----------------------------------------------------------------------------
+// 签名：mw(ctx, next) -> res
+//   * attach 顺序即进入顺序，返回时逆序；
+//   * 中间件可以短路：不调用 next、直接返回自己的 res；
+//   * 链尾（idx 用尽）进入路由分派，因此 404/405 也走同一条返回链，
+//     日志与头部后处理对"命中"和"未命中"完全一致。
+//
+// next 是零参闭包，捕获当前下标与上下文；每一层递归各有独立帧，
+// 因此不会出现"共享下标"造成的串层问题。
+// ============================================================================
+
+// ---- 注册中间件（返回 app，便于链式）----
+any_t func attach(app, mw) {
+    if (is_null(app)) {
+        return app;
+    }
+    var list = dict_get(app, "middlewares");
+    if (is_null(list)) {
+        list = arr_new();
+        dict_set(app, "middlewares", list);
+    }
+    if (is_null(mw)) {
+        return app;
+    }
+    arr_push(list, mw);
+    return app;
+}
+
+// ---- 执行第 idx 层（递归体）----
+any_t func invoke(list, idx, ctx) {
+    if (is_null(list)) {
+        return dispatch(ctx);
+    }
+    var n = arr_len(list);
+    if (idx >= n) {
+        return dispatch(ctx);
+    }
+    var mw = arr_get(list, idx);
+    if (is_null(mw)) {
+        return invoke(list, idx + 1, ctx);
+    }
+    var next = func() -> invoke(list, idx + 1, ctx);
+    return call2(mw, ctx, next);
+}
+
+// ---- 执行整条链 ----
+any_t func run(app, ctx) {
+    var list = null;
+    if (is_null(app) == false) {
+        list = dict_get(app, "middlewares");
+    }
+    return invoke(list, 0, ctx);
+}

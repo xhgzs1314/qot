@@ -1,0 +1,687 @@
+// ============================================================================
+// qotweb.adapters.dev_http —— 开发用 HTTP/1.0 适配器
+// ----------------------------------------------------------------------------
+// 这是整个 qotweb 里**唯一**允许出现连接与字节流的文件：
+//   socket_* / 请求报文解析 / 响应报文序列化 / 连接上限 / 读超时 / 收尾统计。
+// 它只做协议翻译：
+//   字节流 → Request dict → qotweb##handle(app, req) → Response dict → 字节流
+// 业务与路由全在 engine/ 里，本文件不写任何业务逻辑。
+//
+// 依赖约定：宿主文件先 require ../engine/qotweb.qot（qotc 的内联器按路径
+// 字符串去重，适配器再 require 一次会产生第二份引擎代码与重复定义）。
+//
+// 边界：
+//   * 单进程 select 多路复用，HTTP/1.0 + Connection: close（不支持 keep-alive、
+//     chunked、pipeling —— 都在 README 的已知限制里）；
+//   * 请求头上限、请求体上限、每连接读超时都有硬阈值，避免慢客户端拖死；
+//   * 请求体超限时先回 413，再把剩余字节排空（drain）后关连接，
+//     避免客户端还在写就收到 RST 而看不到 413。
+// ============================================================================
+
+// ---- 状态码 → 原因短语 ----
+string_t func reason(status) {
+    var s = to_num(status);
+    if (s == 200) {
+        return "OK";
+    }
+    if (s == 201) {
+        return "Created";
+    }
+    if (s == 204) {
+        return "No Content";
+    }
+    if (s == 301) {
+        return "Moved Permanently";
+    }
+    if (s == 302) {
+        return "Found";
+    }
+    if (s == 304) {
+        return "Not Modified";
+    }
+    if (s == 400) {
+        return "Bad Request";
+    }
+    if (s == 401) {
+        return "Unauthorized";
+    }
+    if (s == 403) {
+        return "Forbidden";
+    }
+    if (s == 404) {
+        return "Not Found";
+    }
+    if (s == 405) {
+        return "Method Not Allowed";
+    }
+    if (s == 409) {
+        return "Conflict";
+    }
+    if (s == 413) {
+        return "Payload Too Large";
+    }
+    if (s == 415) {
+        return "Unsupported Media Type";
+    }
+    if (s == 422) {
+        return "Unprocessable Entity";
+    }
+    if (s == 429) {
+        return "Too Many Requests";
+    }
+    if (s == 500) {
+        return "Internal Server Error";
+    }
+    if (s == 502) {
+        return "Bad Gateway";
+    }
+    if (s == 503) {
+        return "Service Unavailable";
+    }
+    return "Status";
+}
+
+// ---- 私有：选项取值（opts 优先，其次 app.config，最后缺省）----
+any_t func _dhttp_opt(app, opts, key, fallback) {
+    if (is_null(opts) == false) {
+        var v = dict_get(opts, key);
+        if (is_null(v) == false) {
+            return v;
+        }
+    }
+    return config_get(app, key, fallback);
+}
+
+// ---- 私有：缺省日志器（带毫秒前缀，写 stderr）----
+any_t func _dhttp_make_logger() {
+    any_t func dlog(level, message, fields) {
+        var line = "[" + int_to_str(time_now_ms()) + "][" + strings(level) + "] " + strings(message);
+        if (is_null(fields) == false) {
+            var extra = "";
+            try {
+                extra = json_encode(fields);
+            } catch (e) {
+                extra = "";
+            }
+            if (str_empty(extra) == false && extra != "null") {
+                line = line + " " + extra;
+            }
+        }
+        stderr_write(line + "\n");
+        return null;
+    }
+    return dlog;
+}
+
+// ---- 私有：给 app 注入真实时钟与日志（已注入则不覆盖）----
+any_t func _dhttp_install_defaults(app) {
+    var cfg = dict_get(app, "config");
+    if (is_null(cfg) == false) {
+        if (is_null(dict_get(cfg, "now_ms"))) {
+            dict_set(cfg, "now_ms", func() -> time_now_ms());
+        }
+        if (is_null(dict_get(cfg, "logger"))) {
+            dict_set(cfg, "logger", _dhttp_make_logger());
+        }
+    }
+    return app;
+}
+
+// ---- 私有：一次性告警日志（没有 ctx 时用）----
+any_t func _dhttp_log(app, level, message, fields) {
+    var logf = config_get(app, "logger", QW_CONTEXT_DEFAULT_LOG);
+    call3(logf, level, message, fields);
+    return null;
+}
+
+// ---- 私有：解析请求头（不含结尾空行）----
+any_t func parse_head(head) {
+    var out = dict_new();
+    dict_set(out, "ok", false);
+    dict_set(out, "method", "GET");
+    dict_set(out, "target", "/");
+    dict_set(out, "proto", "HTTP/1.0");
+    dict_set(out, "headers", dict_new());
+
+    var lines = str_split(head, "\r\n");
+    if (arr_len(lines) < 1) {
+        return out;
+    }
+    var req_line = str_trim(arr_get(lines, 0));
+    if (str_empty(req_line)) {
+        return out;
+    }
+    var parts = str_split(req_line, " ");
+    if (arr_len(parts) < 2) {
+        return out;
+    }
+    var method = str_upper(str_trim(arr_get(parts, 0)));
+    var target = str_trim(arr_get(parts, 1));
+    var proto = "HTTP/1.0";
+    if (arr_len(parts) >= 3) {
+        proto = str_trim(arr_get(parts, 2));
+    }
+    if (str_empty(method) || str_empty(target)) {
+        return out;
+    }
+
+    var headers = dict_new();
+    var i = 1;
+    var n = arr_len(lines);
+    loop (i < n) {
+        var line = arr_get(lines, i);
+        if (str_empty(str_trim(line)) == false) {
+            var colon = str_find(line, ":", 0);
+            if (colon > 0) {
+                var name = str_lower(str_trim(str_slice(line, 0, colon)));
+                var value = str_trim(str_slice(line, colon + 1, str_len(line)));
+                // 头部值一律去 CR/LF：这是报文层的注入防御
+                value = str_replace(str_replace(value, "\r", ""), "\n", "");
+                if (str_empty(name) == false) {
+                    dict_set(headers, name, value);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    dict_set(out, "ok", true);
+    dict_set(out, "method", method);
+    dict_set(out, "target", target);
+    dict_set(out, "proto", proto);
+    dict_set(out, "headers", headers);
+    return out;
+}
+
+// ---- 私有：响应头序列化时的净化 ----
+string_t func _dhttp_head_value(v) {
+    var s = "";
+    if (is_null(v) == false) {
+        if (type_is(v, "string")) {
+            s = v;
+        } else {
+            s = strings(v);
+        }
+    }
+    return str_replace(str_replace(s, "\r", ""), "\n", "");
+}
+
+// ---- 响应对象 → 完整报文字符串 ----
+// method = "HEAD" 时只回头部（Content-Length 仍按真实负载长度给出）。
+string_t func serialize_response(app, res, method) {
+    var the_res = res;
+    if (is_null(the_res) || is_dict(the_res) == false) {
+        the_res = error_response(500, "internal_error", "invalid response object");
+    }
+    var status = 200;
+    var st = dict_get(the_res, "status");
+    if (is_null(st)) {
+        status = 500;
+    } else {
+        status = to_num(st);
+    }
+    if (status < 100) {
+        status = 500;
+    }
+    if (status > 599) {
+        status = 500;
+    }
+
+    // 负载：file 优先（互斥），否则 body
+    var payload = "";
+    var file_path = dict_get(the_res, "file");
+    if (is_null(file_path) == false) {
+        if (str_empty(strings(file_path)) == false) {
+            var path = strings(file_path);
+            var fh = file_open(path, "r");
+            if (is_null(fh)) {
+                _dhttp_log(app, "error", "response file not readable", &< "file": path >&);
+                return serialize_response(app, error_response(500, "internal_error", "file not readable"), "GET");
+            }
+            payload = file_read_all(fh);
+            file_close(fh);
+        } else {
+            var b = dict_get(the_res, "body");
+            if (is_null(b) == false) {
+                payload = strings(b);
+            }
+        }
+    } else {
+        var b2 = dict_get(the_res, "body");
+        if (is_null(b2) == false) {
+            payload = strings(b2);
+        }
+    }
+
+    var head = "HTTP/1.0 " + int_to_str(status) + " " + reason(status) + "\r\n";
+    var content_type = get_header(the_res, "Content-Type");
+    if (is_null(content_type)) {
+        content_type = "application/octet-stream";
+    }
+    head = head + "Content-Type: " + _dhttp_head_value(content_type) + "\r\n";
+
+    // 用户自定义头：跳过由本层统一生成的三项；同名多值用数组表达
+    var headers = dict_get(the_res, "headers");
+    var items = dict_items(headers);
+    var i = 0;
+    var n = arr_len(items);
+    loop (i < n) {
+        var pair = arr_get(items, i);
+        var name = strings(arr_get(pair, 0));
+        var lname = str_lower(name);
+        var skip = false;
+        if (lname == "content-type") {
+            skip = true;
+        }
+        if (lname == "content-length") {
+            skip = true;
+        }
+        if (lname == "connection") {
+            skip = true;
+        }
+        if (skip == false) {
+            if (str_empty(name) == false && str_contains(name, ":") == false) {
+                var value = arr_get(pair, 1);
+                if (is_array(value)) {
+                    var j = 0;
+                    var vn = arr_len(value);
+                    loop (j < vn) {
+                        head = head + _dhttp_head_value(name) + ": " + _dhttp_head_value(arr_get(value, j)) + "\r\n";
+                        j += 1;
+                    }
+                } else {
+                    head = head + _dhttp_head_value(name) + ": " + _dhttp_head_value(value) + "\r\n";
+                }
+            }
+        }
+        i += 1;
+    }
+
+    head = head + "Content-Length: " + int_to_str(str_len(payload)) + "\r\n";
+    head = head + "Connection: close\r\n\r\n";
+
+    var verb = "GET";
+    if (is_null(method) == false) {
+        verb = str_upper(strings(method));
+    }
+    if (verb == "HEAD") {
+        return head;
+    }
+    return head + payload;
+}
+
+// ---- 私有：新建连接状态 ----
+any_t func _dhttp_conn_new(sock, remote_addr, limits) {
+    var conn = dict_new();
+    dict_set(conn, "sock", sock);
+    dict_set(conn, "remote_addr", remote_addr);
+    dict_set(conn, "buf", "");
+    dict_set(conn, "body", "");
+    dict_set(conn, "need", 0);
+    dict_set(conn, "head", null);
+    dict_set(conn, "head_done", false);
+    dict_set(conn, "draining", false);
+    dict_set(conn, "drained", 0);
+    dict_set(conn, "responded", false);
+    dict_set(conn, "pending_body", false);
+    dict_set(conn, "pending_at", 0);
+    dict_set(conn, "settle_ms", dict_get(limits, "settle_ms"));
+    dict_set(conn, "max_head", dict_get(limits, "max_head"));
+    dict_set(conn, "max_body", dict_get(limits, "max_body"));
+    return conn;
+}
+
+// ---- 私有：在协议层就失败时，直接回一个结构化错误并转入排空状态 ----
+any_t func _dhttp_send_early(app, conn, stats, status, code, message) {
+    if (dict_get(conn, "draining") == true) {
+        return null;
+    }
+    var res = error_response(status, code, message);
+    var payload = serialize_response(app, res, "GET");
+    var sock = dict_get(conn, "sock");
+    var sent = socket_send_all(sock, payload);
+    if (sent > 0) {
+        dict_set(stats, "served", to_num(dict_get(stats, "served")) + 1);
+        dict_set(stats, "bytes_out", to_num(dict_get(stats, "bytes_out")) + sent);
+    } else {
+        dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+    }
+    dict_set(conn, "draining", true);
+    return null;
+}
+
+// ---- 私有：喂入一段字节；返回 "close" 表示可以关连接了 ----
+string_t func _dhttp_feed(app, conn, chunk, stats) {
+    var max_head = to_num(dict_get(conn, "max_head"));
+    var max_body = to_num(dict_get(conn, "max_body"));
+
+    if (dict_get(conn, "draining") == true) {
+        var drained = to_num(dict_get(conn, "drained")) + str_len(chunk);
+        dict_set(conn, "drained", drained);
+        if (drained > max_body * 4 + 1048576) {
+            return "close";
+        }
+        return "keep";
+    }
+
+    if (dict_get(conn, "head_done") == false) {
+        var buf = strings(dict_get(conn, "buf")) + chunk;
+        dict_set(conn, "buf", buf);
+        var sep = str_find(buf, "\r\n\r\n", 0);
+        if (sep < 0) {
+            if (str_len(buf) > max_head) {
+                _dhttp_send_early(app, conn, stats, 400, "bad_request", "request head too large");
+                dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+            }
+            return "keep";
+        }
+        var head_text = str_slice(buf, 0, sep);
+        var rest = str_slice(buf, sep + 4, str_len(buf));
+        var parsed = parse_head(head_text);
+        if (dict_get(parsed, "ok") == false) {
+            _dhttp_send_early(app, conn, stats, 400, "bad_request", "malformed request line");
+            dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+            return "keep";
+        }
+        var need = 0;
+        var has_clen = false;
+        var cl = dict_get(dict_get(parsed, "headers"), "content-length");
+        if (is_null(cl) == false) {
+            has_clen = true;
+            need = str_to_int(strings(cl));
+            if (need < 0) {
+                need = 0;
+            }
+        }
+        if (need > max_body) {
+            _dhttp_send_early(app, conn, stats, 413, "payload_too_large", "request body exceeds limit");
+            dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+            return "keep";
+        }
+        dict_set(conn, "head", parsed);
+        dict_set(conn, "need", need);
+        dict_set(conn, "body", rest);
+        dict_set(conn, "head_done", true);
+        dict_set(conn, "buf", "");
+
+        if (has_clen == false) {
+            // HTTP/1.0 且无 Content-Length：标准库的 http_post 就是这种报文。
+            // 不能等 EOF（客户端要等我们回应才关连接），改用"静默窗口"：
+            // 首个到达块即暂定请求体，静默 WINDOW 毫秒后视为完整。
+            var verb = str_upper(strings(dict_get(parsed, "method")));
+            var body_verb = false;
+            if (verb == "POST") {
+                body_verb = true;
+            }
+            if (verb == "PUT") {
+                body_verb = true;
+            }
+            if (verb == "PATCH") {
+                body_verb = true;
+            }
+            if (body_verb) {
+                dict_set(conn, "pending_body", true);
+                dict_set(conn, "pending_at", time_now_ms() + dict_get(conn, "settle_ms"));
+                return "keep";
+            }
+            return _dhttp_finish(app, conn, stats);
+        }
+
+        if (str_len(rest) < need) {
+            return "keep";
+        }
+    } else {
+        var grown = strings(dict_get(conn, "body")) + chunk;
+        dict_set(conn, "body", grown);
+        if (str_len(grown) > max_body) {
+            _dhttp_send_early(app, conn, stats, 413, "payload_too_large", "request body exceeds limit");
+            dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+            return "keep";
+        }
+        if (dict_get(conn, "pending_body") == true) {
+            // 静默窗口期间有后续块：顺延窗口
+            dict_set(conn, "pending_at", time_now_ms() + dict_get(conn, "settle_ms"));
+            return "keep";
+        }
+    }
+
+    var body = strings(dict_get(conn, "body"));
+    var need2 = to_num(dict_get(conn, "need"));
+    if (str_len(body) < need2) {
+        return "keep";
+    }
+    return _dhttp_finish(app, conn, stats);
+}
+
+// ---- 私有：请求已齐，构造 Request → 引擎 → 序列化 → 发送 ----
+string_t func _dhttp_finish(app, conn, stats) {
+    if (dict_get(conn, "responded") == true) {
+        return "close";
+    }
+    dict_set(conn, "pending_body", false);
+    var parsed = dict_get(conn, "head");
+    if (is_null(parsed)) {
+        return "close";
+    }
+    var body = strings(dict_get(conn, "body"));
+    var limit = to_num(dict_get(conn, "max_body"));
+
+    var fields = dict_new();
+    dict_set(fields, "method", dict_get(parsed, "method"));
+    dict_set(fields, "target", dict_get(parsed, "target"));
+    dict_set(fields, "proto", dict_get(parsed, "proto"));
+    dict_set(fields, "headers", dict_get(parsed, "headers"));
+    var body_slice = body;
+    if (str_len(body) > limit) {
+        body_slice = str_slice(body, 0, limit);
+    }
+    dict_set(fields, "body", body_slice);
+    dict_set(fields, "remote_addr", dict_get(conn, "remote_addr"));
+    var req = request(fields);
+
+    var res = null;
+    try {
+        res = handle(app, req);
+    } catch (e) {
+        _dhttp_log(app, "error", "adapter dispatch failed", &< "detail": describe_error(e) >&);
+        res = error_response(500, "internal_error", "internal error");
+        dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+    }
+
+    var method = strings(dict_get(parsed, "method"));
+    var payload = serialize_response(app, res, method);
+    var sent = socket_send_all(dict_get(conn, "sock"), payload);
+    dict_set(conn, "responded", true);
+    if (sent > 0) {
+        dict_set(stats, "served", to_num(dict_get(stats, "served")) + 1);
+        dict_set(stats, "bytes_out", to_num(dict_get(stats, "bytes_out")) + sent);
+    } else {
+        dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+    }
+    return "close";
+}
+
+// ---- 私有：静默窗口到期的连接结算（每轮 select 后调用一次）----
+any_t func _dhttp_settle(hs, cs, app, stats) {
+    var i = 1;
+    loop (i < arr_len(cs)) {
+        var conn = arr_get(cs, i);
+        var removed = false;
+        if (is_null(conn) == false) {
+            if (dict_get(conn, "pending_body") == true) {
+                if (time_now_ms() >= to_num(dict_get(conn, "pending_at"))) {
+                    _dhttp_finish(app, conn, stats);
+                    socket_close(arr_get(hs, i));
+                    arr_remove_at(hs, i);
+                    arr_remove_at(cs, i);
+                    removed = true;
+                }
+            }
+        }
+        if (removed == false) {
+            i += 1;
+        }
+    }
+    return null;
+}
+
+// ---- 私有：失败结果（起不开监听时用）----
+any_t func _dhttp_fail(message) {
+    var out = dict_new();
+    dict_set(out, "ok", false);
+    dict_set(out, "error", message);
+    dict_set(out, "served", 0);
+    dict_set(out, "bytes_out", 0);
+    dict_set(out, "peak_conns", 0);
+    dict_set(out, "errors", 0);
+    return out;
+}
+
+// ---- 主循环：监听 + select + 收请求 + 发响应 ----
+// opts 可用键：host / port / duration_ms / max_body / max_head / max_conns / idle_ms
+// duration_ms = 0 表示长期运行（由外部 kill 结束）。
+any_t func serve(app, opts) {
+    if (is_null(app)) {
+        return _dhttp_fail("app is null");
+    }
+    _dhttp_install_defaults(app);
+
+    var host = strings(_dhttp_opt(app, opts, "http_host", "127.0.0.1"));
+    var port = to_num(_dhttp_opt(app, opts, "http_port", 8080));
+    var duration = to_num(_dhttp_opt(app, opts, "http_duration_ms", 0));
+    var max_body = to_num(_dhttp_opt(app, opts, "http_max_body", 262144));
+    var max_head = to_num(_dhttp_opt(app, opts, "http_max_head", 16384));
+    var max_conns = to_num(_dhttp_opt(app, opts, "http_max_conns", 32));
+    var idle_ms = to_num(_dhttp_opt(app, opts, "http_idle_ms", 5000));
+
+    var srv = socket_new();
+    if (is_null(srv)) {
+        return _dhttp_fail("socket_new failed");
+    }
+    if (socket_bind(srv, host, port) == false) {
+        socket_close(srv);
+        return _dhttp_fail("bind failed on " + host + ":" + int_to_str(port) + " (port in use?)");
+    }
+    if (socket_listen(srv, 64) == false) {
+        socket_close(srv);
+        return _dhttp_fail("listen failed on " + host + ":" + int_to_str(port));
+    }
+
+    if (start(app) == false) {
+        socket_close(srv);
+        return _dhttp_fail("qotweb##start failed");
+    }
+
+    var settle_ms = to_num(_dhttp_opt(app, opts, "http_settle_ms", 30));
+
+    var limits = dict_new();
+    dict_set(limits, "max_head", max_head);
+    dict_set(limits, "max_body", max_body);
+    dict_set(limits, "settle_ms", settle_ms);
+
+    var stats = dict_new();
+    dict_set(stats, "served", 0);
+    dict_set(stats, "bytes_out", 0);
+    dict_set(stats, "peak_conns", 0);
+    dict_set(stats, "errors", 0);
+
+    var hs = arr_new();
+    var cs = arr_new();
+    arr_push(hs, srv);
+    arr_push(cs, null);
+
+    output("dev_http listening on " + host + ":" + int_to_str(port)
+        + (duration > 0 ? " (duration " + int_to_str(duration) + " ms)" : " (until killed)"));
+
+    var deadline = 0;
+    if (duration > 0) {
+        deadline = time_now_ms() + duration;
+    }
+
+    var running = true;
+    loop (running) {
+        var wait = 200;
+        if (deadline > 0) {
+            var left = deadline - time_now_ms();
+            if (left <= 0) {
+                running = false;
+            } else {
+                if (left < wait) {
+                    wait = left;
+                }
+            }
+        }
+        if (running) {
+            if (wait < 1) {
+                wait = 1;
+            }
+            var ready = socket_select(hs, wait);
+            var rc = arr_len(ready);
+            var k = 0;
+            loop (k < rc) {
+                var h = arr_get(ready, k);
+                if (h == srv) {
+                    if (arr_len(hs) - 1 < max_conns) {
+                        var c = socket_accept(srv);
+                        if (is_null(c)) {
+                            dict_set(stats, "errors", to_num(dict_get(stats, "errors")) + 1);
+                        } else {
+                            socket_set_timeout(c, idle_ms);
+                            socket_set_nodelay(c, true);
+                            arr_push(hs, c);
+                            arr_push(cs, _dhttp_conn_new(c, socket_remote_addr(c), limits));
+                            var live = arr_len(hs) - 1;
+                            if (live > to_num(dict_get(stats, "peak_conns"))) {
+                                dict_set(stats, "peak_conns", live);
+                            }
+                        }
+                    }
+                } else {
+                    var idx = to_num(arr_index_of(hs, h));
+                    if (idx < 1) {
+                        socket_close(h);
+                    } else {
+                        var chunk = socket_recv(h, 8192);
+                        var action = "close";
+                        if (str_empty(chunk) == false) {
+                            action = _dhttp_feed(app, arr_get(cs, idx), chunk, stats);
+                        } else {
+                            // EOF / 读超时：静默窗口里的请求先结算再关
+                            var tail_conn = arr_get(cs, idx);
+                            if (is_null(tail_conn) == false) {
+                                if (dict_get(tail_conn, "pending_body") == true) {
+                                    _dhttp_finish(app, tail_conn, stats);
+                                }
+                            }
+                        }
+                        if (action == "close") {
+                            socket_close(h);
+                            arr_remove_at(hs, idx);
+                            arr_remove_at(cs, idx);
+                        }
+                    }
+                }
+                k += 1;
+            }
+            // 静默窗口到期结算（无 Content-Length 的 HTTP/1.0 请求）
+            _dhttp_settle(hs, cs, app, stats);
+        }
+    }
+
+    // 收尾：关掉所有活连接与监听句柄
+    var j = arr_len(hs);
+    loop (j > 0) {
+        socket_close(arr_get(hs, j - 1));
+        j = j - 1;
+    }
+    shutdown(app);
+
+    var out = dict_new();
+    dict_set(out, "ok", true);
+    dict_set(out, "error", "");
+    dict_set(out, "served", dict_get(stats, "served"));
+    dict_set(out, "bytes_out", dict_get(stats, "bytes_out"));
+    dict_set(out, "peak_conns", dict_get(stats, "peak_conns"));
+    dict_set(out, "errors", dict_get(stats, "errors"));
+    return out;
+}

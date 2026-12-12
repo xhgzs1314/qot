@@ -48,6 +48,7 @@ qotc/
 ├── qotc.exe              # 命令行入口：run / build / --emit=...
 └── runtime/              # 运行时资源
     ├── qot_aot_runtime.h
+    ├── qot_tls.h          # TLS 客户端后端（SChannel / OpenSSL）
     ├── qotrt.lib
     └── gui_*.o
 ```
@@ -98,12 +99,13 @@ qotc run <源.qot> [--stage=lower] [--inline] [--opt] [--no-color]
 ## qotc build
 
 ```
-qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--no-cache] [-v]
+qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--safe] [--no-cache] [-v]
 ```
 
 - `-o`：指定输出路径，缺省为当前目录下的同名 `.exe`；
 - `--native`：使用 x64 后端，不生成中间 C++ 源码；
 - `--dev`：开发档优化，编译更快；
+- `--safe`：安全档（完整运行时检查），用于排查裸档下的类型假设问题；
 - `--no-cache`：跳过内容寻址缓存；
 - `-v`：打印缓存命中与耗时。
 
@@ -349,7 +351,21 @@ number_t func add(a, b) {
 
 QOT 没有 `++`、`--` 自增自减运算符，也没有 `**` 运算符。`^` 不是按位异或。
 
-位运算通过内置函数提供：`bit_and`、`bit_or`、`bit_xor`、`bit_not`、`bit_shl`、`bit_shr`。
+位运算运算符（推荐写法，与 `bit_*` 内建同义）：
+
+| 运算符 | 含义 | 等价内建 |
+| --- | --- | --- |
+| `&` | 按位与 | `bit_and` |
+| `\|` | 按位或 | `bit_or` |
+| `^^` | 按位异或 | `bit_xor` |
+| `~` | 按位取反（一元） | `bit_not` |
+| `<<` | 左移 | `bit_shl` |
+| `>>` | 算术右移 | `bit_shr` |
+
+`^` 仍是幂运算，**不是**异或；异或必须写 `^^`。
+控制流只有 `loop (...)`（while 形式）与 `loop (init; cond; step)`，
+**没有** `break`、`while` 关键字、`else if`（要写嵌套 `else { if ... }`）；
+提前退出循环用标志变量。写标准库前先按本节与 `testing/cases/native/bitops_ops.qot` 核对语法。
 
 ## 比较与逻辑运算符
 
@@ -556,18 +572,23 @@ output(ffi_call(sq, [2.0]));
 
 # 标准库
 
-仓库自带八个标准库模块：
+仓库自带十三个标准库模块：
 
 | 模块 | 内容 |
 | --- | --- |
 | `std/text` | CSV 解析与写出、文本规整 |
 | `std/fs` | 文件读写、目录遍历、路径匹配 |
-| `std/net` | URL 解析、HTTP 请求 |
+| `std/net` | URL 解析、HTTP/1.1 keep-alive、HTTPS（TLS 1.2+）、chunked/gzip |
+| `std/gzip` | gzip 解压（纯 QOT inflate，零外部依赖） |
+| `std/http2_client` | HTTP/2 客户端（ALPN + HPACK，独立模块按需 require） |
 | `std/data` | 统计与分组 |
 | `std/cli` | 命令行参数解析与使用说明 |
 | `std/codec_base64` | Base64 编解码 |
 | `std/crypto_aes` | AES 加解密 |
 | `std/qrcode` | QR 二维码生成（字节模式、版本 1–10、四档纠错） |
+| `std/crypto_hash` | SHA-256、CRC32、Adler32 |
+| `std/algo` | 稳定排序、二分查找、去重、分组 |
+| `std/codec_zip` | ZIP 打包/解包（STORED + 存储型 deflate） |
 
 使用方式：
 
@@ -596,6 +617,107 @@ qrcode##png_scaled("link_big.png", "URL", "M", 16);    // 自定义像素/模块
 纠错档位 `"L"` / `"M"` / `"Q"` / `"H"`，传 `""` 或 `null` 按 `"M"`。
 字节模式容量（版本 1–10）：L ≤ 271、M ≤ 213、Q ≤ 151、H ≤ 119 字节；UTF-8 文本按字节数计。
 失败哨兵：`version` 返回 `0`，`matrix` 返回 `null`，`ascii` 返回 `""`，`svg` 返回 `false`。
+
+### std.net
+
+`http_get` / `http_post` / `download` 按 URL scheme 自动选择传输：
+
+```
+require "std/net.qot";
+
+var r = net##http_get("https://example.com/");   // 自动走 TLS
+if (r != null) {
+    output(dict_get(r, "status"));
+    output(dict_get(r, "body"));
+}
+```
+
+- `url_parse`：`scheme` 归一为小写，只接受 `http` / `https`（其它返回 `null`）；
+  默认端口 `80` / `443`，端口越界返回 `null`；
+- `https` 由 `tls_connect` 完成 TCP + TLS：默认校验证书链**与**主机名、使用系统信任库、
+  超时 10s；失败返回 `null`，**绝不**回退明文；
+- 请求 `HTTP/1.1` + `Connection: keep-alive`，带 `Accept-Encoding: gzip`；
+  响应有帧界（chunked / Content-Length）且服务端未要求关闭时连接归还池，
+  下次同 host:port 请求直接复用；复用失效自动新建重试一次，空闲 30s 回收；
+- 返回 `dict{status, body, headers}`：`headers` 是「小写名 → 值」的 dict；
+  `body` 已按 `Content-Encoding: gzip` 自动解压（校验 CRC32 + ISIZE）；
+- **正文分帧按 RFC 7230 §3.3.1 处理**：`Transfer-Encoding: chunked` 优先（支持
+  chunk-ext、大小写十六进制、trailer，块大小行/数据跨 TCP 包均可），其次
+  `Content-Length` 精确读取（读够即停，不等对端关序），最后才是读到 EOF；
+- `download(url, path)`：把**解码后的正文**按二进制覆写落盘，成功 `true`；
+  HTTP 失败或文件打不开 `false`（需要区分时用 `http_get`）；
+- `Host` 头在非默认端口时带 `:port`。
+
+TLS 客户端内建（`Windows` = 系统 SChannel，`Linux` = 系统 OpenSSL，最低 TLS 1.2）：
+
+| 内建 | 说明 |
+| --- | --- |
+| `tls_connect(host, port, servername, verify, timeout_ms, ca_file)` | 建连+握手 → 与 `socket_*` 同一套句柄；失败 `null` |
+| `tls_upgrade(handle, servername, verify, timeout_ms, ca_file)` | 在已连接的明文句柄上升级；之后 `socket_*` 自动走 TLS |
+| `tls_pending(handle)` | 已解密、尚未读走的明文字节数（`socket_select` 只保证 fd 级可读，需配合它） |
+| `tls_peer_subject(handle)` / `tls_cipher(handle)` | 对端证书主体 / 协商的协议与套件描述 |
+| `tls_alpn(handle)` | ALPN 协商结果（`h2` / `http/1.1` / `""`；TLS 1.2+ 自动同时声明两者） |
+| `tls_last_error()` | 最近一次 TLS 失败原因（`stage: detail`，如 `verify: hostname mismatch`） |
+
+`servername` 为空时用 `host`；`host` 是 IP 时不发 SNI，按 IP SAN 校验。
+`ca_file` 非空时读取 PEM CA（私有网关/测试），为空用系统信任库。
+`verify=false` **只允许测试与本地 mock**，生产代码评审必须拒绝。
+
+### std.http2_client
+
+独立模块（按需 require，不内联进 `std/net`，避免拖慢 HTTP/1.1 用例的 AOT 编译）：
+
+```
+require "std/http2_client.qot";
+
+var r = http2_client##http2_get("https://example.com/");
+// r = dict{status, body, headers, h2:true}；失败 null
+```
+
+- HTTPS 必须 ALPN 协商出 `h2`（失败即 `null`，**绝不静默降级**到 HTTP/1.1）；
+  明文 URL 走 h2c prior knowledge；
+- HPACK 静态表 + 动态表 + Huffman 解码；请求头用 indexed / literal-without-indexing 编码；
+- 帧层：SETTINGS/ACK、HEADERS、DATA、WINDOW_UPDATE、PING、GOAWAY/RST_STREAM；
+  当前面向 std/net 的同步模型：**单流（stream 1），不做多路复用与服务端推送**；
+- 响应 `Content-Encoding: gzip` 自动经 `std/gzip` 解压；
+- 实测 `nghttp2.org` / `www.cloudflare.com` / `example.com` 均返回 200。
+
+`std/gzip` 也可单独使用：`gzip##gunzip(data)` → 字节串 / `null`（CRC32 + ISIZE 校验）。
+
+### AOT 编译速度（大模块）
+
+HTTP/2 用例改造前首次 AOT 编译约 72s。`g++ -ftime-report` 实测：QOT 前端只占约 2s，
+GCC `-O2` 的 **IPA 函数体克隆/内联占 57s（83%）**（运行时头里大量 `static inline`
+互相内联），不是 require 链代码量问题。
+
+v3 起默认启用 **裸档（naked）**：编译器在槽类型可静态证明时直接生成字段读写，
+通用回退收敛为单行运行时调用；槽声明按实际引用裁剪；`--safe` 保留改造前的
+完整检查路径。发布仍用 `-O2`，不降优化级别。
+
+| 设置 | 首次编译（http2_h2c） | 生成 C++ 行数 | 用途 |
+| --- | --- | --- | --- |
+| 默认（裸档） | **11–14s** | 约 1.4 万行 | 发布/生产/开发统一 |
+| `--safe` / `QOT_SAFE=1` | 约 70–73s | 约 2.5 万行 | 排查 UB、教学、与旧产物对拍 |
+| 裸档 + `QOT_AOT_FAST=1` | 约 9s | 同上 | 更快的开发迭代（运行性能有代价） |
+| 裸档 + `QOT_AOT_DEV=1` | 约 8s | 同上 | 只验证语义 |
+
+`QOT_AOT_FAST=1` 用 `-O2 -fno-inline -finline-functions-called-once`，
+`QOT_AOT_DEV=1` 用 `-O0/-O1`，两者与裸档/安全档正交。TU 增量缓存命中后各档都是秒级。
+
+**裸档语义边界**：正确代码的行为与安全档一致；静态类型边界之外的错误写法不再
+保证运行时捕获（详见「裸档风险」）。需要定位这类问题时用 `--safe` 重新编译。
+
+已知限制（P1）：
+
+1. `std/net` 无 pipelining、无 HTTP/2（请用 `std/http2_client`）；无正文解压以外的
+   内容编码（gzip 已支持，deflate/br 未支持）；
+2. 无自动重定向、无代理、无 cookie 管理；
+3. 无客户端证书（mTLS）、无服务器端 TLS（`tls_accept` 留待后续）；
+4. 无 OCSP/CRL 在线吊销检查；
+5. `socket_select` 对 TLS 只保证底层 fd 可读，已解密数据用 `tls_pending` 判定；
+6. Linux 构建需要 OpenSSL 开发包（`apt-get install -y build-essential libssl-dev`），
+   生成的二进制依赖系统 `libssl` / `libcrypto`（Windows 只依赖系统 DLL，不新增可分发包）；
+7. `verify=false` 仅测试用途，生产禁用。
 
 # 类与协议
 
@@ -765,6 +887,20 @@ python index.py pkg run <目录>
 - 修改 `const` 会产生语义检查警告；
 - 语法错误一定会中止编译。
 
+## 裸档风险（默认档）
+
+裸档保留数组越界返回 `null`、整数溢出提升浮点、除零定价、递归深度与回边超时等
+**语言语义**，不会把它们静默改成 UB。风险只在类型静态证明边界：
+
+- 编译器只对常量、算术结果、白名单纯内建返回值等可证槽生成裸字段读写；
+- 若代码通过别名、闭包、FFI 或不可见写点让某个槽的实际类型偏离证明，
+  裸档会直接读 `V16.u` 的对应字段，结果未定义；
+- 类型错误、不可调用、跨类型运算这类动态错误在裸档下仍走通用运行时语义，
+  但不再生成每个调用点的完整分派代码。
+
+排查此类问题请用 `--safe` 重编：该档生成代码与 v3 之前逐字节一致（仅多一行
+`// MODE: SAFE` 注释），包含完整类型检查、边界检查与回边保护。
+
 ## 警告
 
 警告不中止编译或执行。常见警告包括未定义变量、常量修改和类型相关提示。
@@ -803,12 +939,18 @@ QOT/
 ├── plugin/             # 离线文档中心
 ├── std/                # 标准库源码
 ├── examples/           # 示例程序
+├── qotweb/             # 纯后端引擎子项目（未来服务器接入层，见 qotweb/README.md）
 ├── ot-asset/           # 运行时、插件 ABI 与图形界面资源
 ├── builtins.toml       # 内建函数定义
 ├── grammar.py          # 源码开发路径的语法定义
 ├── index.py            # 源码开发入口
 └── LICENSE
 ```
+
+`qotweb/` 是纯后端引擎子项目：规范化 `Request` 进、`Response` dict 出，网络字节流
+只存在于 `qotweb/adapters/`。它不含模板与 SSR，定位为未来服务器接入层（当前提供
+开发用 HTTP 适配器）。用法与契约见 [qotweb/README.md](qotweb/README.md)、
+[qotweb/ARCHITECTURE.md](qotweb/ARCHITECTURE.md)。
 
 # 许可证
 

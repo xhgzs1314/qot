@@ -49,9 +49,9 @@ void usage() {
         "qotc 0.1.0 -- QOT 编译器\n"
         "用法:\n"
         "  qotc run <源.qot> [--stage=auto] [--inline] [--opt] [--no-color]\n"
-        "  qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--no-cache] [-v]\n"
+        "  qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--no-cache] [-v] [--safe]\n"
         "  qotc --in=<file.qot> --emit=tokens|ast|astopt|qtc|lir|cpp|asm|cppsplit|merged\n"
-        "       [--out=<file|dir>] [--sema] [--opt] [--inline] [--dll]\n"
+        "       [--out=<file|dir>] [--sema] [--opt] [--inline] [--dll] [--safe]\n"
         "       [--stage=auto|lower|inline|promote|f64|peeph|unbox|passes|ssa] [--no-color]\n"
         "  qotc --version | --help\n"
         "说明:\n"
@@ -68,7 +68,10 @@ void usage() {
         "                 <qotc>/runtime；[--gui|--no-gui] 覆盖 GUI 自动探测；\n"
         "                 源含 require 时自动内联，多文件工程零参数可直接编）\n"
         "  --emit=cppsplit 切分 TU 包（--out=<目录>：qot_parts.h + *_gen.cpp）\n"
-        "  --emit=merged  require 内联后的单文件文本\n");
+        "  --emit=merged  require 内联后的单文件文本\n"
+        "  --safe        安全档：保留完整运行时检查（等价 v3 之前的生成代码）；\n"
+        "                缺省为裸档：静态可证类型上直接裸操作，其余仍走通用语义。\n"
+        "                环境变量 QOT_SAFE=1 与 --safe 等价。\n");
 }
 
 std::string tokenValue(const Token& t) {
@@ -644,7 +647,8 @@ int emitLir(const std::string& in, const std::string& out, bool opt, bool inline
 // optimize_f64（peephole + unbox + coalesce_f + 自检）→ ssa → arena。
 int emitCpp(const std::string& in, const std::string& out, bool opt, bool inlineMode,
             bool color, bool split, bool dllExports, const std::string& srcName,
-            const std::string& moduleMapPath) {
+            const std::string& moduleMapPath, bool safeMode = false) {
+    const CgenOptions copt{safeMode};
     auto tPhase = std::chrono::steady_clock::now();
     // 产物里记录的源路径（--srcname；缺省 = --in）。诊断/文件读取仍用 in。
     const std::string recPath = srcName.empty() ? in : srcName;
@@ -781,7 +785,7 @@ int emitCpp(const std::string& in, const std::string& out, bool opt, bool inline
         tPhase = std::chrono::steady_clock::now();
         if (split) {
             const SplitBundle bundle =
-                cgenGenerateSplit(*prog, recPath, snaps, &moduleOf);
+                cgenGenerateSplit(*prog, recPath, snaps, &moduleOf, copt);
             dbgPhase("cgen", tPhase);
             const std::filesystem::path dir(out);
             std::error_code ec;
@@ -809,7 +813,7 @@ int emitCpp(const std::string& in, const std::string& out, bool opt, bool inline
             }
             return 0;
         }
-        const std::string text = cgenGenerate(*prog, recPath, snaps, dllExports);
+        const std::string text = cgenGenerate(*prog, recPath, snaps, dllExports, copt);
         dbgPhase("cgen", tPhase);
         std::FILE* f = out.empty() ? stdout : std::fopen(out.c_str(), "wb");
         if (!f) {
@@ -1047,9 +1051,35 @@ const char* const kExeGuiObjNames[] = {"qotgui_abi", "modern_window",
 
 struct ExeRtPaths {
     std::string header;
+    // TLS 后端头（qot_tls.h）：runtime 头在 #include 它，必须一起拷到 TU 同目录。
+    // native 形态不需要（TLS 实现已在 qotrt.lib 里）。
+    std::string tlsHeader;
     std::string lib;
     std::vector<std::string> guiObjs;
 };
+
+// 头文件随 TU 落盘：用「读 + 写」而不是 fs::copy_file（MinGW 的 copy_file 在
+// 目标已存在时即使给 overwrite_existing 也会报 EEXIST，实测）。
+bool exeCopyBlobRetry(const std::string& src, const std::string& dst) {
+    std::string blob;
+    if (std::FILE* rf = std::fopen(src.c_str(), "rb")) {
+        char buf[1 << 16];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof(buf), rf)) > 0) blob.append(buf, n);
+        std::fclose(rf);
+    }
+    if (blob.empty()) return false;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        std::FILE* wf = std::fopen(dst.c_str(), "wb");
+        if (wf) {
+            const bool wrote = std::fwrite(blob.data(), 1, blob.size(), wf) == blob.size();
+            std::fclose(wf);
+            if (wrote) return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    }
+    return false;
+}
 
 // 运行时静态库文件名（跟随平台 ABI 形态）。
 const char* exeRtLibName()
@@ -1073,6 +1103,9 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
         if (rt.header.empty() && exeFileExists(d + "/qot_aot_runtime.h")) {
             rt.header = d + "/qot_aot_runtime.h";
         }
+        if (rt.tlsHeader.empty() && exeFileExists(d + "/qot_tls.h")) {
+            rt.tlsHeader = d + "/qot_tls.h";
+        }
         if (rt.lib.empty() && needLib && exeFileExists(d + "/" + libName)) {
             rt.lib = d + "/" + libName;
         }
@@ -1095,6 +1128,10 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
     if (rt.header.empty()) {
         const std::string h = root + "/ot-asset/c/aot/qot_aot_runtime.h";
         if (exeFileExists(h)) rt.header = h;
+    }
+    if (rt.tlsHeader.empty()) {
+        const std::string h = root + "/ot-asset/c/aot/qot_tls.h";
+        if (exeFileExists(h)) rt.tlsHeader = h;
     }
     if (needLib && rt.lib.empty()) {
 #ifdef _WIN32
@@ -1251,7 +1288,7 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
             const std::string& srcName, const std::string& moduleMapPath,
             int guiMode, const std::string& rtDirOpt,
             bool useCache = false, bool verbose = false, bool force = false,
-            const std::string& cKeepPath = std::string()) {
+            const std::string& cKeepPath = std::string(), bool safeMode = false) {
     if (out.empty()) {
         std::fprintf(stderr, "--emit=exe 需要 --out=<输出 .exe>\n");
         return 1;
@@ -1306,7 +1343,7 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         }
         const int rc = emitCpp(in, unitPath, opt, inlineMode, color,
                                /*split=*/false, /*dllExports=*/false, srcName,
-                               moduleMapPath);
+                               moduleMapPath, safeMode);
         if (rc != 0) return rc;
         // Python qot_cache.uses_gui：生成的 C 里是否出现 qotrt_vg_。
         gui = exeFileContains(unitPath, "qotrt_vg_");
@@ -1316,9 +1353,17 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
 
     // ---- 2) 工具链 flags（与 qot_cache 同口径）----
     const bool dev = exeEnvOn("QOT_AOT_DEV");
+    const bool fast = exeEnvOn("QOT_AOT_FAST");
     std::vector<std::string> optFlags;
     if (dev) {
         optFlags.push_back(exeEnvOn("QOT_AOT_DEV_INLINE") ? "-O1" : "-O0");
+    } else if (fast) {
+        // 开发迭代中间档：禁掉「只调用一次以外」的内联。
+        // 实测大模块（http2/gzip）首次编译 72s → 21s，运行代价约 2.3x；
+        // 比 QOT_AOT_DEV=1（-O0，14s 编译但约 6x 运行代价）更适合边写边跑。
+        optFlags.push_back("-O2");
+        optFlags.push_back("-fno-inline");
+        optFlags.push_back("-finline-functions-called-once");
     } else {
         optFlags.push_back("-O2");
     }
@@ -1343,12 +1388,14 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
     }
 #ifdef _WIN32
     const std::vector<std::string> determinism = {"-Wl,--no-insert-timestamp"};
-    const std::vector<std::string> netlibs = {"-lws2_32"};
+    // TLS 客户端：SChannel 走 secur32（SSPI）+ crypt32（证书链/策略）
+    const std::vector<std::string> netlibs = {"-lws2_32", "-lsecur32", "-lcrypt32"};
 #else
     const std::vector<std::string> determinism = {"-Wl,--build-id=none"};
     // libm：Ubuntu 的 --as-needed 会丢掉未被直接引用的 -lm，而运行时的
     // sqrt/pow/fmod 走 FFI 解析，必须显式带上（否则符号解析失败）。
-    const std::vector<std::string> netlibs = {"-lm"};
+    // -lssl -lcrypto：TLS 客户端走系统 OpenSSL（见 qot_tls.h）。
+    const std::vector<std::string> netlibs = {"-lm", "-lssl", "-lcrypto"};
 #endif
 
     // ---- 3) 资源 ----
@@ -1398,8 +1445,12 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         sem += std::string("form:") + (nativeBackend ? "native" : "cpp") + "\n";
         sem += std::string("gui:") + (gui ? "1" : "0") + "\n";
         sem += std::string("dev:") + (dev ? "1" : "0") + "\n";
+        sem += std::string("mode:") + (safeMode ? "safe" : "naked") + "\n";
         sem += std::string("src:") + hSrc + "\n";
         sem += std::string("rt:") + hRt + "\n";
+        if (!nativeBackend && !rt.tlsHeader.empty()) {
+            sem += std::string("tls:") + sha256File(rt.tlsHeader) + "\n";
+        }
         sem += std::string("cxx:") + exeCompilerId(gxx) + "\n";
         sem += "flags:";
         for (const auto& f : optFlags) sem += f + " ";
@@ -1468,31 +1519,20 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
         // 用「读 + 写」而不是 fs::copy_file：MinGW 的 copy_file 在目标已存在时
         // 即使给了 overwrite_existing 也会报 EEXIST（实测）；读写在 Windows 上
         // 还会自动绕过杀软短暂持有（配合同款重试）。
-        {
-            std::string blob;
-            if (std::FILE* rf = std::fopen(rt.header.c_str(), "rb")) {
-                char buf[1 << 16];
-                size_t n = 0;
-                while ((n = std::fread(buf, 1, sizeof(buf), rf)) > 0) blob.append(buf, n);
-                std::fclose(rf);
-            }
-            bool wrote = false;
-            for (int attempt = 0; attempt < 4 && !wrote; attempt++) {
-                std::FILE* wf = std::fopen(side.c_str(), "wb");
-                if (wf) {
-                    wrote = std::fwrite(blob.data(), 1, blob.size(), wf) == blob.size();
-                    std::fclose(wf);
-                }
-                if (!wrote) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(120));
-                }
-            }
-            if (!wrote) e2 = std::make_error_code(std::errc::io_error);
-        }
-        if (e2) {
-            std::fprintf(stderr, "runtime 头拷贝失败: %s\n",
-                         e2.message().c_str());
+        if (!exeCopyBlobRetry(rt.header, side)) {
+            std::fprintf(stderr, "runtime 头拷贝失败: %s\n", side.c_str());
             return 1;
+        }
+        // TLS 后端头（runtime 头 #include "qot_tls.h"）必须同目录落盘。
+        // 缺失时不在这里判死：native 形态不需要它，C 形态由编译期报错指出。
+        if (!rt.tlsHeader.empty()) {
+            const std::string tlsSide =
+                (std::filesystem::path(unitPath).parent_path() /
+                 std::filesystem::path(rt.tlsHeader).filename()).string();
+            if (!exeCopyBlobRetry(rt.tlsHeader, tlsSide)) {
+                std::fprintf(stderr, "TLS 头拷贝失败: %s\n", tlsSide.c_str());
+                return 1;
+            }
         }
         cmd.push_back(unitPath);
     }
@@ -1576,6 +1616,7 @@ struct SplitBuildOpts {
     bool force = false;
     bool useCache = true;
     bool keepC = false;
+    bool safeMode = false;
     int jobs = 0;
     std::string srcName;
     std::string moduleMap;
@@ -1616,7 +1657,7 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     {
         const int rc = emitCpp(in, tmp.string(), bo.opt, bo.inlineMode, bo.color,
                                /*split=*/true, /*dllExports=*/false, bo.srcName,
-                               bo.moduleMap);
+                               bo.moduleMap, bo.safeMode);
         if (rc != 0) return rc;
     }
     const std::string headerPath = (tmp / "qot_parts.h").string();
@@ -1655,13 +1696,25 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
         const std::string side = (tmp / std::filesystem::path(rt.header).filename()).string();
         std::filesystem::copy_file(rt.header, side,
                                    std::filesystem::copy_options::overwrite_existing, ec);
+        if (!rt.tlsHeader.empty()) {
+            const std::string tlsSide =
+                (tmp / std::filesystem::path(rt.tlsHeader).filename()).string();
+            std::filesystem::copy_file(rt.tlsHeader, tlsSide,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
     }
     const std::string gxx =
         exeEnvStr("QOT_CXX").empty() ? std::string("g++") : exeEnvStr("QOT_CXX");
     const bool dev = exeEnvOn("QOT_AOT_DEV");
+    const bool fast = exeEnvOn("QOT_AOT_FAST");
     std::vector<std::string> objFlags = {"-std=c++17"};
     if (dev) {
         objFlags.push_back(exeEnvOn("QOT_AOT_DEV_INLINE") ? "-O1" : "-O0");
+    } else if (fast) {
+        // 与 emitExe 同档（见上）：split 的每个 TU 也用快速档。
+        objFlags.push_back("-O2");
+        objFlags.push_back("-fno-inline");
+        objFlags.push_back("-finline-functions-called-once");
     } else {
         objFlags.push_back("-O2");
     }
@@ -1688,14 +1741,18 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     if (staticOn) linkFlags = {"-static", "-static-libgcc", "-static-libstdc++"};
     linkFlags.push_back("-s");
 #ifdef _WIN32
-    std::vector<std::string> netlibs = {"-lws2_32"};
+    std::vector<std::string> netlibs = {"-lws2_32", "-lsecur32", "-lcrypt32"};
     linkFlags.push_back("-Wl,--no-insert-timestamp");
 #else
-    std::vector<std::string> netlibs = {"-lm"};
+    std::vector<std::string> netlibs = {"-lm", "-lssl", "-lcrypto"};
     linkFlags.push_back("-Wl,--build-id=none");
 #endif
 
     const std::string hdrHash = sha256Hex(headerText);
+    // qot_parts.h 只 #include 运行时头，头的内容必须单独进对象缓存键，
+    // 否则改 qot_aot_runtime.h（语义）后 split 会命中陈旧对象。
+    const std::string rtHdrHash = sha256File(rt.header);
+    const std::string tlsHash = rt.tlsHeader.empty() ? std::string() : sha256File(rt.tlsHeader);
     const std::string cxxId = exeCompilerId(gxx);
     const std::string objDir = exeCacheRoot() + "/../obj";
     std::filesystem::create_directories(objDir, ec);
@@ -1736,7 +1793,8 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
         std::string sem = "qotc-obj-v1\n";
         sem += "flags:";
         for (const auto& x : objFlags) sem += x + " ";
-        sem += "\ncxx:" + cxxId + "\nheader:" + hdrHash + "\ntu:" + j.name + "\n";
+        sem += "\ncxx:" + cxxId + "\nheader:" + hdrHash + "\nrthdr:" + rtHdrHash +
+               "\ntls:" + tlsHash + "\ntu:" + j.name + "\n";
         sem += "src:" + sha256Hex(j.text) + "\n";
         j.objKey = sha256Hex(sem);
         j.objPath = objDir + "/" + j.objKey + ".o";
@@ -1813,7 +1871,7 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     // `sorted(abspath(obj))`：那是按它自己的 cache key 排序，key 公式不同 →
     // 顺序必不同。split 产物的闸门口径因此是「行为一致 + 同输入字节稳定」，
     // 而不是与 Python 链逐字节（见 parity_build 的 split 用例）。
-    std::string linkSem = "qotc-link-v1\nflags:";
+    std::string linkSem = "qotc-link-v2\nflags:";
     for (const auto& x : linkFlags) linkSem += x + " ";
     for (const auto& x : netlibs) linkSem += x + " ";
     linkSem += "\ncxx:" + cxxId + "\n";
@@ -1867,7 +1925,7 @@ int buildDll(const std::string& in, const std::string& outDll, const SplitBuildO
         bo.emitC.empty() ? (std::filesystem::path(buildDir) / (stem + "_gen.cpp")).string()
                          : bo.emitC;
     const int rc = emitCpp(in, cPath, bo.opt, bo.inlineMode, bo.color, /*split=*/false,
-                           /*dllExports=*/true, bo.srcName, bo.moduleMap);
+                           /*dllExports=*/true, bo.srcName, bo.moduleMap, bo.safeMode);
     if (rc != 0) return rc;
     const ExeRtPaths rt = exeResolveRt(bo.rtDir, /*needLib=*/false);
     if (rt.header.empty()) {
@@ -1877,20 +1935,33 @@ int buildDll(const std::string& in, const std::string& outDll, const SplitBuildO
     const std::string gxx =
         exeEnvStr("QOT_CXX").empty() ? std::string("g++") : exeEnvStr("QOT_CXX");
     const std::string rtDir = std::filesystem::path(rt.header).parent_path().string();
-    std::vector<std::string> cmd = {gxx, "-std=c++17", "-O2", "-finput-charset=utf-8",
-                                    "-shared", "-static-libgcc", "-static-libstdc++"};
+    std::vector<std::string> cmd = {gxx, "-std=c++17"};
+    if (exeEnvOn("QOT_AOT_FAST") && !exeEnvOn("QOT_AOT_DEV")) {
+        // 与 emitExe / split 同档（见上）
+        cmd.push_back("-O2");
+        cmd.push_back("-fno-inline");
+        cmd.push_back("-finline-functions-called-once");
+    } else {
+        cmd.push_back("-O2");
+    }
+    cmd.push_back("-finput-charset=utf-8");
+    cmd.push_back("-shared");
+    cmd.push_back("-static-libgcc");
+    cmd.push_back("-static-libstdc++");
 #ifdef _WIN32
-    cmd.push_back("-lws2_32");
+    const std::vector<std::string> netlibs = {"-lws2_32", "-lsecur32", "-lcrypt32"};
 #else
     // POSIX 的 .so 必须 -fPIC（默认非 PIC 会有 R_X86_64_32 重定位错误），
     // 运行时的 sqrt/pow/fmod 走 FFI，-lm 也要显式带上。
+    const std::vector<std::string> netlibs = {"-lm", "-lssl", "-lcrypto"};
     cmd.push_back("-fPIC");
-    cmd.push_back("-lm");
 #endif
     cmd.push_back("-I" + rtDir);
     cmd.push_back(cPath);
     cmd.push_back("-o");
     cmd.push_back(outAbs.string());
+    // 库必须排在源文件之后（GNU ld 按命令行顺序解析符号）
+    for (const auto& l : netlibs) cmd.push_back(l);
     if (exeSpawnWait(cmd, buildDir) != 0 || !exeFileExists(outAbs.string())) {
         std::fprintf(stderr, "dll 链接失败（%s）\n", outAbs.string().c_str());
         return 1;
@@ -1917,6 +1988,7 @@ int runBuild(int argc, char** argv) {
     bool split = false;
     bool dll = false;
     bool keepC = false;
+    bool safeMode = false;
     int jobs = 0;
     int guiMode = 0;
     std::string emitC;
@@ -1941,6 +2013,8 @@ int runBuild(int argc, char** argv) {
             verbose = true;
         } else if (a == "--inline") {
             inlineMode = true;
+        } else if (a == "--safe") {
+            safeMode = true;
         } else if (a == "--split") {
             split = true;
         } else if (a == "--dll") {
@@ -2023,6 +2097,7 @@ int runBuild(int argc, char** argv) {
     bo.verbose = verbose;
     bo.force = force;
     bo.useCache = !noCache;
+    bo.safeMode = safeMode || exeEnvOn("QOT_SAFE");
     bo.keepC = keepC;
     bo.jobs = jobs;
     bo.srcName = srcName;
@@ -2049,7 +2124,8 @@ int runBuild(int argc, char** argv) {
         }
         rc = emitExe(src, out, opt, inlineMode, color, nativeBackend, srcName,
                      /*moduleMapPath=*/moduleMap, guiMode, rtDir,
-                     /*useCache=*/!noCache, verbose, force, cPath);
+                     /*useCache=*/!noCache, verbose, force, cPath,
+                     safeMode || exeEnvOn("QOT_SAFE"));
     }
     if (verbose) {
         const double ms = std::chrono::duration<double, std::milli>(
@@ -2095,6 +2171,7 @@ int main(int argc, char** argv) {
     bool opt = false;
     bool inlineMode = false;
     bool dllExports = false;
+    bool safeMode = exeEnvOn("QOT_SAFE");
 
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -2138,6 +2215,8 @@ int main(int argc, char** argv) {
             opt = true;
         } else if (a == "--inline") {
             inlineMode = true;
+        } else if (a == "--safe") {
+            safeMode = true;
         } else if (a == "--dll") {
             dllExports = true;
         } else if (a == "--no-color") {
@@ -2194,11 +2273,11 @@ int main(int argc, char** argv) {
     if (emit == "qlir") return emitLir(in, out, opt, inlineMode, color, stage, true);
     if (emit == "cpp") {
         return emitCpp(in, out, opt, inlineMode, color, /*split=*/false,
-                       dllExports, srcName, moduleMapPath);
+                       dllExports, srcName, moduleMapPath, safeMode);
     }
     if (emit == "cppsplit") {
         return emitCpp(in, out, opt, inlineMode, color, /*split=*/true, false,
-                       srcName, moduleMapPath);
+                       srcName, moduleMapPath, safeMode);
     }
     if (emit == "asm") {
         return emitAsm(in, out, opt, inlineMode, color, srcName);
@@ -2209,7 +2288,9 @@ int main(int argc, char** argv) {
                        [](unsigned char c) { return (char)std::tolower(c); });
         const bool nativeBackend = nativeFlag || backendEnv == "native";
         return emitExe(in, out, opt, inlineMode, color, nativeBackend, srcName,
-                       moduleMapPath, guiMode, rtDir);
+                       moduleMapPath, guiMode, rtDir, /*useCache=*/false,
+                       /*verbose=*/false, /*force=*/false,
+                       /*cKeepPath=*/std::string(), safeMode);
     }
     if (emit == "none") {
         if (stageGiven) {
