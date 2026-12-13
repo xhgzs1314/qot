@@ -1471,6 +1471,24 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
             if (frames_.empty()) topVars_.insert(name);
             break;
         }
+        case NodeKind::TypedVarDeclaration: {
+            const std::string name = ast_->strAt(n.f[1].idx);
+            const NativeType nt = nativeTypeFromKeyword(ast_->strAt(n.f[0].idx));
+            compileValueSlot(n.f[2], code);
+            const int varIdx = varOperand(code, name, true);
+            VmInstr ins;
+            ins.op = VM_STORE_VAR;
+            ins.kind = VmInstr::ArgKind::Int;
+            ins.i1 = varIdx;
+            code->instructions.push_back(ins);
+            if (frames_.empty()) {
+                code->nativeVarTypes["@g:" + std::to_string(internGlobal(name))] = nt;
+            } else {
+                code->nativeVarTypes[name] = nt;
+            }
+            if (frames_.empty()) topVars_.insert(name);
+            break;
+        }
         case NodeKind::Annotation:
             break;
         case NodeKind::StaticMethodCall: {
@@ -1966,6 +1984,72 @@ void BytecodeCompiler::compileNode(uint32_t nodeId, VmCode* code, bool isLvalue)
                                                   bodyList == UINT32_MAX ? ast_->list({}) : bodyList,
                                                   info.captured, info.nested, false,
                                                   &envSlot, bodyNull);
+            if (info.nested) {
+                VmInstr mc;
+                mc.op = VM_MAKE_CLOSURE;
+                mc.kind = VmInstr::ArgKind::IntPair;
+                mc.i1 = constIdx;
+                mc.i2 = envSlot;
+                code->instructions.push_back(mc);
+                const int varIdx = varOperand(code, funcName, true);
+                VmInstr st;
+                st.op = VM_STORE_VAR;
+                st.kind = VmInstr::ArgKind::Int;
+                st.i1 = varIdx;
+                code->instructions.push_back(st);
+                frames_.back().funcs.insert(funcName);
+                frames_.back().declared.insert(funcName);
+            } else {
+                VmInstr push;
+                push.op = VM_PUSH_CONST;
+                push.kind = VmInstr::ArgKind::Int;
+                push.i1 = constIdx;
+                code->instructions.push_back(push);
+                const int varIdx = varOperand(code, funcName, true);
+                VmInstr st;
+                st.op = VM_STORE_VAR;
+                st.kind = VmInstr::ArgKind::Int;
+                st.i1 = varIdx;
+                code->instructions.push_back(st);
+            }
+            break;
+        }
+        case NodeKind::TypedFuncDeclaration: {
+            const std::string funcName = ast_->strAt(n.f[1].idx);
+            std::vector<std::string> params;
+            if (n.f[3].tag == Slot::Tag::List) {
+                for (const Slot& p : ast_->listAt(n.f[3].idx)) {
+                    if (p.tag == Slot::Tag::Str) params.push_back(ast_->strAt(p.idx));
+                }
+            }
+            VmCode::NativeFuncSig sig;
+            sig.ret = nativeTypeFromKeyword(ast_->strAt(n.f[0].idx));
+            if (n.f[2].tag == Slot::Tag::List) {
+                for (const Slot& ts : ast_->listAt(n.f[2].idx)) {
+                    if (ts.tag == Slot::Tag::Str) {
+                        sig.params.push_back(nativeTypeFromKeyword(ast_->strAt(ts.idx)));
+                    }
+                }
+            }
+            const uint32_t bodyList = n.f[5].tag == Slot::Tag::List ? n.f[5].idx : UINT32_MAX;
+            CaptureInfo info;
+            auto capIt = captures_.find(nodeId);
+            if (capIt != captures_.end()) info = capIt->second;
+            int envSlot = -1;
+            const bool bodyNull = n.f[5].tag == Slot::Tag::Null;
+            const int constIdx = compileFuncValue(code, funcName, params,
+                                                  bodyList == UINT32_MAX ? ast_->list({}) : bodyList,
+                                                  info.captured, info.nested, false,
+                                                  &envSlot, bodyNull);
+            code->nativeFuncs[funcName] = sig;
+            if (constIdx >= 0 && constIdx < (int)code->constants.size() &&
+                code->constants[constIdx].code) {
+                VmCode* fc = code->constants[constIdx].code.get();
+                fc->nativeFuncs[funcName] = sig;
+                for (size_t k = 0; k < params.size() && k < sig.params.size(); k++) {
+                    fc->nativeVarTypes[params[k]] = sig.params[k];
+                }
+            }
             if (info.nested) {
                 VmInstr mc;
                 mc.op = VM_MAKE_CLOSURE;

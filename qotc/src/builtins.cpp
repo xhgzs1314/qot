@@ -32,6 +32,10 @@ bool noAliasEnv() {
 
 std::unordered_set<std::string> buildSet(int flag, bool includeAliases) {
     std::unordered_set<std::string> s;
+    if (flag == kGenFlagNative) {
+        s.insert({"to_i32", "to_u32", "to_i64", "to_u64", "to_f32", "to_f64",
+                  "to_any"});
+    }
     const bool noAlias = noAliasEnv();
     for (int i = 0; i < kGenBuiltinCount; i++) {
         const GenBuiltin& e = kGenBuiltins[i];
@@ -71,6 +75,13 @@ const std::unordered_set<std::string>& callbackBuiltinNames() {
 }
 
 const char* aotBuiltinSymbol(const std::string& name) {
+    // 【可鉴符】显式转换边界（qotc-only；不经过 builtins.toml 生成表）。
+    static const char* const kNativeConverts[] = {
+        "to_i32", "to_u32", "to_i64", "to_u64", "to_f32", "to_f64"};
+    for (const char* c : kNativeConverts) {
+        if (name == c) return c;
+    }
+    if (name == "to_any") return "identity";
     const bool noAlias = noAliasEnv();
     for (int i = 0; i < kGenBuiltinCount; i++) {
         const GenBuiltin& e = kGenBuiltins[i];
@@ -95,6 +106,20 @@ const std::unordered_map<std::string, BuiltinHint>& builtinTypeHints() {
                              std::strcmp(std::getenv("QOT_NO_ALIAS"), "1") == 0;
         std::unordered_map<std::string, BuiltinHint> m;
         m.reserve((size_t)kGenBuiltinCount + 16);
+        auto addConv = [&](const char* n, const char* ret) {
+            BuiltinHint h;
+            h.argc = 1;
+            h.args = {"any"};
+            h.ret = ret;
+            m[n] = std::move(h);
+        };
+        addConv("to_i32", "number");
+        addConv("to_u32", "number");
+        addConv("to_i64", "number");
+        addConv("to_u64", "number");
+        addConv("to_f32", "number");
+        addConv("to_f64", "number");
+        addConv("to_any", "any");
         for (int i = 0; i < kGenBuiltinCount; i++) {
             const GenBuiltin& e = kGenBuiltins[i];
             if (e.alias && noAlias) continue;

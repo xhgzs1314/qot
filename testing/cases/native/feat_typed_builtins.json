@@ -1,0 +1,8 @@
+{
+ "name": "feat_typed_builtins",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "audited-native", "typed-builtins", "aot"],
+ "note": "typed builtins：int_div/int_mod/bit_* 在静态原生域内直接对 nK 运算。"
+}

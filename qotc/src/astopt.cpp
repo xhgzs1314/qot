@@ -671,6 +671,8 @@ class AstOpt {
             case NodeKind::Dict: return s;
             case NodeKind::DictDeclaration: return s;
             case NodeKind::VarDeclaration: return optVarDecl(s.idx, n);
+            case NodeKind::TypedVarDeclaration: return s;  // 可鉴符：不做结构改写
+            case NodeKind::TypedFuncDeclaration: return s; // （表达式优化在后续 LIR 层完成）
             case NodeKind::ConstDeclaration: return optConstDecl(s.idx, n);
             case NodeKind::BinaryOp: return optBinary(s.idx, n);
             case NodeKind::ClassDeclaration: return optClass(s.idx, n);

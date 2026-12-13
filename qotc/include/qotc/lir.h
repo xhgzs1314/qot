@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "qotc/common.h"
+#include "qotc/native_types.h"
 
 namespace qotc {
 
@@ -131,6 +132,10 @@ struct LirFunction {
     bool clo_form = false;
     std::vector<LirConstVal> block_pool;  // 块相对常量池（lowering 期）
     std::set<int32_t> f64_slots;         // infer_f64 导出的已证明 F64 槽集合
+    // 【可鉴符】按槽号记录的原生类型；不进 dump/serialize，不影响对拍。
+    std::vector<NativeType> nativeSlotTypes;
+    NativeType nativeReturn = NativeType::None;
+    std::vector<NativeType> nativeParamTypes;
 
     int allocV() { return n_slots_v++; }
     int allocF() { return n_slots_f++; }
@@ -169,6 +174,9 @@ struct LirProgram {
     LirObjMeta objmeta;
     // N-04：用户函数的 v1 深拷贝快照（cgen 双体快速入口用；不参与 dump）。
     std::map<std::string, LirFunction> fast_snapshots;
+
+    // 【可鉴符】全局 typed 槽（按 g[] 下标），不进 dump/serialize。
+    std::vector<NativeType> globalNativeTypes;
 
     std::vector<const LirFunction*> allFuncs() const;
     std::vector<LirFunction*> allFuncsMut();

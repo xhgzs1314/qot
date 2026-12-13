@@ -61,6 +61,8 @@ class Parser {
     Slot parseIdentStatement();
     Slot parseVarDecl();
     Slot parseConstDecl();
+    Slot parseTypedVarDecl(const std::string& typeName);
+    Slot parseTypedFuncDecl(const std::string& retType);
     Slot parseFuncDecl(const std::string& retType);
     Slot parseClassDecl();
     Slot parseClassMember();

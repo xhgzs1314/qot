@@ -580,6 +580,45 @@ std::string Cgen::symbolByName(const std::string& name) const {
     return "qot_u_" + cSanitizeName(name);
 }
 
+std::string Cgen::typedSymbol(const LirFunction& f) const {
+    return "qot_t_" + cSanitizeName(f.name);
+}
+
+namespace {
+bool isMainFunctionName(const std::string& n) { return n.empty() || n == "main"; }
+
+NativeType nativeTypeOfLocal(const LirFunction& f, int32_t s) {
+    if (s < 0 || ((uint32_t)s & LIR_GLOBAL_BIT)) return NativeType::None;
+    if ((size_t)s >= f.nativeSlotTypes.size()) return NativeType::None;
+    return f.nativeSlotTypes[(size_t)s];
+}
+}  // namespace
+
+bool Cgen::isTypedCallable(const LirFunction& f) {
+    if (safeMode) return false;
+    if (isMainFunctionName(f.name)) return false;
+    // 返回边界需有确定的 V16 构造器；指针/字符串/容器暂留动态 ABI。
+    if (!(isNativeInteger(f.nativeReturn) || isNativeFloat(f.nativeReturn) ||
+          f.nativeReturn == NativeType::Bool)) return false;
+    if (f.nativeParamTypes.empty()) return false;
+    if (fnHasEnv(f)) return false;
+    for (NativeType t : f.nativeParamTypes) {
+        if (!isNativeStatic(t)) return false;
+    }
+    const int nslots = std::max(f.n_slots_v, f.n_bind_slots);
+    if ((int)f.nativeParamTypes.size() > nslots) return false;
+    for (int k = 0; k < (int)f.nativeParamTypes.size(); k++) {
+        if (nativeTypeOfLocal(f, k) != f.nativeParamTypes[(size_t)k]) return false;
+    }
+    // 所有 RET_V 必须落在与返回类型一致的 typed 槽上；否则保留动态 ABI。
+    for (const LirInstr& in : f.instrs) {
+        if (in.op != LIR_RET_V) continue;
+        NativeType t = nativeTypeOfLocal(f, in.a);
+        if (t != f.nativeReturn) return false;
+    }
+    return true;
+}
+
 void Cgen::collectCalls() {
     // Python 的同名方法只填 self.call_graph（全仓无读取点）——不移植，见
     // qotc/docs/deviations.md。
@@ -610,7 +649,16 @@ void Cgen::planClosures() {
 // ---------------------------------------------------------------- 函数发射
 
 void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
+    if (!isMain && isTypedCallable(f)) {
+        emitTypedCore(f, typedSymbol(f));
+        emitTypedAdapter(f, sym);
+        return;
+    }
     const std::vector<std::string>& nt = f.name_table;
+    curNativeSlots = f.nativeSlotTypes.empty() ? nullptr : &f.nativeSlotTypes;
+    curNativeGlobals = (prog && !prog->globalNativeTypes.empty())
+                           ? &prog->globalNativeTypes : nullptr;
+    curNativeReturn = f.nativeReturn;
     const bool hasEnv = fnHasEnv(f);
     bool hasTry = false;
     for (const LirInstr& i : f.instrs) {
@@ -662,6 +710,15 @@ void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
                       : fmt("  %sV16 s%d = {};", vol, s));
     }
     for (int s = 0; s < f.n_slots_f; s++) emit(fmt("  %sdouble f%d = 0.0;", vol, s));
+    // 【可鉴符】静态原生域局部量：直接落 C++ 局部量，不经 V16。
+    if (curNativeSlots) {
+        for (size_t s = 0; s < curNativeSlots->size(); s++) {
+            NativeType t = (*curNativeSlots)[s];
+            if (t == NativeType::None || t == NativeType::Any) continue;
+            emit(fmt("  %s %s = %s;", nativeTypeCppName(t), nativeSlotName((int)s).c_str(),
+                     nativeSlotInit(t).c_str()));
+        }
+    }
     if (hasEnv) {
         emit("  QEnv *env0 = (QEnv *)0;");
     }
@@ -685,15 +742,146 @@ void Cgen::emitFunc(const LirFunction& f, const std::string& sym, bool isMain) {
         for (int k = 0; k < nb; k++) {
             emit(fmt("  if (nbind > %d) { s%d = args[%d]; }", k, k, k));
         }
+        // 【可鉴符】typed 形参：从 V16 边界拆箱一次到原生局部量。
+        if (curNativeSlots) {
+            for (int k = 0; k < nb && k < (int)curNativeSlots->size(); k++) {
+                NativeType t = (*curNativeSlots)[(size_t)k];
+                if (!isNativeStatic(t)) continue;
+                const char* field = isNativeInteger(t) ? "u.i"
+                                    : isNativeFloat(t) ? "u.d"
+                                    : (t == NativeType::Bool) ? "u.i" : "u.p";
+                emit(fmt("  if (nbind > %d) { %s = (%s)args[%d].%s; }", k,
+                         nativeSlotName(k).c_str(), nativeTypeCppName(t), k, field));
+            }
+        }
     }
     std::vector<std::string> body;
     emitBody(f, &body, nt, isMain, isMain ? nullptr : "depth");
     for (const std::string& s : body) emit(s);
     if (isMain) emit(safeMode ? "  *ret = qotrt_null_v();" : "  QOTRT_SET_NULL(*ret);");
     emit("}");
+    curNativeSlots = nullptr;
+    curNativeGlobals = nullptr;
+    curNativeReturn = NativeType::None;
     curEnv0.clear();
     curVolatile = false;
     tryStack.clear();
+}
+
+void Cgen::emitFuncDecls(const LirFunction& f) {
+    const std::string savedLinkage = linkage;
+    linkage = "static";
+    if (!isMainFunctionName(f.name) && isTypedCallable(f)) {
+        std::string sig = fmt("%s %s(", nativeTypeCppName(f.nativeReturn),
+                              typedSymbol(f).c_str());
+        for (size_t k = 0; k < f.nativeParamTypes.size(); k++) {
+            if (k) sig += ", ";
+            sig += fmt("%s n%d", nativeTypeCppName(f.nativeParamTypes[k]), (int)k);
+        }
+        if (!f.nativeParamTypes.empty()) sig += ", ";
+        sig += "int qot_depth);";
+        emit(sig);
+    }
+    if (fnHasEnv(f)) {
+        emit(fmt("%s void %s(V16 *ret, V16 *args, int argc, int depth, QEnv *envp);",
+                 linkage.c_str(), symbol(f).c_str()));
+    } else {
+        emit(fmt("%s void %s(V16 *ret, V16 *args, int argc, int depth);",
+                 linkage.c_str(), symbol(f).c_str()));
+    }
+    linkage = savedLinkage;
+}
+
+void Cgen::emitTypedCore(const LirFunction& f, const std::string& sym) {
+    const std::vector<std::string>& nt = f.name_table;
+    curNativeSlots = f.nativeSlotTypes.empty() ? nullptr : &f.nativeSlotTypes;
+    curNativeGlobals = (prog && !prog->globalNativeTypes.empty())
+                           ? &prog->globalNativeTypes : nullptr;
+    curNativeReturn = f.nativeReturn;
+    curStaticReturn = true;
+    curEnv0.clear();
+    curVolatile = false;
+    tryStack.clear();
+    const int np = (int)f.nativeParamTypes.size();
+    std::string sig = fmt("%s %s(", nativeTypeCppName(f.nativeReturn), sym.c_str());
+    for (int k = 0; k < np; k++) {
+        if (k) sig += ", ";
+        sig += fmt("%s n%d", nativeTypeCppName(f.nativeParamTypes[(size_t)k]), k);
+    }
+    if (np) sig += ", ";
+    sig += "int qot_depth) {";
+    emit(sig);
+    emit("  if (qot_depth > qotrt_max_depth) qotrt_fail_depth(qot_depth);");
+    // V16 影子槽只保留仍被动态边界（builtin 调用 / 输出 / 容器）引用的槽。
+    const int nv = std::max(f.n_slots_v, f.n_bind_slots);
+    std::vector<char> used((size_t)nv, 0);
+    for (const LirInstr& ins : f.instrs) {
+        std::vector<int32_t> slots = {ins.dst, ins.a, ins.b, ins.c};
+        slots.insert(slots.end(), ins.args.begin(), ins.args.end());
+        for (int32_t s : slots) {
+            if (s >= 0 && s < nv &&
+                (((uint32_t)s & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) == 0)) {
+                used[(size_t)s] = 1;
+            }
+        }
+    }
+    for (int s = 0; s < nv; s++) {
+        if (used[(size_t)s]) emit(fmt("  V16 s%d = {};", s));
+    }
+    for (int s = 0; s < f.n_slots_f; s++) emit(fmt("  double f%d = 0.0;", s));
+    if (curNativeSlots) {
+        for (size_t s = (size_t)np; s < curNativeSlots->size(); s++) {
+            NativeType t = (*curNativeSlots)[s];
+            if (t == NativeType::None || t == NativeType::Any) continue;
+            emit(fmt("  %s %s = %s;", nativeTypeCppName(t),
+                     nativeSlotName((int)s).c_str(), nativeSlotInit(t).c_str()));
+        }
+        // 形参既已是原生参数，这里只补 V16 影子，供动态边界读取。
+        for (int k = 0; k < np && k < (int)curNativeSlots->size(); k++) {
+            const std::string shadow = nativeShadowStore(k);
+            if (!shadow.empty()) emit(shadow);
+        }
+    }
+    emit("  const long long qot_tk_lim = qotrt_tick_limit;");
+    curPureConsts = pureConstSlots(f);
+    for (const auto& kv : curPureConsts) emit(constInitLine(kv.first, kv.second));
+    std::vector<std::string> body;
+    emitBody(f, &body, nt, false, "qot_depth");
+    for (const std::string& s : body) emit(s);
+    // 防御：静态核心不应带着 sret 返回；qualification 已保证所有 RET_V 命中。
+    emit("}");
+    curNativeSlots = nullptr;
+    curNativeGlobals = nullptr;
+    curNativeReturn = NativeType::None;
+    curStaticReturn = false;
+}
+
+void Cgen::emitTypedAdapter(const LirFunction& f, const std::string& sym) {
+    const int np = (int)f.nativeParamTypes.size();
+    emit(fmt("%s void %s(V16 *ret, V16 *args, int argc, int depth) {",
+             linkage.c_str(), sym.c_str()));
+    emit("  if (depth > qotrt_max_depth) qotrt_fail_depth(depth);");
+    emit(fmt("  int nbind = argc < %d ? argc : %d;", np, np));
+    std::string callArgs;
+    for (int k = 0; k < np; k++) {
+        const NativeType t = f.nativeParamTypes[(size_t)k];
+        const char* field = isNativeInteger(t) ? "u.i"
+                            : isNativeFloat(t) ? "u.d"
+                            : (t == NativeType::Bool) ? "u.i" : "u.p";
+        emit(fmt("  %s p%d = %s;", nativeTypeCppName(t), k,
+                 nativeSlotInit(t).c_str()));
+        emit(fmt("  if (nbind > %d) p%d = (%s)args[%d].%s;", k, k,
+                 nativeTypeCppName(t), k, field));
+        if (k) callArgs += ", ";
+        callArgs += fmt("p%d", k);
+    }
+    if (np) callArgs += ", ";
+    callArgs += "depth";
+    const char* ctor = isNativeInteger(f.nativeReturn) ? "qotrt_int"
+                      : isNativeFloat(f.nativeReturn) ? "qotrt_num"
+                      : (f.nativeReturn == NativeType::Bool) ? "qotrt_bool" : nullptr;
+    emit(fmt("  *ret = %s(%s(%s));", ctor, typedSymbol(f).c_str(), callArgs.c_str()));
+    emit("}");
 }
 
 void Cgen::emitBackedgeTick(const LirInstr& i, int pc, std::vector<std::string>* out) {
@@ -856,6 +1044,152 @@ std::string Cgen::constInitLine(int32_t slot, int32_t idx) const {
     // 不退化成 qotrt_const(k) 调用（逐字节对拍口径）。
     return safeMode ? fmt("  s%d = qotrt_consts[%d];", slot, idx)
                     : fmt("  QOTRT_COPY_V16(s%d, qotrt_consts[%d]);", slot, idx);
+}
+
+std::string Cgen::nativeSlotName(int32_t s) const {
+    if (s >= 0 && (((uint32_t)s) & LIR_GLOBAL_BIT)) {
+        return fmt("gq_n%d", (uint32_t)s & ~LIR_GLOBAL_BIT);
+    }
+    return fmt("n%d", s);
+}
+
+std::string Cgen::nativeShadowStore(int32_t slot) const {
+    const NativeType t = nativeTypeOf(slot);
+    const char* ctor = isNativeInteger(t) ? "qotrt_int"
+                      : isNativeFloat(t) ? "qotrt_num"
+                      : (t == NativeType::Bool) ? "qotrt_bool" : nullptr;
+    if (!ctor) return std::string();
+    const char* setter = isNativeInteger(t) ? "QOTRT_SET_INT"
+                         : isNativeFloat(t) ? "QOTRT_SET_NUM"
+                         : "QOTRT_SET_BOOL";
+    return fmt("  %s(%s, %s);", setter, vref(slot).c_str(),
+               nativeSlotName(slot).c_str());
+}
+
+std::string Cgen::nativeSlotInit(NativeType t) {
+    if (isNativeFloat(t)) return "0.0";
+    if (t == NativeType::Bool) return "false";
+    if (isNativeInteger(t) || t == NativeType::Ptr || t == NativeType::Str ||
+        t == NativeType::Arr || t == NativeType::Dict) {
+        return "0";
+    }
+    return "{}";
+}
+
+bool Cgen::nativeConstVal(const LirInstr& i, std::vector<std::string>* out) {
+    if (i.dst < 0 || !isNativeSlot(i.dst)) return false;
+    const NativeType t = nativeTypeOf(i.dst);
+    if (!isNativeInteger(t) && !isNativeFloat(t) && t != NativeType::Bool) return false;
+    if (i.a < 0 || i.a >= (int)consts.size()) return false;
+    const LirConstVal& cv = consts[(size_t)i.a];
+    const std::string d = nativeSlotName(i.dst);
+    if (t == NativeType::Bool && cv.kind == LirConstVal::Kind::Bool) {
+        out->push_back(fmt("  %s = %s;", d.c_str(), cv.b ? "true" : "false"));
+    } else if (isNativeInteger(t) && cv.kind == LirConstVal::Kind::Int && !cv.big) {
+        out->push_back(fmt("  %s = %lldLL;", d.c_str(), (long long)cv.i));
+    } else if (isNativeFloat(t) && (cv.kind == LirConstVal::Kind::Int ||
+                                    cv.kind == LirConstVal::Kind::Float)) {
+        double x = cv.f;
+        if (cv.kind == LirConstVal::Kind::Int) {
+            x = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
+        }
+        out->push_back(fmt("  %s = %s;", d.c_str(), cLiteralDouble(x).c_str()));
+    } else {
+        return false;
+    }
+    const std::string shadow = nativeShadowStore(i.dst);
+    if (!shadow.empty()) out->push_back(shadow);
+    return true;
+}
+
+static const char* nativeArithOp(int pred) {
+    switch (pred) {
+        case 1: return "+";
+        case 2: return "-";
+        case 3: return "*";
+        case 7: return ">";
+        case 8: return "<";
+        case 9: return ">=";
+        case 10: return "<=";
+        case 11: return "==";
+        case 12: return "!=";
+        default: return nullptr;
+    }
+}
+
+bool Cgen::nativeArith(const LirInstr& i, std::vector<std::string>* out) {
+    if (i.dst < 0 || i.a < 0 || i.b < 0) return false;
+    if (!isNativeSlot(i.dst) || !isNativeSlot(i.a) || !isNativeSlot(i.b)) return false;
+    const NativeType t = nativeTypeOf(i.dst);
+    if (!isNativeInteger(t) && !isNativeFloat(t)) return false;
+    const char* op = nativeArithOp(i.pred);
+    if (!op) return false;  // /、%、**、&&、|| 暂走动态回退
+    const std::string d = nativeSlotName(i.dst);
+    const std::string a = nativeSlotName(i.a);
+    const std::string b = nativeSlotName(i.b);
+    if (isNativeInteger(t) && (i.pred == 1 || i.pred == 2 || i.pred == 3)) {
+        const char* builtin = i.pred == 1 ? "__builtin_add_overflow"
+                              : (i.pred == 2 ? "__builtin_sub_overflow"
+                                             : "__builtin_mul_overflow");
+        std::string tmp = fmt("qot_no%d_%d", i.dst, curPc);
+        out->push_back(fmt("  %s %s;", nativeTypeCppName(t), tmp.c_str()));
+        out->push_back(fmt("  if (%s(%s, %s, &%s)) qotrt_fail_native_overflow(\"%s\");",
+                           builtin, a.c_str(), b.c_str(), tmp.c_str(), op));
+        out->push_back(fmt("  %s = %s;", d.c_str(), tmp.c_str()));
+    } else {
+        out->push_back(fmt("  %s = (%s) (%s %s %s);", d.c_str(), nativeTypeCppName(t),
+                           a.c_str(), op, b.c_str()));
+    }
+    const std::string shadow = nativeShadowStore(i.dst);
+    if (!shadow.empty()) out->push_back(shadow);
+    return true;
+}
+
+bool Cgen::nativeBuiltin(const std::string& name, const LirInstr& i,
+                         std::vector<std::string>* out) {
+    if (safeMode) return false;
+    const int argc = (int)i.args.size();
+    // 一元：bit_not
+    if (name == "bit_not" && argc == 1) {
+        if (!isNativeSlot(i.dst) || !isNativeSlot(i.args[0])) return false;
+        if (!isNativeInteger(nativeTypeOf(i.dst))) return false;
+        const std::string d = nativeSlotName(i.dst), a = nativeSlotName(i.args[0]);
+        out->push_back(fmt("  %s = ~%s;", d.c_str(), a.c_str()));
+        const std::string sh = nativeShadowStore(i.dst);
+        if (!sh.empty()) out->push_back(sh);
+        return true;
+    }
+    if (argc != 2) return false;
+    if (!isNativeSlot(i.dst) || !isNativeSlot(i.args[0]) || !isNativeSlot(i.args[1])) return false;
+    const NativeType t = nativeTypeOf(i.dst);
+    if (!isNativeInteger(t)) return false;
+    const std::string d = nativeSlotName(i.dst);
+    const std::string a = nativeSlotName(i.args[0]);
+    const std::string b = nativeSlotName(i.args[1]);
+    const char* op = nullptr;
+    if (name == "bit_and") op = "&";
+    else if (name == "bit_or") op = "|";
+    else if (name == "bit_xor") op = "^";
+    else if (name == "bit_shl") op = "<<";
+    else if (name == "bit_shr") op = ">>";
+    if (op != nullptr) {
+        out->push_back(fmt("  %s = (%s) (%s %s %s);", d.c_str(),
+                           nativeTypeCppName(t), a.c_str(), op, b.c_str()));
+        const std::string sh = nativeShadowStore(i.dst);
+        if (!sh.empty()) out->push_back(sh);
+        return true;
+    }
+    if (name == "int_div" || name == "int_mod") {
+        out->push_back(fmt("  if (%s == 0) qotrt_fail_native_divzero(\"%s\");",
+                           b.c_str(), name.c_str()));
+        out->push_back(fmt("  %s = (%s) (%s %s %s);", d.c_str(),
+                           nativeTypeCppName(t), a.c_str(),
+                           name == "int_div" ? "/" : "%", b.c_str()));
+        const std::string sh = nativeShadowStore(i.dst);
+        if (!sh.empty()) out->push_back(sh);
+        return true;
+    }
+    return false;
 }
 
 std::vector<std::string> Cgen::emitConstVal(const LirInstr& i) {
@@ -1428,8 +1762,20 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
             E.push_back(fmt("  f%d = %s;", (int)i.dst, cLiteralDouble(i.imm).c_str()));
             return E;
         case LIR_CONST_VAL:
+            if (!safeMode) {
+                std::vector<std::string> nat;
+                if (nativeConstVal(i, &nat)) return nat;
+            }
             return emitConstVal(i);
         case LIR_MOV_V:
+            if (!safeMode && i.dst >= 0 && i.a >= 0 && isNativeSlot(i.dst) &&
+                isNativeSlot(i.a)) {
+                std::vector<std::string> mv = {fmt("  %s = %s;", nativeSlotName(i.dst).c_str(),
+                                                    nativeSlotName(i.a).c_str())};
+                const std::string shadow = nativeShadowStore(i.dst);
+                if (!shadow.empty()) mv.push_back(shadow);
+                return mv;
+            }
             if (safeMode) {
                 E.push_back(fmt("  %s = %s;", vref(i.dst).c_str(), vref(i.a).c_str()));
             } else {
@@ -1482,6 +1828,10 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
             E.push_back(fmt("  %s = qotrt_num(f%d);", vref(i.dst).c_str(), (int)i.a));
             return E;
         case LIR_ARITH_GEN:
+            if (!safeMode) {
+                std::vector<std::string> nat;
+                if (nativeArith(i, &nat)) return nat;
+            }
             return emitArithGen(i);
         case LIR_UNARY_GEN:
             return emitUnaryGen(i);
@@ -1530,6 +1880,30 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
             E.push_back("  qotrt_arena_pop();");
             return E;
         case LIR_RET_V:
+            if (curStaticReturn && !safeMode && i.a >= 0 && isNativeSlot(i.a)) {
+                if (curVolatile) {
+                    E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
+                                "qotrt_landings = qotrt_landings->prev;");
+                }
+                E.push_back(fmt("  return %s;", nativeSlotName(i.a).c_str()));
+                return E;
+            }
+            if (!safeMode && i.a >= 0 && isNativeSlot(i.a)) {
+                const NativeType t = nativeTypeOf(i.a);
+                const char* ctor = isNativeInteger(t) ? "qotrt_int"
+                                  : isNativeFloat(t) ? "qotrt_num"
+                                  : (t == NativeType::Bool) ? "qotrt_bool"
+                                  : nullptr;
+                if (ctor) {
+                    if (curVolatile) {
+                        E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
+                                    "qotrt_landings = qotrt_landings->prev;");
+                    }
+                    E.push_back(fmt("  *ret = %s(%s); return;", ctor,
+                                    nativeSlotName(i.a).c_str()));
+                    return E;
+                }
+            }
             if (curVolatile) {
                 E.push_back("  while (qotrt_landings != (QotrtLanding *)qot_ldbase) "
                             "qotrt_landings = qotrt_landings->prev;");
@@ -1575,6 +1949,14 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                     throw CgenError(fmt("未知内置函数 %s：builtins.toml 未登记该名字"
                                         "（单一清单见 builtins.toml）", nm.c_str()));
                 }
+                // 【可鉴符】typed builtin 快路径（原生运算，免 V16 拆装箱）。
+                if (!safeMode) {
+                    std::vector<std::string> nb;
+                    if (nativeBuiltin(nm, i, &nb)) {
+                        E.insert(E.end(), nb.begin(), nb.end());
+                        return E;
+                    }
+                }
                 std::string core;
                 const bool hasCore = builtinCore(nm, i, &core);
                 if (hasCore && core == "qotrt_push2") {
@@ -1608,6 +1990,43 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
             }
             if (callee == nullptr) {
                 throw CgenError(fmt("CALL_USER 目标解析失败 idx=%d", (int)i.func_idx));
+            }
+            // 【可鉴符】静态调用：callee 有 typed ABI 且实参与形参同型 → 直连核心。
+            if (!safeMode && isTypedCallable(*callee) &&
+                (int)i.args.size() == (int)callee->nativeParamTypes.size()) {
+                bool allNative = true;
+                for (size_t k = 0; k < i.args.size(); k++) {
+                    if (!isNativeSlot(i.args[k]) ||
+                        nativeTypeOf(i.args[k]) != callee->nativeParamTypes[k]) {
+                        allNative = false;
+                        break;
+                    }
+                }
+                if (allNative) {
+                    std::string callArgs;
+                    for (size_t k = 0; k < i.args.size(); k++) {
+                        if (k) callArgs += ", ";
+                        callArgs += nativeSlotName(i.args[k]);
+                    }
+                    if (!callArgs.empty()) callArgs += ", ";
+                    callArgs += isMain ? "1" : fmt("%s + 1", depthParam);
+                    const std::string call = fmt("%s(%s)", typedSymbol(*callee).c_str(),
+                                                 callArgs.c_str());
+                    if (isNativeSlot(i.dst)) {
+                        E.push_back(fmt("  %s = %s;", nativeSlotName(i.dst).c_str(),
+                                        call.c_str()));
+                        const std::string shadow = nativeShadowStore(i.dst);
+                        if (!shadow.empty()) E.push_back(shadow);
+                    } else {
+                        const NativeType rt = callee->nativeReturn;
+                        const char* ctor = isNativeInteger(rt) ? "qotrt_int"
+                                          : isNativeFloat(rt) ? "qotrt_num"
+                                          : "qotrt_bool";
+                        E.push_back(fmt("  %s = %s(%s);", vref(i.dst).c_str(),
+                                        ctor, call.c_str()));
+                    }
+                    return E;
+                }
             }
             const std::string sym = symbol(*callee);
             // 深度实参永远存在：main（无 depth 形参）起始深度 = 1；

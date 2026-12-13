@@ -360,6 +360,15 @@ std::vector<uint32_t> ProtoBinder::rwStmt(uint32_t stmtId, Scope* scope) {
             ast_->set(id, 1, Slot::ofNode(val.node));
             return {id};
         }
+        case NodeKind::TypedVarDeclaration: {
+            ExprResult val = rwExpr(st.f[2].idx, scope);
+            (*scope)[ast_->strAt(st.f[1].idx)] = ast_->strAt(st.f[0].idx);
+            const uint32_t id = ast_->add(st.kind, 0);
+            ast_->set(id, 0, st.f[0]);
+            ast_->set(id, 1, st.f[1]);
+            ast_->set(id, 2, Slot::ofNode(val.node));
+            return {id};
+        }
         case NodeKind::ArrayDeclaration:
         case NodeKind::DictDeclaration: {
             Slot elems = st.f[1];
@@ -423,6 +432,20 @@ std::vector<uint32_t> ProtoBinder::rwStmt(uint32_t stmtId, Scope* scope) {
             ExprResult val = rwExpr(st.f[0].idx, scope);
             const uint32_t id = ast_->add(NodeKind::ReturnStatement, 0);
             ast_->set(id, 0, Slot::ofNode(val.node));
+            return {id};
+        }
+        case NodeKind::TypedFuncDeclaration: {
+            Scope fscope;
+            if (st.f[3].tag == Slot::Tag::List) {
+                for (const Slot& p : ast_->listAt(st.f[3].idx)) {
+                    if (p.tag == Slot::Tag::Str) fscope[ast_->strAt(p.idx)] = "";
+                }
+            }
+            const uint32_t body =
+                rwBlock(st.f[5].tag == Slot::Tag::List ? st.f[5].idx : UINT32_MAX, &fscope);
+            const uint32_t id = ast_->add(NodeKind::TypedFuncDeclaration, 0);
+            for (int k = 0; k < 5; k++) ast_->set(id, k, st.f[k]);
+            ast_->set(id, 5, Slot::ofList(body));
             return {id};
         }
         case NodeKind::FuncDeclaration: {

@@ -1,0 +1,8 @@
+{
+ "name": "feat_typed_abi",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "audited-native", "typed-abi", "aot"],
+ "note": "typed 函数生成 qot_t_* 静态签名；递归/跨函数调用直接静态直连，无需 V16 拆装箱。"
+}

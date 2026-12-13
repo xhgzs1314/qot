@@ -71,7 +71,13 @@
 // FFI 模板区还原字面 static 的开关（runtime.h 内 push_macro/pop_macro 对）
 #define QOT_RT_LIB_EXPORT 1
 
+// QOT_RT_CPP_LINKAGE：C++ 后端 AOT 用（生成的 C++ 以 `extern` 声明直调）。
+// 缺省 extern "C"：native 后端发射汇编按未修饰符号名直调。
+#ifdef QOT_RT_CPP_LINKAGE
+#define static extern
+#else
 #define static extern "C"
+#endif
 #include "qot_aot_runtime.h"
 #undef static
 
@@ -82,7 +88,11 @@
 // （带初始化器 = 定义，无需处理）—— 此处只补无初始化器者。清单与头内
 // 全局量全集同步：新增文件作用域变量若不带初始化器，必须在此补一行。
 // ============================================================================
+#ifdef QOT_RT_CPP_LINKAGE
+extern "C++" {
+#else
 extern "C" {
+#endif
 
 QotrtArenaMark qotrt_arena_stack[8];
 V16 qotrt_thrown;
@@ -110,6 +120,17 @@ extern "C" void *qotrt_inline_pins[] = {
     (void *)qotrt_slot_keyeq,
     (void *)qotrt_probe_step,
     (void *)qotrt_dict_find1,
+    // P1 可鉴符 helper（C++ AOT 后端 extern 直调）
+    (void *)qotrt_fail_native_overflow,
+    (void *)qotrt_fail_native_divzero,
+    (void *)qotrt_to_i64,
+    (void *)qotrt_to_u64,
+    (void *)qotrt_to_i32,
+    (void *)qotrt_to_u32,
+    (void *)qotrt_to_f64,
+    (void *)qotrt_to_f32,
+    (void *)qotrt_to_bool_v,
+    (void *)qotrt_identity,
 };
 
 } // extern "C"

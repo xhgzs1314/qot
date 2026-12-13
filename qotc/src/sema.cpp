@@ -124,6 +124,30 @@ void Sema::collectTopLevelFuncs(uint32_t root) {
     for (const Slot& s : ast_->listAt(n.f[0].idx)) {
         if (s.tag != Slot::Tag::Node) continue;
         const Node& st = ast_->nodeAt(s.idx);
+        if (st.kind == NodeKind::TypedFuncDeclaration) {
+            const std::string name = ast_->strAt(st.f[1].idx);
+            if (vars_.count(name)) continue;
+            VarInfo vi;
+            vi.kind = "function";
+            vi.type = "function";
+            vi.nativeReturn = nativeTypeFromKeyword(ast_->strAt(st.f[0].idx));
+            vi.returnType = nativeTypeKeyword(vi.nativeReturn);
+            vi.predecl = true;
+            if (st.f[3].tag == Slot::Tag::List) {
+                for (const Slot& ps : ast_->listAt(st.f[3].idx)) {
+                    if (ps.tag == Slot::Tag::Str) vi.params.push_back(ast_->strAt(ps.idx));
+                }
+            }
+            if (st.f[2].tag == Slot::Tag::List) {
+                for (const Slot& ts : ast_->listAt(st.f[2].idx)) {
+                    if (ts.tag == Slot::Tag::Str) {
+                        vi.nativeParams.push_back(nativeTypeFromKeyword(ast_->strAt(ts.idx)));
+                    }
+                }
+            }
+            vars_[name] = std::move(vi);
+            continue;
+        }
         if (st.kind != NodeKind::FuncDeclaration) continue;
         const std::string name = ast_->strAt(st.f[1].idx);
         auto existing = vars_.find(name);
@@ -230,6 +254,7 @@ std::string Sema::visit(uint32_t id) {
             visitList(n.f[0].idx);
             return std::string();
         case NodeKind::VarDeclaration: return visitVarDeclaration(id);
+        case NodeKind::TypedVarDeclaration: return visitTypedVarDeclaration(id);
         case NodeKind::ConstDeclaration: return visitConstDeclaration(id);
         case NodeKind::Assignment: return visitAssignment(id);
         case NodeKind::BinaryOp: return visitBinaryOp(id);
@@ -253,6 +278,7 @@ std::string Sema::visit(uint32_t id) {
             return std::string();
         case NodeKind::WhileStatement: return visitWhileStatement(id);
         case NodeKind::FuncDeclaration: return visitFuncDeclaration(id);
+        case NodeKind::TypedFuncDeclaration: return visitTypedFuncDeclaration(id);
         case NodeKind::ForStatement: return visitForStatement(id);
         case NodeKind::MethodCall: return visitMethodCall(id);
         case NodeKind::MethodCallStatement:
@@ -335,6 +361,48 @@ std::string Sema::visitVarDeclaration(uint32_t id) {
     return type;
 }
 
+std::string Sema::visitTypedVarDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string typeName = ast_->strAt(n.f[0].idx);
+    const std::string name = ast_->strAt(n.f[1].idx);
+    const NativeType nt = nativeTypeFromKeyword(typeName);
+    const std::string valueType =
+        n.f[2].tag == Slot::Tag::Node ? visit(n.f[2].idx) : std::string("null");
+    if (isNativeStatic(nt) && valueType != "any" && valueType != "null" &&
+        valueType != "unknown") {
+        // typed 函数返回/形参的类型串就是原生关键字（如 "i64"），与粗粒度
+        // "number"/"boolean" 同视为同族，避免 typed -> typed 误报。
+        const NativeType vt = nativeTypeFromKeyword(valueType);
+        const std::string vcoarse = isNativeInteger(vt) || isNativeFloat(vt)
+                                        ? "number"
+                                    : vt == NativeType::Bool ? "boolean"
+                                    : vt == NativeType::Str ? "string"
+                                    : vt == NativeType::Arr ? "array"
+                                    : vt == NativeType::Dict ? "dict"
+                                                             : valueType;
+        bool ok = false;
+        if (isNativeInteger(nt)) ok = (vcoarse == "number");
+        if (isNativeFloat(nt)) ok = (vcoarse == "number");
+        if (nt == NativeType::Bool) ok = (vcoarse == "boolean");
+        if (nt == NativeType::Str) ok = (vcoarse == "string");
+        if (nt == NativeType::Arr) ok = (vcoarse == "array" || vcoarse == "array_known");
+        if (nt == NativeType::Dict) ok = (vcoarse == "dict" || vcoarse == "object");
+        if (nt == NativeType::Ptr) ok = (vcoarse == "null");
+        if (!ok) {
+            error("可鉴符 '" + typeName + "' 变量 '" + name +
+                      "' 的初值类型为 " + valueType + "，必须显式转换",
+                  id);
+            fatal_ = true;
+        }
+    }
+    VarInfo vi;
+    vi.kind = "var";
+    vi.nativeType = nt;
+    vi.type = typeName;
+    vars_[name] = std::move(vi);
+    return typeName;
+}
+
 std::string Sema::visitConstDeclaration(uint32_t id) {
     const Node& n = ast_->nodeAt(id);
     const std::string name = ast_->strAt(n.f[0].idx);
@@ -378,25 +446,33 @@ std::string Sema::visitBinaryOp(uint32_t id) {
         n.f[1].tag == Slot::Tag::Node ? visit(leftId) : std::string();
     const std::string rightType =
         n.f[2].tag == Slot::Tag::Node ? visit(rightId) : std::string();
+    auto coarse = [](const std::string& t) -> std::string {
+        NativeType nt = nativeTypeFromKeyword(t);
+        if (isNativeInteger(nt) || isNativeFloat(nt)) return "number";
+        if (nt == NativeType::Bool) return "boolean";
+        if (nt == NativeType::Str) return "string";
+        return t;
+    };
+    const std::string ltype = coarse(leftType), rtype = coarse(rightType);
 
     if (op == ">" || op == "<" || op == ">=" || op == "<=" || op == "==" || op == "!=") {
-        if (leftType != "number" && !numberCanGetMaybe(leftId)) {
-            if (leftType != "any") {
-                if (leftType != "boolean" && leftType != "string" && leftType != "null") {
-                    if (leftType != "object") {
+        if (ltype != "number" && !numberCanGetMaybe(leftId)) {
+            if (ltype != "any") {
+                if (ltype != "boolean" && ltype != "string" && ltype != "null") {
+                    if (ltype != "object") {
                         error("比较运算符 '" + op + "' 左边的操作数必须是数字类型，实际是 " +
-                                  leftType,
+                                  ltype,
                               id);
                     }
                 }
             }
         }
-        if (rightType != "number" && !numberCanGetMaybe(rightId)) {
-            if (rightType != "any") {
-                if (rightType != "boolean" && rightType != "string" && rightType != "null") {
-                    if (rightType != "object") {
+        if (rtype != "number" && !numberCanGetMaybe(rightId)) {
+            if (rtype != "any") {
+                if (rtype != "boolean" && rtype != "string" && rtype != "null") {
+                    if (rtype != "object") {
                         error("比较运算符 '" + op + "' 右边的操作数必须是数字类型，实际是 " +
-                                  rightType,
+                                  rtype,
                               id);
                     }
                 }
@@ -405,23 +481,23 @@ std::string Sema::visitBinaryOp(uint32_t id) {
         return "boolean";
     }
     if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
-        if (leftType != "number" && !numberCanGetMaybe(leftId)) {
-            if (leftType != "array_known" && leftType != "string") {
-                if (!leftType.empty() && leftType != "any") {
-                    if (leftType != "object") {
+        if (ltype != "number" && !numberCanGetMaybe(leftId)) {
+            if (ltype != "array_known" && ltype != "string") {
+                if (!ltype.empty() && ltype != "any") {
+                    if (ltype != "object") {
                         error("运算符 '" + op + "' 左边的操作数必须是数字类型，实际是 " +
-                                  leftType,
+                                  ltype,
                               id);
                     }
                 }
             }
         }
-        if (rightType != "number" && !numberCanGetMaybe(rightId)) {
-            if (rightType != "array_known" && rightType != "string") {
-                if (!rightType.empty() && rightType != "any") {
-                    if (rightType != "object") {
+        if (rtype != "number" && !numberCanGetMaybe(rightId)) {
+            if (rtype != "array_known" && rtype != "string") {
+                if (!rtype.empty() && rtype != "any") {
+                    if (rtype != "object") {
                         error("运算符 '" + op + "' 右边的操作数必须是数字类型，实际是 " +
-                                  rightType,
+                                  rtype,
                               id);
                     }
                 }
@@ -806,6 +882,61 @@ std::string Sema::visitFuncDeclaration(uint32_t id) {
     if (n.f[3].tag == Slot::Tag::List) visitList(n.f[3].idx);
     m4Stack_.pop_back();
     fnDepth_--;
+    endScope(mark);
+    return "function";
+}
+
+std::string Sema::visitTypedFuncDeclaration(uint32_t id) {
+    const Node& n = ast_->nodeAt(id);
+    const std::string funcName = ast_->strAt(n.f[1].idx);
+    const NativeType ret = nativeTypeFromKeyword(ast_->strAt(n.f[0].idx));
+    auto preIt = vars_.find(funcName);
+    if (preIt != vars_.end() && preIt->second.predecl) {
+        preIt->second.predecl = false;
+    } else if (preIt != vars_.end()) {
+        error("函数 '" + funcName + "' 已重复定义", id);
+    }
+    VarInfo vi;
+    vi.kind = "function";
+    vi.type = "function";
+    vi.nativeReturn = ret;
+    vi.returnType = nativeTypeKeyword(ret);
+    if (n.f[3].tag == Slot::Tag::List) {
+        for (const Slot& ps : ast_->listAt(n.f[3].idx)) {
+            if (ps.tag == Slot::Tag::Str) vi.params.push_back(ast_->strAt(ps.idx));
+        }
+    }
+    if (n.f[2].tag == Slot::Tag::List) {
+        for (const Slot& ts : ast_->listAt(n.f[2].idx)) {
+            if (ts.tag == Slot::Tag::Str) {
+                vi.nativeParams.push_back(nativeTypeFromKeyword(ast_->strAt(ts.idx)));
+            }
+        }
+    }
+    const std::vector<NativeType> paramTypes = vi.nativeParams;
+    vars_[funcName] = std::move(vi);
+
+    const size_t mark = beginScope();
+    if (n.f[3].tag == Slot::Tag::List) {
+        size_t k = 0;
+        for (const Slot& ps : ast_->listAt(n.f[3].idx)) {
+            if (ps.tag != Slot::Tag::Str) continue;
+            VarInfo p;
+            p.kind = "param";
+            p.type = k < paramTypes.size() ? nativeTypeKeyword(paramTypes[k]) : "any";
+            p.nativeType = k < paramTypes.size() ? paramTypes[k] : NativeType::None;
+            setScoped(ast_->strAt(ps.idx), std::move(p));
+            k++;
+        }
+    }
+    const NativeType prevReturn = currentReturnNative_;
+    currentReturnNative_ = ret;
+    fnDepth_++;
+    m4Stack_.emplace_back(std::string(), std::string());
+    if (n.f[5].tag == Slot::Tag::List) visitList(n.f[5].idx);
+    m4Stack_.pop_back();
+    fnDepth_--;
+    currentReturnNative_ = prevReturn;
     endScope(mark);
     return "function";
 }
@@ -1236,7 +1367,26 @@ std::string Sema::visitReturnStatement(uint32_t id) {
         fatal_ = true;
         return std::string();
     }
-    if (n.f[0].tag == Slot::Tag::Node) return visit(n.f[0].idx);
+    if (n.f[0].tag == Slot::Tag::Node) {
+        const std::string rt = visit(n.f[0].idx);
+        if (isNativeStatic(currentReturnNative_) && rt != "any" && rt != "unknown") {
+            bool ok = false;
+            NativeType rtNative = nativeTypeFromKeyword(rt);
+            if (isNativeInteger(currentReturnNative_) || isNativeFloat(currentReturnNative_)) {
+                ok = (rt == "number" || isNativeInteger(rtNative) || isNativeFloat(rtNative));
+            }
+            if (currentReturnNative_ == NativeType::Bool) ok = (rt == "boolean");
+            if (currentReturnNative_ == NativeType::Str) ok = (rt == "string");
+            if (!ok) {
+                error("可鉴符函数返回类型 " +
+                          std::string(nativeTypeKeyword(currentReturnNative_)) +
+                          " 与返回值类型 " + rt + " 不匹配（需显式转换）",
+                      id);
+                fatal_ = true;
+            }
+        }
+        return rt;
+    }
     return std::string();
 }
 

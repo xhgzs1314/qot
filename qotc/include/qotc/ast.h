@@ -68,6 +68,12 @@ enum class NodeKind : uint16_t {
     StopStatement,
     ContinueStatement,
     TryFinallyStatement,
+    // 【可鉴符】静态原生域节点（追加，不打乱既有 kind 号）。
+    // typed_var_declaration: {type, name, value}
+    TypedVarDeclaration,
+    // typed_func_declaration: {ret_type, name, param_types, params, body}
+    //   param_types 与 params 均为 List，按位置一一对应。
+    TypedFuncDeclaration,
     KindCount
 };
 

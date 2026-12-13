@@ -13,6 +13,8 @@ struct KindMeta {
     const char* f1;
     const char* f2;
     const char* f3;
+    const char* f4 = nullptr;
+    const char* f5 = nullptr;
 };
 
 // 顺序必须与 NodeKind 一致。fields 不含 line；字段名与 Python
@@ -69,6 +71,9 @@ const KindMeta kKindMeta[(int)NodeKind::KindCount] = {
     {"continue_statement", 0, nullptr, nullptr, nullptr, nullptr},
     // 【F-FINALLY】try {...} [catch [...]] finally {...}
     {"try_finally_statement", 4, "body", "catch_var", "catch_body", "finally"},
+    // 【可鉴符】静态原生域节点。
+    {"typed_var_declaration", 3, "type", "name", "value", nullptr},
+    {"typed_func_declaration", 6, "ret_type", "name", "param_types", "params", "body"},
 };
 
 }  // namespace
@@ -88,12 +93,14 @@ int kindFieldCount(NodeKind k) {
 const char* kindFieldName(NodeKind k, int index) {
     const int idx = (int)k;
     if (idx < 0 || idx >= (int)NodeKind::KindCount) return nullptr;
-    if (index < 0 || index >= 4) return nullptr;
+    if (index < 0 || index >= 6) return nullptr;
     switch (index) {
         case 0: return kKindMeta[idx].f0;
         case 1: return kKindMeta[idx].f1;
         case 2: return kKindMeta[idx].f2;
-        default: return kKindMeta[idx].f3;
+        case 3: return kKindMeta[idx].f3;
+        case 4: return kKindMeta[idx].f4;
+        default: return kKindMeta[idx].f5;
     }
 }
 

@@ -240,17 +240,21 @@ std::string cgenGenerate(const LirProgram& prog, const std::string& sourceFile,
     cg.emitConsts();
     E("");
     E(fmtQotc("static V16 g[%d];", std::max(1, cg.globalUpperBound())));
-    E("");
-    // 前向声明（用户函数互调/递归；S-03 深度参数；N-04 快入口；F1 env 形参）
-    for (const auto& kv : prog.funcs) {
-        const LirFunction& f = kv.second;
-        if (cg.fnHasEnv(f)) {
-            E(fmtQotc("static void %s(V16 *ret, V16 *args, int argc, int depth, QEnv *envp);",
-                      cg.symbol(f).c_str()));
-        } else {
-            E(fmtQotc("static void %s(V16 *ret, V16 *args, int argc, int depth);",
-                      cg.symbol(f).c_str()));
+    // 【可鉴符】顶层 typed 变量：原生 C++ 全局量，不占 V16 g[]。
+    if (!prog.globalNativeTypes.empty()) {
+        E("// AUDITED NATIVE GLOBALS");
+        for (size_t k = 0; k < prog.globalNativeTypes.size(); k++) {
+            NativeType t = prog.globalNativeTypes[k];
+            if (t == NativeType::None || t == NativeType::Any) continue;
+            E(fmtQotc("%s gq_n%d = %s;", nativeTypeCppName(t), (int)k,
+                      Cgen::nativeSlotInit(t).c_str()));
         }
+        E("");
+    }
+    // 前向声明（用户函数互调/递归；S-03 深度参数；N-04 快入口；F1 env 形参；
+    // 可鉴符 typed 核心 + 动态适配器）
+    for (const auto& kv : prog.funcs) {
+        cg.emitFuncDecls(kv.second);
     }
     if (cg.fast) cg.fast->emitDecls(&cg.lines);
     E("");
@@ -444,10 +448,10 @@ std::string cgenEmitSplitTu(SplitCtx* ctx, const std::string& tu, bool isMainTu)
         }
         E("#include \"qot_parts.h\"");
         E("");
-        E("// QOT_RT_SPLIT：运行时状态单实例定义（声明在 runtime 头 extern）");
-        for (const char* d : kRtStateDefs) E(d);
+        // P0：运行时状态由预编译 libqotrt_cpp.a 单点定义；生成 TU 不再重复定义。
+        (void)kRtStateDefs;
 #if defined(_WIN32)
-        for (const char* d : kRtStateDefsWin) E(d);
+        (void)kRtStateDefsWin;
 #endif
         E("");
         E(fmtQotc("V16 g[%d];", std::max(1, cg.globalUpperBound())));

@@ -2720,6 +2720,58 @@ static void qotrt_fail_depth(int depth)
     std::exit(QOT_EXIT_RUNTIME);
 }
 
+static inline void qotrt_fail_native_overflow(const char *op)
+{
+    std::fprintf(stderr, "[错误] [%d] 可鉴符整数运算溢出：%s\n",
+                 QOT_ERR_RUNTIME, op ? op : "");
+    std::exit(QOT_EXIT_RUNTIME);
+}
+
+// 【可鉴符】显式转换边界：any -> typed（带运行时检查/明确截断语义）。
+static inline void qotrt_fail_native_divzero(const char *op)
+{
+    std::fprintf(stderr, "[错误] [%d] 可鉴符整数除零：%s\n",
+                 QOT_ERR_RUNTIME, op ? op : "");
+    std::exit(QOT_EXIT_RUNTIME);
+}
+
+// 【可鉴符】显式转换边界：any -> typed（带运行时检查/明确截断语义）。
+static inline V16 qotrt_to_i64(V16 *a, int)
+{
+    if (a[0].t == VT_INT) return a[0];
+    if (qotrt_is_num_tag(a[0].t)) return qotrt_num((double)(long long)a[0].u.d);
+    std::fprintf(stderr, "[错误] [%d] to_i64: 需要整数或数值\n", QOT_ERR_RUNTIME);
+    std::exit(QOT_EXIT_RUNTIME);
+    return qotrt_int(0);
+}
+static inline V16 qotrt_to_u64(V16 *a, int)
+{
+    V16 r = qotrt_to_i64(a, 1);
+    if (r.t == VT_NUM || qotrt_is_num_tag(r.t)) QOTRT_SET_INT(r, (long long)(unsigned long long)(long long)r.u.d);
+    return r;
+}
+static inline V16 qotrt_to_i32(V16 *a, int)
+{
+    V16 r = qotrt_to_i64(a, 1);
+    return qotrt_int((int32_t)(r.t == VT_INT ? r.u.i : (long long)r.u.d));
+}
+static inline V16 qotrt_to_u32(V16 *a, int)
+{
+    V16 r = qotrt_to_i64(a, 1);
+    return qotrt_int((uint32_t)(r.t == VT_INT ? r.u.i : (long long)r.u.d));
+}
+static inline V16 qotrt_to_f64(V16 *a, int)
+{
+    if (a[0].t == VT_INT) return qotrt_num((double)a[0].u.i);
+    if (qotrt_is_num_tag(a[0].t)) return qotrt_num(a[0].u.d);
+    std::fprintf(stderr, "[错误] [%d] to_f64: 需要数值\n", QOT_ERR_RUNTIME);
+    std::exit(QOT_EXIT_RUNTIME);
+    return qotrt_num(0.0);
+}
+static inline V16 qotrt_to_f32(V16 *a, int) { return qotrt_to_f64(a, 1); }
+static inline V16 qotrt_to_bool_v(V16 *a, int) { return qotrt_bool(qotrt_truthy_str(&a[0])); }
+static inline V16 qotrt_identity(V16 *a, int) { return a[0]; }
+
 static void qotrt_init_limits()
 {
     const char *t = std::getenv("QOT_TIMEOUT_MS");

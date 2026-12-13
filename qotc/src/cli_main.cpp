@@ -780,6 +780,8 @@ int emitCpp(const std::string& in, const std::string& out, bool opt, bool inline
         });
         P("ssa", [&] { ssaRegalloc(prog.get()); });
         P("arena", [&] { arenaLoops(prog.get()); });
+        // 【可鉴符】pass 会改槽号；用稳定的形参类型种子重算一次 typed 槽表。
+        P("native_recompute", [&] { recomputeNativeTypes(prog.get()); });
         // 快照随行（N-04 快入口规划输入；快拍点=内联后/推断前）。
         const std::map<std::string, LirFunction>* snaps = &prog->fast_snapshots;
         tPhase = std::chrono::steady_clock::now();
@@ -930,6 +932,8 @@ int emitAsm(const std::string& in, const std::string& out, bool opt,
         });
         P("ssa", [&] { ssaRegalloc(prog.get()); });
         P("arena", [&] { arenaLoops(prog.get()); });
+        // 【可鉴符】pass 会改槽号；用稳定的形参类型种子重算一次 typed 槽表。
+        P("native_recompute", [&] { recomputeNativeTypes(prog.get()); });
         // 快照随行（N-04 快入口规划输入；快拍点=内联后/推断前）。
         const std::map<std::string, LirFunction>* snaps = &prog->fast_snapshots;
         tPhase = std::chrono::steady_clock::now();
@@ -1051,10 +1055,14 @@ const char* const kExeGuiObjNames[] = {"qotgui_abi", "modern_window",
 
 struct ExeRtPaths {
     std::string header;
+    // P0: extern-only 声明头（C++ AOT 后端 include 这个，不编运行时函数体）。
+    std::string declHeader;
     // TLS 后端头（qot_tls.h）：runtime 头在 #include 它，必须一起拷到 TU 同目录。
     // native 形态不需要（TLS 实现已在 qotrt.lib 里）。
     std::string tlsHeader;
     std::string lib;
+    // P0: C++ 链接变体运行时库（C++ AOT 后端链接这个；native 仍用 lib）。
+    std::string cppLib;
     std::vector<std::string> guiObjs;
 };
 
@@ -1103,6 +1111,12 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
         if (rt.header.empty() && exeFileExists(d + "/qot_aot_runtime.h")) {
             rt.header = d + "/qot_aot_runtime.h";
         }
+        if (rt.declHeader.empty() && exeFileExists(d + "/qot_aot_runtime_decl.h")) {
+            rt.declHeader = d + "/qot_aot_runtime_decl.h";
+        }
+        if (rt.cppLib.empty() && exeFileExists(d + "/libqotrt_cpp.a")) {
+            rt.cppLib = d + "/libqotrt_cpp.a";
+        }
         if (rt.tlsHeader.empty() && exeFileExists(d + "/qot_tls.h")) {
             rt.tlsHeader = d + "/qot_tls.h";
         }
@@ -1128,6 +1142,14 @@ ExeRtPaths exeResolveRt(const std::string& rtDirOpt, bool needLib) {
     if (rt.header.empty()) {
         const std::string h = root + "/ot-asset/c/aot/qot_aot_runtime.h";
         if (exeFileExists(h)) rt.header = h;
+    }
+    if (rt.declHeader.empty()) {
+        const std::string h = exeD + "/runtime/qot_aot_runtime_decl.h";
+        if (exeFileExists(h)) rt.declHeader = h;
+    }
+    if (rt.cppLib.empty()) {
+        const std::string p = exeD + "/runtime/libqotrt_cpp.a";
+        if (exeFileExists(p)) rt.cppLib = p;
     }
     if (rt.tlsHeader.empty()) {
         const std::string h = root + "/ot-asset/c/aot/qot_tls.h";
@@ -1523,6 +1545,16 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
             std::fprintf(stderr, "runtime 头拷贝失败: %s\n", side.c_str());
             return 1;
         }
+        // P0: 生成代码 #include 的是 extern-only 声明头，必须同目录落盘。
+        if (!rt.declHeader.empty()) {
+            const std::string dside =
+                (std::filesystem::path(unitPath).parent_path() /
+                 std::filesystem::path(rt.declHeader).filename()).string();
+            if (!exeCopyBlobRetry(rt.declHeader, dside)) {
+                std::fprintf(stderr, "runtime 声明头拷贝失败: %s\n", dside.c_str());
+                return 1;
+            }
+        }
         // TLS 后端头（runtime 头 #include "qot_tls.h"）必须同目录落盘。
         // 缺失时不在这里判死：native 形态不需要它，C 形态由编译期报错指出。
         if (!rt.tlsHeader.empty()) {
@@ -1535,6 +1567,8 @@ int emitExe(const std::string& in, const std::string& out, bool opt,
             }
         }
         cmd.push_back(unitPath);
+        // P0: C++ 后端链接 extern 运行时库（函数体只在库里编译一次）。
+        if (!rt.cppLib.empty()) cmd.push_back(rt.cppLib);
     }
     if (gui) {
         // 顺序契约：GUI 目标/库必须排在输入文件之后（GNU ld 按序解析符号）。
@@ -1696,6 +1730,13 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
         const std::string side = (tmp / std::filesystem::path(rt.header).filename()).string();
         std::filesystem::copy_file(rt.header, side,
                                    std::filesystem::copy_options::overwrite_existing, ec);
+        // P0: 生成 TU include extern-only 声明头，必须同目录落盘。
+        if (!rt.declHeader.empty()) {
+            const std::string dside =
+                (tmp / std::filesystem::path(rt.declHeader).filename()).string();
+            std::filesystem::copy_file(rt.declHeader, dside,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
         if (!rt.tlsHeader.empty()) {
             const std::string tlsSide =
                 (tmp / std::filesystem::path(rt.tlsHeader).filename()).string();
@@ -1752,6 +1793,11 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     // qot_parts.h 只 #include 运行时头，头的内容必须单独进对象缓存键，
     // 否则改 qot_aot_runtime.h（语义）后 split 会命中陈旧对象。
     const std::string rtHdrHash = sha256File(rt.header);
+    // P0: 生成的 TU 实际 include decl 头；它的内容也必须进缓存键。
+    const std::string declHash = rt.declHeader.empty() ? std::string()
+                                                       : sha256File(rt.declHeader);
+    const std::string cppLibHash = rt.cppLib.empty() ? std::string()
+                                                     : sha256File(rt.cppLib);
     const std::string tlsHash = rt.tlsHeader.empty() ? std::string() : sha256File(rt.tlsHeader);
     const std::string cxxId = exeCompilerId(gxx);
     const std::string objDir = exeCacheRoot() + "/../obj";
@@ -1794,6 +1840,7 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
         sem += "flags:";
         for (const auto& x : objFlags) sem += x + " ";
         sem += "\ncxx:" + cxxId + "\nheader:" + hdrHash + "\nrthdr:" + rtHdrHash +
+               "\ndecl:" + declHash + "\ncxxlib:" + cppLibHash +
                "\ntls:" + tlsHash + "\ntu:" + j.name + "\n";
         sem += "src:" + sha256Hex(j.text) + "\n";
         j.objKey = sha256Hex(sem);
@@ -1874,7 +1921,7 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     std::string linkSem = "qotc-link-v2\nflags:";
     for (const auto& x : linkFlags) linkSem += x + " ";
     for (const auto& x : netlibs) linkSem += x + " ";
-    linkSem += "\ncxx:" + cxxId + "\n";
+    linkSem += "\ncxx:" + cxxId + "\ncxxlib:" + cppLibHash + "\n";
     for (const std::string& o : objPaths) linkSem += sha256File(o) + " ";
     linkSem += "\n";
     const std::string linkKey = sha256Hex(linkSem);
@@ -1890,6 +1937,8 @@ int buildSplit(const std::string& in, const std::string& out, const SplitBuildOp
     std::vector<std::string> cmd = {gxx};
     cmd.insert(cmd.end(), linkFlags.begin(), linkFlags.end());
     cmd.insert(cmd.end(), objPaths.begin(), objPaths.end());
+    // P0: C++ split TU 也链接 extern 运行时库。
+    if (!rt.cppLib.empty()) cmd.push_back(rt.cppLib);
     cmd.push_back("-o");
     cmd.push_back(outAbs.string());
     for (const auto& x : netlibs) cmd.push_back(x);

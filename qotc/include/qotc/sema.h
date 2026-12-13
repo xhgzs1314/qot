@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "qotc/ast.h"
+#include "qotc/native_types.h"
 
 namespace qotc {
 
@@ -24,6 +25,9 @@ struct VarInfo {
     std::string type = "any";
     std::vector<std::string> params;   // function
     std::string returnType = "any";    // function
+    NativeType nativeType = NativeType::None;       // 可鉴符变量/形参
+    NativeType nativeReturn = NativeType::None;     // 可鉴符函数返回
+    std::vector<NativeType> nativeParams;           // 可鉴符函数形参
     // 【S2 · 前向声明】该条目是否由 collectTopLevelFuncs 预登记且尚未
     // 走到声明点。声明点据此免除"已重复定义"；若中途被 var/其它函数
     // 覆盖，新条目 predecl=false → 真冲突照旧报错（与 Python 侧用
@@ -58,6 +62,7 @@ class Sema {
                            uint32_t nodeId);
 
     std::string visitVarDeclaration(uint32_t id);
+    std::string visitTypedVarDeclaration(uint32_t id);
     std::string visitConstDeclaration(uint32_t id);
     std::string visitAssignment(uint32_t id);
     std::string visitBinaryOp(uint32_t id);
@@ -76,6 +81,7 @@ class Sema {
     std::string visitWhileStatement(uint32_t id);
     std::string visitForStatement(uint32_t id);
     std::string visitFuncDeclaration(uint32_t id);
+    std::string visitTypedFuncDeclaration(uint32_t id);
     std::string visitMethodCall(uint32_t id);
     std::string visitStaticMethodCall(uint32_t id);
     std::string visitRequireStatement(uint32_t id);
@@ -112,6 +118,7 @@ class Sema {
 
     std::unordered_map<std::string, int> macroNames_;
     int fnDepth_ = 0;
+    NativeType currentReturnNative_ = NativeType::None;  // 当前 typed 函数返回类型
     std::vector<std::pair<std::string, std::string>> m4Stack_;
 
    

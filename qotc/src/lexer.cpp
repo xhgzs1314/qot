@@ -76,7 +76,10 @@ bool isKeyword(const std::string& s) {
         // 语料 218 例实测无冲突）。
         "switch", "case", "default",
         // 【F-FINALLY】finally 子句关键字。
-        "finally"};
+        "finally",
+        // 【可鉴符】静态原生域类型关键字（opt-in；旧代码零改动）。
+        "i32", "u32", "i64", "u64", "f32", "f64", "bool", "ptr", "str", "arr",
+        "dict", "any"};
     for (const char* k : kKeywords) {
         if (s == k) return true;
     }

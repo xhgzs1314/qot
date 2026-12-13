@@ -11,7 +11,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-SRC="qotc/src/common.cpp qotc/src/lexer.cpp qotc/src/ast.cpp qotc/src/parser.cpp \
+SRC="qotc/src/common.cpp qotc/src/native_types.cpp qotc/src/lexer.cpp qotc/src/ast.cpp qotc/src/parser.cpp \
 qotc/src/builtins.cpp qotc/src/builtins_gen.cpp qotc/src/sema.cpp qotc/src/inliner.cpp \
 qotc/src/macro.cpp qotc/src/proto.cpp qotc/src/astopt.cpp qotc/src/bytecode.cpp \
 qotc/src/qtc.cpp qotc/src/lir.cpp qotc/src/lir2.cpp qotc/src/lir_passes.cpp \
@@ -56,8 +56,19 @@ g++ -std=c++17 -O2 -ffp-contract=off -Wall \
 mkdir -p qotc/runtime
 g++ -std=c++17 -O2 -ffp-contract=off -Iqotc/include -I. $SSL_CFLAGS \
     -c ot-asset/c/aot/qotrt_lib.cpp -o /tmp/qotrt_lib_sysv.o
+rm -f qotc/runtime/libqotrt.a
 ar rcs qotc/runtime/libqotrt.a /tmp/qotrt_lib_sysv.o
 rm -f /tmp/qotrt_lib_sysv.o
 
+# P0：C++ AOT 后端用的 extern 运行时（C++ 链接，与生成的 `extern` 声明匹配）。
+python3 qotc/tools/gen_runtime_decl.py
+g++ -std=c++17 -O2 -ffp-contract=off -Iqotc/include -I. $SSL_CFLAGS \
+    -DQOT_RT_CPP_LINKAGE=1 \
+    -c ot-asset/c/aot/qotrt_lib.cpp -o /tmp/qotrt_lib_cpp.o
+rm -f qotc/runtime/libqotrt_cpp.a
+ar rcs qotc/runtime/libqotrt_cpp.a /tmp/qotrt_lib_cpp.o
+rm -f /tmp/qotrt_lib_cpp.o
+
 echo "[OK] $OUT"
 echo "[OK] qotc/runtime/libqotrt.a"
+echo "[OK] qotc/runtime/libqotrt_cpp.a"

@@ -25,7 +25,7 @@
 
 namespace qotc {
 
-inline constexpr const char* kCgenRuntimeInclude = "qot_aot_runtime.h";
+inline constexpr const char* kCgenRuntimeInclude = "qot_aot_runtime_decl.h";
 
 // N-04 快入口规模上限（lir_cgen.py 的同名常量）。
 inline constexpr int kMaxFastArity = 8;
@@ -169,6 +169,51 @@ class Cgen {
 
     // 当前函数发射状态（严格 per-function）。
     std::string curEnv0;  // 'env0' 或空（无环境）
+    // 【可鉴符】当前函数的原生类型信息（由 LirFunction 元数据复制）。
+    const std::vector<NativeType>* curNativeSlots = nullptr;       // 当前函数局部/形参 typed 表
+    const std::vector<NativeType>* curNativeGlobals = nullptr;     // 程序级 g[] typed 表
+    NativeType curNativeReturn = NativeType::None;
+    const std::vector<NativeType>* nativeTableFor(int32_t s) const {
+        if (s >= 0 && (((uint32_t)s) & LIR_GLOBAL_BIT)) return curNativeGlobals;
+        return curNativeSlots;
+    }
+    int nativeSlotIndex(int32_t s) const {
+        if (s < 0) return -1;
+        if (((uint32_t)s) & LIR_GLOBAL_BIT) return (int)(((uint32_t)s) & ~LIR_GLOBAL_BIT);
+        return s;
+    }
+    bool isNativeSlot(int32_t s) const {
+        const std::vector<NativeType>* tab = nativeTableFor(s);
+        const int k = nativeSlotIndex(s);
+        if (k < 0 || tab == nullptr || (size_t)k >= tab->size()) return false;
+        NativeType t = (*tab)[(size_t)k];
+        return t != NativeType::None && t != NativeType::Any;
+    }
+    NativeType nativeTypeOf(int32_t s) const {
+        const std::vector<NativeType>* tab = nativeTableFor(s);
+        const int k = nativeSlotIndex(s);
+        if (k < 0 || tab == nullptr || (size_t)k >= tab->size()) return NativeType::None;
+        return (*tab)[(size_t)k];
+    }
+    size_t curNativeSlotCount() const { return curNativeSlotTypes() ? curNativeSlotTypes()->size() : 0; }
+    const std::vector<NativeType>* curNativeSlotTypes() const { return curNativeSlots; }
+    std::string nativeSlotName(int32_t s) const;
+    static std::string nativeSlotInit(NativeType t);
+    bool nativeConstVal(const LirInstr& i, std::vector<std::string>* out);
+    bool nativeArith(const LirInstr& i, std::vector<std::string>* out);
+    // 【可鉴符】typed builtins 快路径：int_div/int_mod/bit_* 等直接对 nK 运算，
+    // 免 V16 args[] 构建与拆装箱；不符合静态域条件时返回 false 走通用路径。
+    bool nativeBuiltin(const std::string& name, const LirInstr& i,
+                       std::vector<std::string>* out);
+    std::string nativeShadowStore(int32_t slot) const;
+    // 【可鉴符 · typed ABI】静态签名函数资格判定 / 符号 / 发射。
+    // isTypedCallable(f)：返回类型与全部形参是静态原生类型、无 env、
+    //   且函数体所有 RET_V 都落在同型 typed 槽上；否则退回动态 ABI。
+    bool isTypedCallable(const LirFunction& f);
+    std::string typedSymbol(const LirFunction& f) const;
+    void emitTypedCore(const LirFunction& f, const std::string& sym);
+    void emitTypedAdapter(const LirFunction& f, const std::string& sym);
+    bool curStaticReturn = false;  // 静态核心内 RET_V 用 `return nK;`
     bool curVolatile = false;
     std::vector<std::string> tryStack;
     // 【S3.5】静态常量槽（全函数唯一 def 且为同一常量）→ 序言落地一次。
@@ -201,6 +246,7 @@ class Cgen {
     std::string symbol(const LirFunction& f) const;
     std::string symbolByName(const std::string& name) const;
     void emitFunc(const LirFunction& f, const std::string& sym, bool isMain);
+    void emitFuncDecls(const LirFunction& f);
 
     // ---- 分析（cgen_flow.cpp）----
     void slotRoles(const LirInstr& i, const std::vector<std::string>& nt,

@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "qotc/native_types.h"
+
 namespace qotc {
 
 namespace {
@@ -100,8 +102,18 @@ void Parser::expectPunct(const char* s) {
     advance();
 }
 
+bool isAmbiguousNativeKw(const std::string& s) {
+    // 这些词既是可鉴符类型，也是既有 QOT 语料里的合法标识符/内建名
+    // （如 `var arr = ...`、`str(x)`）。按「声明位才当类型」处理。
+    return s == "str" || s == "arr" || s == "dict" || s == "any" ||
+           s == "bool" || s == "ptr";
+}
+
 std::string Parser::expectIdent() {
-    if (cur_.type != Tok::Ident) fail(cur_);
+    if (cur_.type != Tok::Ident &&
+        !(cur_.type == Tok::Keyword && isAmbiguousNativeKw(cur_.text))) {
+        fail(cur_);
+    }
     const std::string name = cur_.text;
     advance();
     return name;
@@ -289,6 +301,11 @@ Slot Parser::parseStatement() {
         }
         if (k == "var") return parseVarDecl();
         if (k == "const") return parseConstDecl();
+        if (isNativeTypeKeyword(k) && !isPunct("(")) {
+            advance();
+            if (isKw("func")) return parseTypedFuncDecl(k);
+            return parseTypedVarDecl(k);
+        }
         if (isTypeKw(k)) {
             advance();
             if (!isKw("func")) fail(cur_);
@@ -322,7 +339,10 @@ Slot Parser::parseStatement() {
         }
         fail(t);
     }
-    if (t.type == Tok::Ident) return parseIdentStatement();
+    if (t.type == Tok::Ident ||
+        (t.type == Tok::Keyword && isAmbiguousNativeKw(t.text))) {
+        return parseIdentStatement();
+    }
     fail(t);
 }
 
@@ -339,6 +359,55 @@ Slot Parser::parseVarDecl() {
     expectPunct(";");
     Slot none = mk(NodeKind::Literal, kw.line, {Slot::null()});
     return mk(NodeKind::VarDeclaration, kw.line, {strSlot(name), none});
+}
+
+Slot Parser::parseTypedVarDecl(const std::string& typeName) {
+    // 类型关键字已被 parseStatement 消费；这里保留 token 行号用于诊断。
+    const uint32_t line = prev_.line;
+    const std::string name = expectIdent();
+    Slot value;
+    if (isOp("=")) {
+        advance();
+        value = parseExpression();
+    } else {
+        value = mk(NodeKind::Literal, line, {Slot::null()});
+    }
+    expectPunct(";");
+    return mk(NodeKind::TypedVarDeclaration, line,
+              {strSlot(typeName), strSlot(name), value});
+}
+
+Slot Parser::parseTypedFuncDecl(const std::string& retType) {
+    // 与 parseFuncDecl 同形；当前阶段形参允许「类型 + 名字」，也允许老式
+    // 无类型名（视为 any → 动态边界）。
+    expectKw("func");
+    const std::string name = expectIdent();
+    expectPunct("(");
+    std::vector<Slot> params;
+    std::vector<Slot> paramTypes;
+    if (!isPunct(")")) {
+        for (;;) {
+            std::string ptype = "any";
+            if (cur_.type == Tok::Keyword) {
+                const NativeType nt = nativeTypeFromKeyword(cur_.text);
+                if (nt != NativeType::None) {
+                    ptype = cur_.text;
+                    advance();
+                }
+            }
+            const std::string pname = expectIdent();
+            paramTypes.push_back(strSlot(ptype));
+            params.push_back(strSlot(pname));
+            if (!isPunct(",")) break;
+            advance();
+        }
+    }
+    expectPunct(")");
+    std::vector<Slot> body = parseBlock();
+    Slot node = mk(NodeKind::TypedFuncDeclaration, 0,
+                   {strSlot(retType), strSlot(name), listSlot(paramTypes),
+                    listSlot(params), Slot::null(), listSlot(std::move(body))});
+    return node;
 }
 
 Slot Parser::parseConstDecl() {
@@ -1387,6 +1456,27 @@ Slot Parser::parsePrimaryBase() {
             }
             fail(t);
         case Tok::Keyword:
+            // 歧义类型关键字在表达式位按标识符解析（`str(x)` / `arr[0]`）。
+            if (isAmbiguousNativeKw(t.text)) {
+                advance();
+                const std::string name = t.text;
+                if (isPunct("(")) {
+                    advance();
+                    std::vector<Slot> args;
+                    const bool nonEmpty = parseExprListOpt(&args);
+                    expectPunct(")");
+                    return mk(NodeKind::FunctionCall, t.line,
+                              {strSlot(name), nonEmpty ? listSlot(std::move(args))
+                                                       : Slot::null()});
+                }
+                if (isPunct("[")) {
+                    Slot base = mk(NodeKind::Identifier, t.line, {strSlot(name)});
+                    base = parseBracketSuffix(base, t.line);
+                    while (isPunct("[")) base = parseBracketSuffix(base, 0);
+                    return base;
+                }
+                return mk(NodeKind::Identifier, t.line, {strSlot(name)});
+            }
             // lambda：FUNC LPAREN parameter_list_opt RPAREN ARROW expression
             if (t.text == "func") {
                 advance();

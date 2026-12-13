@@ -5,6 +5,8 @@
 #include "qotc/lower.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -619,6 +621,26 @@ void lowerVmCode(VmCode* code, const std::unordered_set<std::string>& builtinSet
     ir.n_bind_slots = (int)code->varNames.size();
     if (ir.n_slots_v < ir.n_bind_slots) ir.n_slots_v = ir.n_bind_slots;
     ir.name_table = code->funcNames;
+    // 【可鉴符】把 VmCode 的元数据落到 LIR 槽表（按 varIndex 对齐）。
+    if (!code->nativeVarTypes.empty()) {
+        ir.nativeSlotTypes.assign((size_t)std::max(ir.n_slots_v, ir.n_bind_slots),
+                                  NativeType::None);
+        for (const auto& kv : code->nativeVarTypes) {
+            if (kv.first.compare(0, 3, "@g:") == 0) continue;
+            auto it = code->varIndex.find(kv.first);
+            if (it == code->varIndex.end() || it->second < 0) continue;
+            if ((size_t)it->second < ir.nativeSlotTypes.size()) {
+                ir.nativeSlotTypes[(size_t)it->second] = kv.second;
+            }
+        }
+    }
+    if (!isMain) {
+        auto fs = code->nativeFuncs.find(name);
+        if (fs != code->nativeFuncs.end()) {
+            ir.nativeReturn = fs->second.ret;
+            ir.nativeParamTypes = fs->second.params;
+        }
+    }
     if (!code->captured.empty()) {
         ir.cap_names = code->captured;
         ir.cap_env_idx = code->capEnvIdx;
@@ -659,12 +681,128 @@ void lowerVmCode(VmCode* code, const std::unordered_set<std::string>& builtinSet
 
 }  // namespace
 
+// 【可鉴符】把可鉴符槽类型沿 MOV/ARITH 传播到临时槽。
+// 只传「定义槽」且只在同一类型内传播；遇多类型冲突降级为 None（回退动态）。
+// reseed=true 时丢弃可能已被 pass 改号的旧槽表，只用稳定的 nativeParamTypes
+// 作种子重算（Cgen 构造前调用）。
+static void propagateNativeTypesImpl(LirProgram* prog, bool reseed) {
+    for (LirFunction* f : prog->allFuncsMut()) {
+        const bool hasSeeds = !f->nativeParamTypes.empty() ||
+                              f->nativeReturn != NativeType::None ||
+                              !prog->globalNativeTypes.empty();
+        if (!reseed && f->nativeSlotTypes.empty() && !hasSeeds) continue;
+        const size_t n = (size_t)std::max(f->n_slots_v, f->n_bind_slots);
+        if (n == 0) continue;
+        std::vector<NativeType> ty(n, NativeType::None);
+        if (!reseed) {
+            for (size_t k = 0; k < n && k < f->nativeSlotTypes.size(); k++) {
+                ty[k] = f->nativeSlotTypes[k];
+            }
+        }
+        // 形参类型是稳定的（不随 pass 改号），始终以它为准。
+        for (size_t k = 0; k < f->nativeParamTypes.size() && k < n; k++) {
+            ty[k] = f->nativeParamTypes[k];
+        }
+        auto typeOf = [&](int32_t s) -> NativeType {
+            if (s >= 0 && (((uint32_t)s) & LIR_GLOBAL_BIT)) {
+                const int g = (int)(((uint32_t)s) & ~LIR_GLOBAL_BIT);
+                if ((size_t)g < prog->globalNativeTypes.size())
+                    return prog->globalNativeTypes[(size_t)g];
+                return NativeType::None;
+            }
+            if (s >= 0 && (size_t)s < ty.size()) return ty[(size_t)s];
+            return NativeType::None;
+        };
+        bool changed = true;
+        int iter = 0;
+        while (changed && iter++ < 8) {
+            changed = false;
+            for (const LirInstr& in : f->instrs) {
+                auto setType = [&](int32_t s, NativeType t) {
+                    if (t == NativeType::None || s < 0 || ((uint32_t)s & LIR_GLOBAL_BIT)) return;
+                    if ((size_t)s >= ty.size() || ty[(size_t)s] == t) return;
+                    ty[(size_t)s] = t;
+                    changed = true;
+                };
+                if (in.op == LIR_MOV_V) {
+                    NativeType want = typeOf(in.a);
+                    if (want != NativeType::None) {
+                        setType(in.dst, want);
+                    } else {
+                        // 反向：typed 目标 ← 未标注临时（如常量槽），临时也必须 typed。
+                        setType(in.a, typeOf(in.dst));
+                    }
+                } else if (in.op == LIR_ARITH_GEN) {
+                    const NativeType ta = typeOf(in.a), tb = typeOf(in.b);
+                    if (ta == tb && (isNativeInteger(ta) || isNativeFloat(ta))) {
+                        setType(in.dst, ta);
+                    }
+                } else if (in.op == LIR_CALL_USER) {
+                    // typed 函数返回值直接给 dst 定性（不依赖调用点槽号）。
+                    if (in.func_idx >= 0 && in.func_idx < (int)f->name_table.size()) {
+                        const LirFunction* callee =
+                            prog->findFunc(f->name_table[(size_t)in.func_idx]);
+                        if (callee != nullptr) setType(in.dst, callee->nativeReturn);
+                    }
+                } else if (in.op == LIR_CALL_BUILTIN) {
+                    // typed builtins：所有实参同型整数 → dst 也是该型，且把
+                    // 未标注的常量实参槽一并定性（bit_*/int_div/int_mod）。
+                    static const char* const kTypedIntBuiltins[] = {
+                        "bit_and", "bit_or", "bit_xor", "bit_not", "bit_shl", "bit_shr",
+                        "int_div", "int_mod"};
+                    const std::string bn = (in.name_idx >= 0 &&
+                        in.name_idx < (int)f->name_table.size())
+                            ? f->name_table[(size_t)in.name_idx] : std::string();
+                    bool isTB = false;
+                    for (const char* b : kTypedIntBuiltins) if (bn == b) { isTB = true; break; }
+                    if (isTB) {
+                        NativeType want = NativeType::None;
+                        for (int32_t arg : in.args) {
+                            NativeType at = typeOf(arg);
+                            if (at == NativeType::None) continue;
+                            if (!isNativeInteger(at)) { want = NativeType::None; break; }
+                            if (want == NativeType::None) want = at;
+                            else if (want != at) { want = NativeType::None; break; }
+                        }
+                        if (want == NativeType::None) want = typeOf(in.dst);
+                        if (isNativeInteger(want)) {
+                            setType(in.dst, want);
+                            for (int32_t arg : in.args) setType(arg, want);
+                        }
+                    }
+                }
+            }
+        }
+        f->nativeSlotTypes = std::move(ty);
+    }
+}
+
+void recomputeNativeTypes(LirProgram* prog) {
+    // 不 reseed：保留 promoteGlobals 等 pass 搬运的 typed 槽种子，再传播一次。
+    propagateNativeTypesImpl(prog, false);
+}
+
+static void propagateNativeTypes(LirProgram* prog) { propagateNativeTypesImpl(prog, false); }
+
 std::shared_ptr<LirProgram> lowerProgram(const std::shared_ptr<VmCode>& code) {
     auto prog = std::make_shared<LirProgram>();
     // 内置名集合（解释器清单）：与 lir_lower._builtin_names() 同源。
     std::unordered_set<std::string> builtinSet;
     for (const auto& kv : builtinTypeHints()) builtinSet.insert(kv.first);
     lowerVmCode(code.get(), builtinSet, prog.get());
+    // 【可鉴符】顶层可鉴符按 g[] 下标进入程序级元数据。
+    if (!code->nativeVarTypes.empty()) {
+        for (const auto& kv : code->nativeVarTypes) {
+            if (kv.first.compare(0, 3, "@g:") != 0) continue;
+            const int g = std::atoi(kv.first.c_str() + 3);
+            if (g < 0) continue;
+            if (prog->globalNativeTypes.size() <= (size_t)g) {
+                prog->globalNativeTypes.resize((size_t)g + 1, NativeType::None);
+            }
+            prog->globalNativeTypes[(size_t)g] = kv.second;
+        }
+    }
+    propagateNativeTypes(prog.get());
     unifyConstPool(prog.get());
     relabelBuiltinCalls(prog.get());
     const std::vector<std::string> errs = prog->verify();

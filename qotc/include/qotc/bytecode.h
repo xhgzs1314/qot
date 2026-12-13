@@ -5,11 +5,14 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include "qotc/native_types.h"
 
 #include "qotc/ast.h"
 
@@ -113,6 +116,13 @@ struct VmCode {
     std::unordered_map<std::string, int> varIndex;
     std::unordered_map<std::string, int> funcIndex;
     std::unordered_map<std::string, int> constIndex;
+    // 【可鉴符】不参与序列化/bytecode 对拍，只供 qotc AOT 的 lower/Cgen 使用。
+    std::unordered_map<std::string, NativeType> nativeVarTypes;
+    struct NativeFuncSig {
+        NativeType ret = NativeType::None;
+        std::vector<NativeType> params;
+    };
+    std::unordered_map<std::string, NativeFuncSig> nativeFuncs;
 
     int internVar(const std::string& name);
     int internFunc(const std::string& name);
