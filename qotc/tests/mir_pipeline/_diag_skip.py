@@ -22,10 +22,11 @@ for f in sorted(glob.glob('testing/cases/**/*.qot', recursive=True)):
     if p.returncode == 0:
         ok += 1
     else:
-        err = p.stderr.decode('utf-8', 'replace').strip().splitlines()
-        sk.append((f.replace('\\', '/'), err[0] if err else ''))
+        err = p.stderr.decode('utf-8', 'replace').replace('\x1b', '')
+        err = ' | '.join(x.strip() for x in err.strip().splitlines())
+        sk.append((f.replace('\\', '/'), err))
 print('ok', ok, 'skip', len(sk))
-c = collections.Counter(m.split(':', 1)[-1].strip()[:60] for _, m in sk)
+c = collections.Counter(m.split(']', 2)[-1].strip()[:60] for _, m in sk)
 for m, n in c.most_common():
     print(n, m)
 print('---')
