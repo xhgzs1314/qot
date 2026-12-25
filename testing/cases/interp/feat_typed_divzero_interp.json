@@ -1,0 +1,12 @@
+{
+ "name": "feat_typed_divzero_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 3,
+  "stdout": [],
+  "stderr_empty": false,
+  "stderr_contains": ["[错误] [2000] 可鉴符整数除零：int_div"]
+ },
+ "tags": ["feat", "audited-native", "typed-divzero", "interp-only", "error-contract"],
+ "note": "V1.36 报告 §4 问题 C 的解释器侧钉子：typed 整数除零确定性中止（旧实现返回 -1）。动态域另有 bound 用例钉 -1 哨兵不变。"
+}

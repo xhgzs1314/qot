@@ -39,6 +39,9 @@
 #include "qotc/parser.h"
 #include "qotc/proto.h"
 #include "qotc/sema.h"
+#include "qot/mir_driver.h"
+
+#include "qbe_lib.h"  // vendored QBE 1.3 library API (qbe_compile_mem)
 
 namespace {
 
@@ -122,6 +125,71 @@ int selftestPyfmt(const std::string& in, const std::string& out) {
     }
     if (fo != stdout) std::fclose(fo);
     std::fclose(fi);
+    return 0;
+}
+
+// 自检：vendored QBE 库内嵌在 qotc.exe 中可直接生成 amd64_win 汇编，
+// 坏 IL 不退出进程并返回诊断，随后仍可恢复成功编译。
+int selftestQbe(const std::string& out) {
+    const char* src =
+        "export function w $add(w %a, w %b) {\n"
+        "@start\n"
+        "\t%c =w add %a, %b\n"
+        "\tret %c\n"
+        "}\n";
+    char* asmtext = nullptr;
+    size_t len = 0;
+    char err[512];
+    err[0] = 0;
+    const int rc = qbe_compile_mem(src, std::strlen(src), "amd64_win", &asmtext, &len,
+                                   err, sizeof err);
+    if (rc != 0 || asmtext == nullptr) {
+        std::fprintf(stderr, "qbe selftest: compile failed rc=%d err=%s\n", rc, err);
+        return 1;
+    }
+    const std::string text(asmtext, len);
+    if (text.find(".seh_proc add") == std::string::npos ||
+        text.find("endbr64") == std::string::npos) {
+        qbe_free(asmtext);
+        std::fprintf(stderr, "qbe selftest: output missing SEH prologue\n");
+        return 1;
+    }
+    qbe_free(asmtext);
+
+    char* badout = nullptr;
+    size_t badlen = 0;
+    char err2[512];
+    err2[0] = 0;
+    const int brc = qbe_compile_mem("function w $f( {", 17, "amd64_win", &badout,
+                                    &badlen, err2, sizeof err2);
+    if (brc == 0 || err2[0] == '\0') {
+        if (badout) qbe_free(badout);
+        std::fprintf(stderr, "qbe selftest: invalid IL was accepted\n");
+        return 1;
+    }
+    // 错误恢复：失败后仍可正常编译。
+    char* asm2 = nullptr;
+    size_t len2 = 0;
+    char err3[512];
+    const int rc2 = qbe_compile_mem(src, std::strlen(src), "amd64_sysv", &asm2, &len2,
+                                    err3, sizeof err3);
+    if (rc2 != 0 || asm2 == nullptr || len2 == 0) {
+        std::fprintf(stderr, "qbe selftest: recovery compile failed: %s\n", err3);
+        if (asm2) qbe_free(asm2);
+        return 1;
+    }
+    if (!out.empty()) {
+        std::FILE* f = std::fopen(out.c_str(), "wb");
+        if (!f) {
+            qbe_free(asm2);
+            std::fprintf(stderr, "qbe selftest: cannot write %s\n", out.c_str());
+            return 1;
+        }
+        std::fwrite(asm2, 1, len2, f);
+        std::fclose(f);
+    }
+    std::printf("qbe selftest ok (win=%zu bytes, sysv=%zu bytes)\n", len, len2);
+    qbe_free(asm2);
     return 0;
 }
 
@@ -2203,6 +2271,9 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "run") {
         return runSource(argc, argv);
     }
+    if (argc >= 2 && (std::string(argv[1]) == "mirrun" || std::string(argv[1]) == "mirbuild")) {
+        return qotc::runMirCli(argc, argv);
+    }
     std::string in;
     std::string out;
     std::string emit;
@@ -2216,6 +2287,7 @@ int main(int argc, char** argv) {
     std::string stage = "lower";
     bool stageGiven = false;
     bool color = true;
+    bool mirOwnership = true;
     bool runSema = false;
     bool opt = false;
     bool inlineMode = false;
@@ -2270,6 +2342,8 @@ int main(int argc, char** argv) {
             dllExports = true;
         } else if (a == "--no-color") {
             color = false;
+        } else if (a == "--no-ownership") {
+            mirOwnership = false;
         } else {
             std::fprintf(stderr, "未知参数: %s\n", a.c_str());
             return 1;
@@ -2278,6 +2352,7 @@ int main(int argc, char** argv) {
 
     if (!selftest.empty()) {
         if (selftest == "pyfmt") return selftestPyfmt(in, out);
+        if (selftest == "qbe") return selftestQbe(out);
         std::fprintf(stderr, "未知 --selftest=%s\n", selftest.c_str());
         return 1;
     }
@@ -2330,6 +2405,9 @@ int main(int argc, char** argv) {
     }
     if (emit == "asm") {
         return emitAsm(in, out, opt, inlineMode, color, srcName);
+    }
+    if (emit == "mir" || emit == "qbe" || emit == "qasm") {
+        return qotc::mirEmitFile(in, emit, out, mirOwnership, color);
     }
     if (emit == "exe") {
         std::string backendEnv = exeEnvStr("QOT_AOT_BACKEND");

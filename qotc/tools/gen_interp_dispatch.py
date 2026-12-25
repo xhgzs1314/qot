@@ -23,6 +23,20 @@ SPECIAL = {
 
 ROW = re.compile(r'\{\s*"([^"]+)",\s*-?\d+,\s*"[^"]*",\s*"[^"]*",\s*(?:true|false),\s*\d+,\s*"([^"]*)",\s*"([^"]*)"')
 
+# 【可鉴符】显式转换内建（to_i32/.../to_any）是 qotc-only 的：
+# 它们不在 builtins.toml 生成表里（builtins.cpp 的 aotBuiltinSymbol 特判），
+# 但直译器必须能执行 —— 否则 sema 让用户「必须写 to_i64」，`qotc run` 却报
+# unsupported builtin。名字 → runtime 符号后缀。
+NATIVE_ONLY = [
+    ('to_i32', 'to_i32'),
+    ('to_u32', 'to_u32'),
+    ('to_i64', 'to_i64'),
+    ('to_u64', 'to_u64'),
+    ('to_f32', 'to_f32'),
+    ('to_f64', 'to_f64'),
+    ('to_any', 'identity'),
+]
+
 
 def main():
     
@@ -55,6 +69,7 @@ def main():
             if name.startswith('vg_') and ('qotrt_' + suffix) not in gui_defs:
                 continue
             rows.append((name, suffix))
+    rows.extend(NATIVE_ONLY)
 
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write('// 由 qotc/tools/gen_interp_dispatch.py 从 builtins_gen.cpp 生成 —— 请勿手改。\n')

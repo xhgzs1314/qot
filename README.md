@@ -581,11 +581,39 @@ any v = to_any(n);      // i64 -> any，装箱一次
 ```
 
 - `any -> typed` 必须显式转换；`typed -> any` 必须显式装箱或由 `any` 形参隐式装箱一次；
-- 安全扩宽可隐式（`i32 -> i64`、`f32 -> f64`）；窄化必须显式（`f64 -> i64`）；
-- 初值/返回类型不符时报编译错误，例如 `str s = 42;` 或 `i64 func f() { return "x"; }`。
+- 安全扩宽可隐式，其余一律显式。**宽度与符号都按类型判，不只看「都是数值」**：
+
+  | 源 → 目标 | 可隐式 | 说明 |
+  | --- | --- | --- |
+  | 同类型 | ✅ | |
+  | `i32 → i64`、`u32 → u64`、`u32 → i64` | ✅ | 安全扩宽 |
+  | `f32 → f64` | ✅ | 安全扩宽 |
+  | `i32 → u32`、`i64 → u64`、`u64 → i64` | ❌ | 符号位语义会变 |
+  | `i64 → i32`、`u64 → u32`、`f64 → f32` | ❌ | 窄化 |
+  | 任意 `f* → i*`、任意 `i* → f*` | ❌ | 建议一律走显式 `to_*` |
+
+  同一张表同时用在四条边界：typed 变量初值、typed 函数实参、typed 函数 `return`、typed 赋值；
+- 初值/返回类型不符时报编译错误，例如 `str s = 42;` 或 `i64 func f() { return "x"; }`；
+- **字面量按目标类型定型并做范围检查**：`i32 a = 5000000000;` 报
+  `常量 5000000000 超出 i32 范围`，`i32 b = 1.5;` 报常量不是整数 —— 不会静默落到
+  动态槽里「假装成功」。`i32 m = 2147483640; i32 r = m + 7;` 里的 `7` 按 `i32`
+  定型，整条表达式留在静态原生域（checked 算术）。
+
+## 三档一致的口径
 
 `--safe` 档保留改造前的完整动态检查路径，用于排查裸档下类型静态证明边界之外的问题；
-可鉴符在 dynamic/safe/naked 三档下行为一致，但只有裸档生成静态原生局部量与函数签名。
+可鉴符在 dynamic/safe/naked 三档下**结果值一致**，并且两类静态域错误在三档都是
+确定性中止（`[2000]` + 退出码 3），与动态域的哨兵/提升语义分开：
+
+| 情形 | 裸档（默认） | `--safe` | 直译器（`qotc run`） |
+| --- | --- | --- | --- |
+| typed 整数 `+ - *` 溢出 | `__builtin_*_overflow` 中止 | `qotrt_native_checked_arith` 中止 | 同左（同一函数） |
+| typed 整数 `int_div`/`int_mod` 除零 | 原生判定中止 | `qotrt_native_checked_divzero` 中止 | 同左 |
+| 动态域（`var`）溢出 | 提升浮点 | 提升浮点 | 提升浮点 |
+| 动态域 `int_div(x, 0)` | 返回 `-1` 哨兵 | 返回 `-1` 哨兵 | 返回 `-1` 哨兵 |
+
+只有裸档生成静态原生局部量与函数签名；safe 档与直译器按同一条判定（同一个运行时
+函数）保证「同一份代码不会一个崩、一个静默返回 -1」。
 
 # 数组与字典
 
@@ -712,13 +740,16 @@ if (r != null) {
 
 - `url_parse`：`scheme` 归一为小写，只接受 `http` / `https`（其它返回 `null`）；
   默认端口 `80` / `443`，端口越界返回 `null`；
-- `https` 由 `tls_connect` 完成 TCP + TLS：默认校验证书链**与**主机名、使用系统信任库、
-  超时 10s；失败返回 `null`，**绝不**回退明文；
+- `https` 由 `tls_connect_h1` 完成 TCP + TLS：默认校验证书链**与**主机名、使用系统信任库、
+  超时 10s；失败返回 `null`，**绝不**回退明文。ALPN 只声明 `http/1.1`（本模块不会讲 h2，
+  声明 h2 会被对端按 h2 处理，请求随即被拒）；
 - 请求 `HTTP/1.1` + `Connection: keep-alive`，带 `Accept-Encoding: gzip`；
   响应有帧界（chunked / Content-Length）且服务端未要求关闭时连接归还池，
   下次同 host:port 请求直接复用；复用失效自动新建重试一次，空闲 30s 回收；
 - 返回 `dict{status, body, headers}`：`headers` 是「小写名 → 值」的 dict；
   `body` 已按 `Content-Encoding: gzip` 自动解压（校验 CRC32 + ISIZE）；
+- **状态行解析不出合法状态码就不算成功**：重试一次仍拿不到 `100..999` 就返回
+  `null`，绝不把 `status=0` / 空正文的字典当正常响应交出去（fail-closed）；
 - **正文分帧按 RFC 7230 §3.3.1 处理**：`Transfer-Encoding: chunked` 优先（支持
   chunk-ext、大小写十六进制、trailer，块大小行/数据跨 TCP 包均可），其次
   `Content-Length` 精确读取（读够即停，不等对端关序），最后才是读到 EOF；
@@ -730,12 +761,18 @@ TLS 客户端内建（`Windows` = 系统 SChannel，`Linux` = 系统 OpenSSL，�
 
 | 内建 | 说明 |
 | --- | --- |
-| `tls_connect(host, port, servername, verify, timeout_ms, ca_file)` | 建连+握手 → 与 `socket_*` 同一套句柄；失败 `null` |
+| `tls_connect(host, port, servername, verify, timeout_ms, ca_file)` | 建连+握手 → 与 `socket_*` 同一套句柄；ALPN 声明 `{h2, http/1.1}`；失败 `null` |
+| `tls_connect_h1(host, port, servername, verify, timeout_ms, ca_file)` | 同上，但 ALPN **只**声明 `http/1.1` |
 | `tls_upgrade(handle, servername, verify, timeout_ms, ca_file)` | 在已连接的明文句柄上升级；之后 `socket_*` 自动走 TLS |
 | `tls_pending(handle)` | 已解密、尚未读走的明文字节数（`socket_select` 只保证 fd 级可读，需配合它） |
 | `tls_peer_subject(handle)` / `tls_cipher(handle)` | 对端证书主体 / 协商的协议与套件描述 |
-| `tls_alpn(handle)` | ALPN 协商结果（`h2` / `http/1.1` / `""`；TLS 1.2+ 自动同时声明两者） |
+| `tls_alpn(handle)` | ALPN 协商结果（`h2` / `http/1.1` / `""`） |
 | `tls_last_error()` | 最近一次 TLS 失败原因（`stage: detail`，如 `verify: hostname mismatch`） |
+
+**只会讲 HTTP/1.1 的客户端必须用 `tls_connect_h1`**（`std/net` 就是这么做的）。
+用 `tls_connect` 时 ALPN 列表里带 `h2`，支持 h2 的站点会选中 `h2`，随后收到
+`GET / HTTP/1.1` 直接拒绝 —— 症状是「连上了但 `status=0` / 0 字节」，看着像服务端故障。
+`std/http2_client` 才需要 `tls_connect`（要的就是 h2）。
 
 `servername` 为空时用 `host`；`host` 是 IP 时不发 SNI，按 IP SAN 校验。
 `ca_file` 非空时读取 PEM CA（私有网关/测试），为空用系统信任库。

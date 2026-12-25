@@ -1,0 +1,30 @@
+i32 a = 7;
+i32 b = 3;
+output(num_to_str_int(a + b));
+output(num_to_str_int(a - b));
+output(num_to_str_int(a * b));
+output(num_to_str_int(a % b));
+output(num_to_str_int(-a));
+output(a > b);
+output(a == 7);
+
+i64 big = 9000000000000000000;
+output(num_to_str_int(big + 5));
+
+u32 u = 10;
+u = u + 5;
+output(num_to_str_int(u));
+
+f64 x = 1.5;
+f64 y = x * 2.0 + 0.5;
+output(y);
+
+f32 h = 0.5;
+f64 hh = h;
+output(hh);
+
+bool ok = (a > b) && !(a < b);
+output(ok);
+
+i64 conv = to_i64(42);
+output(num_to_str_int(conv));

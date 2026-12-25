@@ -1,0 +1,14 @@
+a = [10, 20];
+d = &< "long_key_name": 42 >&;
+output(a[0]);
+output(push(a, 30));
+output(glen(a));
+output(a[2]);
+output(d["long_key_name"]);
+output(len("hello"));
+output(str(123));
+output(5 & 3);
+output(5 | 2);
+output(5 ^^ 3);
+output(1 << 4);
+output(16 >> 2);

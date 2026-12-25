@@ -1,0 +1,11 @@
+{
+ "name": "feat_typed_const_arith_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 0,
+  "stdout": ["r=2147483647", "b=9000000000000000001", "d=21", "t=42", "e=2", "v=4294967293", "y=3"],
+  "stderr_empty": true
+ },
+ "tags": ["feat", "audited-native", "typed-const", "interp-only"],
+ "note": "V1.36 报告 §2 问题 A 的解释器侧对照：与 native/feat_typed_const_arith 逐字同输出（常量参与原生化不许只改一档）。"
+}

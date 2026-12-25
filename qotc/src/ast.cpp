@@ -141,6 +141,21 @@ uint32_t Ast::intern(const std::string& s) {
     return id;
 }
 
+uint32_t Ast::appendString(const std::string& s) {
+    const uint32_t id = (uint32_t)strings_.size();
+    strings_.push_back(s);
+    strIndex_.emplace(s, id);
+    return id;
+}
+
+void Ast::setString(uint32_t id, const std::string& s) {
+    if (id >= strings_.size()) return;
+    auto it = strIndex_.find(strings_[id]);
+    if (it != strIndex_.end() && it->second == id) strIndex_.erase(it);
+    strings_[id] = s;
+    strIndex_.emplace(s, id);
+}
+
 std::string quoteDumpString(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 2);

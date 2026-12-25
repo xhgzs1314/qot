@@ -95,6 +95,40 @@ struct QrtTls
 #endif
 };
 
+// ================================================================ ALPN 偏好
+//
+// 0 = {h2, http/1.1}（默认，保持旧行为；HTTP/2 客户端用）
+// 1 = 仅 http/1.1（std/net 用：它只会讲 HTTP/1.1，声明 h2 会让服务器选中
+//     h2，随后收到 "GET / HTTP/1.1" 直接拒绝 —— TLS 学堂没问题、应用层全灭）
+// 2 = 仅 h2
+//
+// 线格式是「长度前缀协议名列表」：<len><name>...
+static int qrt_tls_alpn_blob(int mode, unsigned char *out, int cap)
+{
+    // 禁止函数内 static：qotrt_lib.cpp 会把 static 翻成 extern "C"。
+    const char kH2[] = "h2";
+    const char kH1[] = "http/1.1";
+    int n = 0;
+    // mode 0/2 → 声明 h2；mode 0/1 → 声明 http/1.1。
+    if (mode != 1)
+    {
+        if (n + 3 > cap)
+            return -1;
+        out[n++] = 2;
+        out[n++] = static_cast<unsigned char>(kH2[0]);
+        out[n++] = static_cast<unsigned char>(kH2[1]);
+    }
+    if (mode != 2)
+    {
+        if (n + 9 > cap)
+            return -1;
+        out[n++] = 8;
+        std::memcpy(out + n, kH1, 8);
+        n += 8;
+    }
+    return n;
+}
+
 // ================================================================ 基础工具
 
 // 单调毫秒（只用差值；32 位回绕经 int32 差值比较安全）
@@ -849,8 +883,9 @@ static void qrt_tls_win_fill_cipher(QrtTls *t)
 }
 
 // ---- 握手 ----
+// alpn：0={h2,http/1.1} 1=仅 http/1.1 2=仅 h2（见 qrt_tls_alpn_blob）
 static bool qrt_tls_win_handshake(QrtTls *t, const char *name, bool verify,
-                                  const char *ca_file)
+                                  const char *ca_file, int alpn)
 {
     SCHANNEL_CRED sc;
     std::memset(&sc, 0, sizeof(sc));
@@ -901,16 +936,28 @@ static bool qrt_tls_win_handshake(QrtTls *t, const char *name, bool verify,
                       static_cast<DWORD>(ISC_REQ_ALLOCATE_MEMORY) |
                       static_cast<DWORD>(ISC_REQ_MANUAL_CRED_VALIDATION);
 
-    // ALPN：优先 h2，回落 http/1.1。手工布局 SEC_APPLICATION_PROTOCOLS
-    // （24 字节；避免 ANYSIZE_ARRAY 结构在不同 SDK 下的对齐差异）。
-    unsigned char alpn_payload[23];
+    // ALPN：按 tls_connect 的偏好声明。手工布局 SEC_APPLICATION_PROTOCOLS
+    // （避免 ANYSIZE_ARRAY 结构在不同 SDK 下的对齐差异）。
+    //   [0..3]  ProtocolListsSize（本实现沿用旧口径：7 + 协议名列表字节数）
+    //   [4..7]  ProtocolExt = 2（ALPN）
+    //   [8..9]  ProtocolListSize = 协议名列表字节数
+    //   [10..]  <len><name>...
+    unsigned char alpn_payload[40];
     std::memset(alpn_payload, 0, sizeof(alpn_payload));
-    alpn_payload[0] = 19; // ProtocolListsSize = sizeof(LIST)-1+12 (LE)
-    alpn_payload[4] = 2;  // SecApplicationProtocolNegotiationExt_ALPN
-    alpn_payload[8] = 12; // ProtocolListSize
-    alpn_payload[10] = 2; alpn_payload[11] = 'h'; alpn_payload[12] = '2';
-    alpn_payload[13] = 8;
-    std::memcpy(alpn_payload + 14, "http/1.1", 8);
+    const int alpn_blob = qrt_tls_alpn_blob(alpn, alpn_payload + 10,
+                                           static_cast<int>(sizeof(alpn_payload) - 10));
+    if (alpn_blob <= 0)
+    {
+        qrt_tls_seterr2("handshake", "invalid ALPN preference");
+        return false;
+    }
+    alpn_payload[0] = static_cast<unsigned char>(7 + alpn_blob); // ProtocolListsSize
+    alpn_payload[4] = 2;                                          // ALPN 扩展
+    alpn_payload[8] = static_cast<unsigned char>(alpn_blob);      // ProtocolListSize
+    // cbBuffer 沿用旧实现的口径（sizeof(SecApplicationProtocols)+blob：
+    // h2+http/1.1 时正是 11+12=23，与实测可用的旧值逐字节一致）。
+    const unsigned long alpn_payload_len =
+        static_cast<unsigned long>(11 + alpn_blob);
 
     DWORD out_flags = 0;
     bool first = true;
@@ -955,7 +1002,7 @@ static bool qrt_tls_win_handshake(QrtTls *t, const char *name, bool verify,
         {
             // 首次调用带 ALPN 列表（后续轮次输入改为握手 token）
             in_bufs[0].BufferType = SECBUFFER_APPLICATION_PROTOCOLS;
-            in_bufs[0].cbBuffer = static_cast<unsigned long>(sizeof(alpn_payload));
+            in_bufs[0].cbBuffer = alpn_payload_len;
             in_bufs[0].pvBuffer = alpn_payload;
             in_desc.ulVersion = SECBUFFER_VERSION;
             in_desc.cBuffers = 1;
@@ -1356,7 +1403,7 @@ static void qrt_tls_posix_seterr(const char *stage, const char *what, long code)
 }
 
 static bool qrt_tls_posix_handshake(QrtTls *t, const char *name, bool verify,
-                                    const char *ca_file)
+                                    const char *ca_file, int alpn)
 {
     ERR_clear_error();
     OPENSSL_init_ssl(0, nullptr); // 幂等；进程内自然只生效一次
@@ -1372,12 +1419,20 @@ static bool qrt_tls_posix_handshake(QrtTls *t, const char *name, bool verify,
         qrt_tls_posix_seterr("handshake", "SSL_CTX_set_min_proto_version", 0);
         return false;
     }
-    // ALPN：优先 HTTP/2，回落 HTTP/1.1（TLS 1.2+ 必需）
+    // ALPN：按偏好声明（TLS 1.2+ 必需）。std/net 只讲 HTTP/1.1，必须只要
+    // http/1.1 —— 服务器选中 h2 后收到 HTTP/1.1 请求会直接拒绝。
     {
         // 禁止函数内 static：qotrt_lib.cpp 会把 static 翻成 extern "C"。
-        const unsigned char alpn_list[] = {
-            2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-        SSL_CTX_set_alpn_protos(t->ssl_ctx, alpn_list, sizeof(alpn_list));
+        unsigned char alpn_list[24];
+        const int alpn_len = qrt_tls_alpn_blob(alpn, alpn_list,
+                                              static_cast<int>(sizeof(alpn_list)));
+        if (alpn_len <= 0)
+        {
+            qrt_tls_seterr2("handshake", "invalid ALPN preference");
+            return false;
+        }
+        SSL_CTX_set_alpn_protos(t->ssl_ctx, alpn_list,
+                                static_cast<unsigned int>(alpn_len));
     }
     if (verify)
     {
@@ -1644,8 +1699,9 @@ static const char *qotrt_tls_last_error_text()
 }
 
 // 建立 TLS 会话（fd 必须已连好；失败返回 nullptr，错误已写入 qotrt_tls_err）
+// alpn：0={h2,http/1.1} 1=仅 http/1.1 2=仅 h2
 static QrtTls *qrt_tls_open(qrt_net_sock_t fd, const char *name, bool verify,
-                            int32_t timeout_ms, const char *ca_file)
+                            int32_t timeout_ms, const char *ca_file, int alpn = 0)
 {
     qotrt_tls_err[0] = 0;
     if (fd == QRT_NET_SOCK_INVALID)
@@ -1669,9 +1725,9 @@ static QrtTls *qrt_tls_open(qrt_net_sock_t fd, const char *name, bool verify,
 
     bool ok;
 #if defined(_WIN32)
-    ok = qrt_tls_win_handshake(t, name, verify, ca_file);
+    ok = qrt_tls_win_handshake(t, name, verify, ca_file, alpn);
 #else
-    ok = qrt_tls_posix_handshake(t, name, verify, ca_file);
+    ok = qrt_tls_posix_handshake(t, name, verify, ca_file, alpn);
 #endif
     if (!ok)
     {

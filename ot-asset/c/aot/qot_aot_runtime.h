@@ -2735,6 +2735,72 @@ static inline void qotrt_fail_native_divzero(const char *op)
     std::exit(QOT_EXIT_RUNTIME);
 }
 
+// 【可鉴符】typed 整数 checked 算术（三档同一契约）。
+// 裸档直接发射内联 __builtin_*_overflow；--safe 档与直译器走这里 ——
+// 不这样做就会出现「同一份代码裸档崩、safe/直译器静默提升浮点」的分裂。
+//   nt  ：1=i32 2=u32 3=i64 4=u64（NativeType 枚举值）
+//   pred：1=+  2=-  3=*
+// 操作数不是整数（静态域之外）时直接返回，交回动态语义。
+static void qotrt_native_checked_arith(int nt, int pred, V16 *a, V16 *b)
+{
+    if (a == nullptr || b == nullptr) return;
+    if (a->t != VT_INT || b->t != VT_INT) return;
+    bool ov = false;
+    switch (nt)
+    {
+    case 1:
+    {
+        int32_t t = 0;
+        const int32_t x = static_cast<int32_t>(a->u.i);
+        const int32_t y = static_cast<int32_t>(b->u.i);
+        ov = pred == 1 ? __builtin_add_overflow(x, y, &t)
+             : pred == 2 ? __builtin_sub_overflow(x, y, &t)
+                         : __builtin_mul_overflow(x, y, &t);
+        break;
+    }
+    case 2:
+    {
+        uint32_t t = 0;
+        const uint32_t x = static_cast<uint32_t>(a->u.i);
+        const uint32_t y = static_cast<uint32_t>(b->u.i);
+        ov = pred == 1 ? __builtin_add_overflow(x, y, &t)
+             : pred == 2 ? __builtin_sub_overflow(x, y, &t)
+                         : __builtin_mul_overflow(x, y, &t);
+        break;
+    }
+    case 3:
+    {
+        long long t = 0;
+        ov = pred == 1 ? __builtin_add_overflow(a->u.i, b->u.i, &t)
+             : pred == 2 ? __builtin_sub_overflow(a->u.i, b->u.i, &t)
+                         : __builtin_mul_overflow(a->u.i, b->u.i, &t);
+        break;
+    }
+    case 4:
+    {
+        unsigned long long t = 0;
+        const unsigned long long x = static_cast<unsigned long long>(a->u.i);
+        const unsigned long long y = static_cast<unsigned long long>(b->u.i);
+        ov = pred == 1 ? __builtin_add_overflow(x, y, &t)
+             : pred == 2 ? __builtin_sub_overflow(x, y, &t)
+                         : __builtin_mul_overflow(x, y, &t);
+        break;
+    }
+    default:
+        return;
+    }
+    if (ov) qotrt_fail_native_overflow(pred == 1 ? "+" : pred == 2 ? "-" : "*");
+}
+
+// 【可鉴符】typed 整数的除零判定（int_div / int_mod）。
+// 动态域保持 -1 哨兵（旧约定）；typed 域必须确定性中止，三档一致。
+static void qotrt_native_checked_divzero(V16 *a, V16 *b, const char *op)
+{
+    if (a == nullptr || b == nullptr) return;
+    if (a->t != VT_INT || b->t != VT_INT) return;
+    if (b->u.i == 0) qotrt_fail_native_divzero(op);
+}
+
 // 【可鉴符】显式转换边界：any -> typed（带运行时检查/明确截断语义）。
 static inline V16 qotrt_to_i64(V16 *a, int)
 {
@@ -12069,7 +12135,10 @@ static V16 qotrt_socket_select(V16 *args, int argc)
 //   * 失败契约：建/查侧 null、升级 false、pending 0、诊断串 ""；
 //   * 失败一律 fail-closed：调用方（std/net）绝不回退明文；
 //   * 错误文本走单实例 qotrt_tls_err（`stage: detail`），跨 TU 同一份（§5.3）。
-static V16 qotrt_tls_connect(V16 *args, int argc)
+// alpn：0 = {h2, http/1.1}（默认，兼容旧行为）
+//       1 = 仅 http/1.1（HTTP/1.1 客户端必须用这个：否则服务器选中 h2 后
+//           收到 "GET / HTTP/1.1" 直接拒绝 —— 见 tls_connect_h1）
+static V16 qotrt_tls_connect_alpn(V16 *args, int argc, int alpn)
 {
     qotrt_tls_err[0] = 0;
     if (argc < 6)
@@ -12139,7 +12208,7 @@ static V16 qotrt_tls_connect(V16 *args, int argc)
     }
 
     QrtTls *t = qrt_tls_open(fd, vname, verify, static_cast<int32_t>(tmo),
-                             caf.p != nullptr ? caf.p : "");
+                             caf.p != nullptr ? caf.p : "", alpn);
     if (t == nullptr)
     {
         // fail-closed：握手/校验失败的 fd 必须关掉，绝不降级明文复用
@@ -12165,6 +12234,20 @@ static V16 qotrt_tls_connect(V16 *args, int argc)
     p->timeout_ms = static_cast<int32_t>(tmo);
     qotrt_sock_set_peer(p, &sa);
     return qotrt_num(static_cast<double>(qotrt_stab_add(p)));
+}
+
+// tls_connect：默认 ALPN = {h2, http/1.1}（HTTP/2 客户端用）
+static V16 qotrt_tls_connect(V16 *args, int argc)
+{
+    return qotrt_tls_connect_alpn(args, argc, 0);
+}
+
+// tls_connect_h1：只声明 http/1.1。std/net 的 HTTP/1.1 客户端必须用它 ——
+// 否则服务器按 ALPN 选中 h2，随后的 "GET / HTTP/1.1" 会被 h2 端点拒绝
+// （表现是 status=0 / 0 字节，看起来像「服务器挂了」）。
+static V16 qotrt_tls_connect_h1(V16 *args, int argc)
+{
+    return qotrt_tls_connect_alpn(args, argc, 1);
 }
 
 static V16 qotrt_tls_upgrade(V16 *args, int argc)

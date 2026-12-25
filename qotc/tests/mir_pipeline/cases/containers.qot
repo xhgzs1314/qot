@@ -1,0 +1,15 @@
+var a = [1, 2, 3];
+output(a[0]);
+a[1] = 20;
+output(a[1]);
+output(a[9]);
+output(glen(a));
+var d = &< "name": "Alice", "age": 30 >&;
+output(d["name"]);
+d["age"] = 31;
+output(d["age"]);
+output(d["missing"]);
+output(glen(d));
+var nested = [a, d];
+output(nested[0][2]);
+output(nested[1]["age"]);

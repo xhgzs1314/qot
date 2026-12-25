@@ -33,4 +33,22 @@ bool isNativeInteger(NativeType t);
 bool isNativeFloat(NativeType t);
 bool isNativeStatic(NativeType t);  // Any 之外
 
+// ---------------------------------------------------------------- 宽度等级表
+// README「转换边界」承诺的判据：安全扩宽可隐式，窄化/符号变化必须显式。
+//   i32 → i64 ✅    u32 → u64 ✅    u32 → i64 ✅    f32 → f64 ✅    同型 ✅
+//   i32 → u32 ❌    i64 → u64 ❌    i64 → i32 ❌    u64 → u32 ❌
+//   f64 → f32 ❌    任意 f* → i* ❌    任意 i* → f* ❌
+// 同一张表同时服务：typed 变量初值 / typed 实参 / typed return / typed 赋值。
+bool nativeImplicitOk(NativeType from, NativeType to);
+
+// 原生整数类型可表示闭区间（long double 足以精确覆盖 u64/i64）。
+// 非整数类型返回 false。
+bool nativeIntRange(NativeType t, long double* lo, long double* hi);
+
+// 浮点类型可精确表示的整数上界（f32 → 2^24，f64 → 2^53）；非浮点返回 0。
+long double nativeFloatExactIntBound(NativeType t);
+
+// 显式转换内建名（错误文案用）：i32 → "to_i32"；非标量映射返回 ""。
+const char* nativeToFnName(NativeType t);
+
 }  // namespace qotc

@@ -108,6 +108,11 @@ struct Op {
     const int32_t *args = nullptr;
     const FuncCode *callee = nullptr;
     BuiltinFn builtin = nullptr;
+    // 【可鉴符】typed 域错误判定（报告 §4 问题 C）：
+    //   ARITH_GEN   → NativeType 数值（1=i32 2=u32 3=i64 4=u64）
+    //   CALL_BUILTIN→ 1（int_div / int_mod 的除零判定）
+    // 0 = 不判定（动态域语义原样）。与 AOT 裸档/`--safe` 同契约。
+    uint8_t natcheck = 0;
 };
 
 // 融合指令：直译器私有号段，紧接 LIR 冻结号段（0..45）之后。
@@ -300,6 +305,9 @@ void fuseOps(std::vector<Op> &ops, const std::vector<LirConstVal> &pool) {
     for (int32_t p = 0; p + 1 < n; p++) {
         const Op &st = ops[(size_t)p];
         if (st.op != LIR_ARITH_GEN) continue;
+        // 【可鉴符】typed 整数的 ± 带 checked 判定，不能被折进 FOR_LOOP
+        // （融合体自带算术，会把溢出检查吃掉 —— 三档契约就不成立了）。
+        if (st.natcheck != 0) continue;
         if (st.pred != LOP_ADD && st.pred != LOP_SUB) continue;
         if (st.dst != st.a || st.b < 0) continue;   // 必须 in-place 且带常量槽
         const Op &jm = ops[(size_t)p + 1];
@@ -355,6 +363,41 @@ void fuseOps(std::vector<Op> &ops, const std::vector<LirConstVal> &pool) {
 }
 
 class Interp;
+
+namespace {
+
+// 纯常量槽且常量为整数（与 cgen::nativeConstOperand / isConstSlot 同判据）：
+// 每个写点都是 CONST_VAL 或从常量槽 MOV 而来，且最终常量是整数。
+bool lirIntConstSlot(const LirFunction *f, const std::vector<LirConstVal> &pool,
+                     int32_t s, int depth = 0) {
+    if (depth > 8 || s < 0) return false;
+    if (((uint32_t)s) & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) return false;
+    int32_t idx = -1;
+    bool sawConst = false;
+    bool sawDef = false;
+    for (const LirInstr &in : f->instrs) {
+        if (in.op == LIR_CONST_VAL && in.dst == s) {
+            if (sawConst && in.a != idx) return false;   // 多个不同常量
+            sawConst = true;
+            sawDef = true;
+            idx = in.a;
+            continue;
+        }
+        if (in.op == LIR_MOV_V && in.dst == s && in.a != s) {
+            sawDef = true;
+            if (!lirIntConstSlot(f, pool, in.a, depth + 1)) return false;
+            continue;
+        }
+        if (in.dst == s) return false;   // 其它写点 → 不是纯常量
+    }
+    // 无写点（形参绑定等）→ 不是常量；只经 MOV 链 → 已由递归判定。
+    if (!sawConst) return sawDef;
+    if (idx < 0 || (size_t)idx >= pool.size()) return false;
+    const LirConstVal &cv = pool[(size_t)idx];
+    return cv.kind == LirConstVal::Kind::Int && !cv.big;
+}
+
+}  // namespace
 
 Interp *g_interp = nullptr;
 std::vector<std::string> g_cloNames(kS4MaxClo);
@@ -551,6 +594,28 @@ private:
         argPool_.clear();
         argPool_.reserve(totalArgs);
 
+        // 【可鉴符】槽的静态原生类型（局部/形参表 + 程序级全局表）。
+        // 直译器的 typed 域判定与 AOT 同源：都只认「已证明为原生类型」的槽。
+        const auto nativeTypeOfSlot = [&](const LirFunction *f, int32_t s) -> NativeType {
+            if (s < 0) return NativeType::None;
+            if (((uint32_t)s) & LIR_GLOBAL_BIT) {
+                const int g = (int)(((uint32_t)s) & ~LIR_GLOBAL_BIT);
+                if ((size_t)g < p_.globalNativeTypes.size()) {
+                    return p_.globalNativeTypes[(size_t)g];
+                }
+                return NativeType::None;
+            }
+            if ((size_t)s < f->nativeSlotTypes.size()) return f->nativeSlotTypes[(size_t)s];
+            return NativeType::None;
+        };
+        // 纯常量槽且常量为整数（与 cgen::nativeConstOperand 同判据）：
+        // `int_div(a, 0)` 这类常量实参也要进 typed 域的除零判定。
+        const auto typedIntOperand = [&](const LirFunction *f, int32_t s) -> bool {
+            const NativeType t = nativeTypeOfSlot(f, s);
+            if (t != NativeType::None && isNativeInteger(t)) return true;
+            return lirIntConstSlot(f, p_.const_pool, s);
+        };
+
         auto build = [&](const LirFunction *f, int idx) {
             FuncCode &fc = funcs_[(size_t)idx];
             fc.f = f;
@@ -586,6 +651,17 @@ private:
                     o.args = argPool_.data() + base;
                 }
                 switch (ins.op) {
+                    case LIR_ARITH_GEN: {
+                        // 【C】typed 整数 ± */乘：与 AOT 裸档同契约（溢出确定性中止）。
+                        if (ins.pred >= 1 && ins.pred <= 3) {
+                            const NativeType t = nativeTypeOfSlot(f, ins.dst);
+                            if (t != NativeType::None && isNativeInteger(t) &&
+                                typedIntOperand(f, ins.a) && typedIntOperand(f, ins.b)) {
+                                o.natcheck = (uint8_t)t;
+                            }
+                        }
+                        break;
+                    }
                     case LIR_CALL_USER: {
                         const std::string nm(ntName(*f, ins.func_idx));
                         const LirFunction *callee = p_.findFunc(nm);
@@ -594,7 +670,14 @@ private:
                         break;
                     }
                     case LIR_CALL_BUILTIN: {
-                        o.builtin = builtinLookup(ntName(*f, ins.name_idx));
+                        const std::string bn(ntName(*f, ins.name_idx));
+                        o.builtin = builtinLookup(bn);
+                        // 【C】typed 整数 int_div/int_mod：除零确定性中止（三档一致）。
+                        if ((bn == "int_div" || bn == "int_mod") && ins.args.size() >= 2 &&
+                            typedIntOperand(f, ins.args[0]) &&
+                            typedIntOperand(f, ins.args[1])) {
+                            o.natcheck = 1;
+                        }
                         o.a = ins.name_idx;  // 仅供「未支持内建」诊断取名字
                         break;
                     }
@@ -1037,6 +1120,11 @@ private:
                 fr.d[(size_t)o->dst] = fr.d[(size_t)o->a];
                 S4_NEXT();
             case LIR_ARITH_GEN: L_LIR_ARITH_GEN: {
+                // 【C】typed 整数 ± 乘：先做 checked 判定（与裸档同契约）。
+                if (S4_UNLIKELY(o->natcheck != 0)) {
+                    qotrt_native_checked_arith((int)o->natcheck, o->pred, &slot(o->a, fr),
+                                               &slot(o->b, fr));
+                }
                 // 直接就地算：qotrt_arith 的每一条分支都是「先读完 l/r
                 // 再写 out」，因此 out 与 l/r 同槽（dst==a 等）也安全。
                 qotrt_arith(o->pred, &slot(o->a, fr), &slot(o->b, fr), &slot(o->dst, fr));
@@ -1133,6 +1221,11 @@ private:
                 V16 asBuf[64];
                 const int n = o->nargs > 64 ? 64 : o->nargs;
                 for (int k = 0; k < n; k++) asBuf[k] = slot(o->args[(size_t)k], fr);
+                // 【C】typed 整数 int_div/int_mod：除零确定性中止（三档一致）。
+                if (S4_UNLIKELY(o->natcheck != 0) && n >= 2) {
+                    const std::string_view opnm = ntName(fnmeta, o->a);
+                    qotrt_native_checked_divzero(&asBuf[0], &asBuf[1], opnm.data());
+                }
                 V16 r;
                 try {
                     // 内建可能回调闭包（map/filter/sort 的 key …），此时闭包

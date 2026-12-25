@@ -2,6 +2,7 @@
 #include "qotc/cgen.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -922,6 +923,27 @@ void Cgen::emitTryUnwind(const LirInstr& i, int pc, std::vector<std::string>* ou
     }
 }
 
+// 该指令的 dst 是否指向 v 槽（V16）。浮点族指令的 dst 是 f 槽号，与 v 槽号
+// 共享同一个整数空间 —— 混用会把镜像同步写到无关的原生变量上。
+static bool dstIsVSlot(uint8_t op) {
+    switch (op) {
+        case LIR_CONST_F64:
+        case LIR_MOV_F:
+        case LIR_ADD_F:
+        case LIR_SUB_F:
+        case LIR_MUL_F:
+        case LIR_DIV_F:
+        case LIR_MOD_F:
+        case LIR_POW_F:
+        case LIR_NEG_F:
+        case LIR_LOAD_F64:
+        case LIR_RET_F:
+            return false;
+        default:
+            return true;
+    }
+}
+
 void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
                     const std::vector<std::string>& nt, bool isMain,
                     const char* depthParam) {
@@ -948,10 +970,32 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
             }
         }
     }
+    // 【可鉴符】V16 镜像同步：通用（动态）发射路径只写 V16 槽。若同一槽还挂着
+    // 原生局部量（nK），后续原生读会读到旧值 —— `i64 n = to_i64(x); i64 m = n + n;`
+    // 曾整条读成 0（镜像从未被更新）。这里在「本次发射没有写过 nK」时补一行。
+    const auto syncNativeMirror = [&](int32_t dst, std::vector<std::string>* lines,
+                                      size_t from) {
+        if (dst < 0 || !isNativeSlot(dst)) return;
+        const std::string name = nativeSlotName(dst);
+        for (size_t k = from; k < lines->size(); k++) {
+            const std::string& L = (*lines)[k];
+            for (size_t p = L.find(name); p != std::string::npos;
+                 p = L.find(name, p + 1)) {
+                const size_t q = p + name.size();
+                if (q >= L.size() ||
+                    !(std::isalnum((unsigned char)L[q]) || L[q] == '_')) {
+                    return;   // 发射端已经写过这个原生量
+                }
+            }
+        }
+        const std::string line = nativeMirrorFromV16(dst);
+        if (!line.empty()) lines->push_back(line);
+    };
     int pc = 0;
     while (pc < n) {
         curPc = pc;
         const LirInstr& i = f.instrs[(size_t)pc];
+        const size_t mark0 = out->size();
         if (pc == 0 || isJumpTarget(f, pc)) out->push_back(fmt("L%d:;", pc));
         // 融合优先：裸比较+分支 → 未组化比较+分支 → F64 组 → 下标+算术 →
         // 独占追加 → 通用组。裸档下融合层的快/慢双体与逐指令静态单态化重复，
@@ -969,6 +1013,11 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
             consumed = tryF64Group(f, pc, out);
         }
         if (consumed) {
+            // 融合组只对「组内首指令的 dst 是 v 槽」的两类补镜像（LOAD_F64 的
+            // dst 是 f 槽号，与 v 槽号空间无关，不能拿来当槽）。
+            if (!safeMode && (i.op == LIR_ARITH_GEN || i.op == LIR_INDEX_GET)) {
+                syncNativeMirror(i.dst, out, mark0);
+            }
             pc += consumed;
             continue;
         }
@@ -978,6 +1027,7 @@ void Cgen::emitBody(const LirFunction& f, std::vector<std::string>* out,
         }
         std::vector<std::string> e = emitInstr(f, i, nt, pc, isMain, depthParam);
         out->insert(out->end(), e.begin(), e.end());
+        if (!safeMode && dstIsVSlot(i.op)) syncNativeMirror(i.dst, out, mark0);
         pc += 1;
     }
     if (isMain) out->push_back("  qot_stop:;");
@@ -1066,6 +1116,60 @@ std::string Cgen::nativeShadowStore(int32_t slot) const {
                nativeSlotName(slot).c_str());
 }
 
+namespace {
+
+// typed 整数操作数：原生整数槽，或纯常量槽（V16 里同样存着该值）。
+bool typedIntOperandV16(Cgen& cg, const LirFunction* f, int32_t slot) {
+    if (slot < 0) return false;
+    if (cg.isNativeSlot(slot) && isNativeInteger(cg.nativeTypeOf(slot))) return true;
+    return f != nullptr && cg.isConstSlot(*f, slot);
+}
+
+}  // namespace
+
+std::string Cgen::typedArithGuardLine(const LirInstr& i) {
+    // safe 档保留动态语义，但 typed 整数 ± * 仍做溢出判定：与裸档（内联
+    // __builtin_*_overflow）和直译器保持同一契约。
+    if (i.pred < 1 || i.pred > 3) return std::string();
+    if (i.dst < 0 || !isNativeSlot(i.dst)) return std::string();
+    const NativeType t = nativeTypeOf(i.dst);
+    if (!isNativeInteger(t)) return std::string();
+    if (!typedIntOperandV16(*this, curF, i.a)) return std::string();
+    if (!typedIntOperandV16(*this, curF, i.b)) return std::string();
+    return fmt("  qotrt_native_checked_arith(%d, %d, &%s, &%s);", (int)t, i.pred,
+               vref(i.a).c_str(), vref(i.b).c_str());
+}
+
+std::string Cgen::typedDivGuardLine(const std::string& name, const LirInstr& i) {
+    if (name != "int_div" && name != "int_mod") return std::string();
+    if (i.args.size() < 2) return std::string();
+    if (!typedIntOperandV16(*this, curF, i.args[0])) return std::string();
+    if (!typedIntOperandV16(*this, curF, i.args[1])) return std::string();
+    return fmt("  qotrt_native_checked_divzero(&%s, &%s, \"%s\");",
+               vref(i.args[0]).c_str(), vref(i.args[1]).c_str(), name.c_str());
+}
+
+std::string Cgen::nativeMirrorFromV16(int32_t slot) const {
+    // 反向：V16 → 原生局部量（动态域混入 typed 变量时保持镜像同步）。
+    // 取值走 runtime 的转换原语，与动态域对同一 V16 的解读完全一致。
+    const NativeType t = nativeTypeOf(slot);
+    if (t == NativeType::None || t == NativeType::Any) return std::string();
+    const std::string d = nativeSlotName(slot);
+    const std::string v = vref(slot);
+    if (isNativeInteger(t) || t == NativeType::Bool) {
+        if (isNativeInteger(t)) {
+            return fmt("  %s = (%s)qotrt_prim_i64(&%s, (bool*)0);", d.c_str(),
+                       nativeTypeCppName(t), v.c_str());
+        }
+        return fmt("  %s = qotrt_truthy_str(&%s) != nullptr;", d.c_str(), v.c_str());
+    }
+    if (isNativeFloat(t)) {
+        return fmt("  %s = (%s)qotrt_prim_num(&%s);", d.c_str(),
+                   nativeTypeCppName(t), v.c_str());
+    }
+    return fmt("  %s = (%s)%s.u.p;", d.c_str(), nativeTypeCppName(t), v.c_str());
+}
+
 std::string Cgen::nativeSlotInit(NativeType t) {
     if (isNativeFloat(t)) return "0.0";
     if (t == NativeType::Bool) return "false";
@@ -1117,16 +1221,103 @@ static const char* nativeArithOp(int pred) {
     }
 }
 
+bool Cgen::nativeConstOperand(int32_t slot, NativeType want, std::string* out) {
+    // 纯常量槽（每个写点都是 CONST_VAL 或从常量槽 MOV 而来）→ 字面量。
+    // 多个不同常量 → 放弃（值不唯一，不能当字面量）。
+    if (curF == nullptr || slot < 0) return false;
+    if (((uint32_t)slot) & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) return false;
+    if (!isNativeInteger(want) && !isNativeFloat(want)) return false;
+    if (!isConstSlot(*curF, slot)) return false;
+    std::set<int32_t> ids;
+    {
+        // 沿 MOV 链收集常量池下标（结构同 isConstSlot 的判据）。
+        std::vector<int32_t> todo{slot};
+        int guard = 0;
+        while (!todo.empty() && guard++ < 32) {
+            const int32_t s = todo.back();
+            todo.pop_back();
+            for (const LirInstr& in : curF->instrs) {
+                if (in.op == LIR_CONST_VAL && in.dst == s) ids.insert(in.a);
+                else if (in.op == LIR_MOV_V && in.dst == s && in.a != s) todo.push_back(in.a);
+            }
+        }
+    }
+    if (ids.size() != 1) return false;
+    const int32_t idx = *ids.begin();
+    if (idx < 0 || idx >= (int)consts.size()) return false;
+    const LirConstVal& cv = consts[(size_t)idx];
+    if (isNativeInteger(want)) {
+        double d = 0.0;
+        bool integral = false;
+        if (cv.kind == LirConstVal::Kind::Int) {
+            if (cv.big) return false;  // 超出 i64：不能原生化（sema 已挡常量初值）
+            d = (double)cv.i;
+            integral = true;
+        } else if (cv.kind == LirConstVal::Kind::Float) {
+            d = cv.f;
+            integral = (d == std::floor(d));
+        } else {
+            return false;
+        }
+        if (!integral) return false;
+        long double lo = 0, hi = 0;
+        if (nativeIntRange(want, &lo, &hi) &&
+            ((long double)d < lo || (long double)d > hi)) {
+            return false;   // 越界常量：不静默截断（交给 sema 报错）
+        }
+        *out = fmt("%lldLL", (long long)d);
+        return true;
+    }
+    double d = cv.f;
+    if (cv.kind == LirConstVal::Kind::Int) {
+        d = cv.big ? std::strtod(cv.bigText.c_str(), nullptr) : (double)cv.i;
+    } else if (cv.kind != LirConstVal::Kind::Float) {
+        return false;
+    }
+    *out = cLiteralDouble(d);
+    return true;
+}
+
+bool Cgen::nativeValueAt(int32_t slot, NativeType t) const {
+    // curTypes 为 nullptr（safe 档）或分析缺失时一律不证明 → 走动态回退。
+    if (slot < 0) return false;
+    // 形参在函数入口按声明类型绑定到原生局部量（emitTypedCore 的拆箱），
+    // 那是权威值，不需要 QVT 证明。
+    if (curF != nullptr && (size_t)slot < curF->nativeParamTypes.size() &&
+        curF->nativeParamTypes[(size_t)slot] == t) {
+        return true;
+    }
+    const uint8_t q = slotTypeAt(slot, curPc);
+    if (isNativeInteger(t)) return q == QVT_INT;
+    if (isNativeFloat(t)) return q == QVT_NUM;
+    if (t == NativeType::Bool) return q == QVT_BOOL;
+    return false;
+}
+
+bool Cgen::nativeOperand(int32_t slot, NativeType want, std::string* out) {
+    if (isNativeSlot(slot) && nativeTypeOf(slot) == want && nativeValueAt(slot, want)) {
+        *out = nativeSlotName(slot);
+        return true;
+    }
+    if (isNativeSlot(slot) && nativeTypeOf(slot) == want) return false;
+    return nativeConstOperand(slot, want, out);
+}
+
 bool Cgen::nativeArith(const LirInstr& i, std::vector<std::string>* out) {
     if (i.dst < 0 || i.a < 0 || i.b < 0) return false;
-    if (!isNativeSlot(i.dst) || !isNativeSlot(i.a) || !isNativeSlot(i.b)) return false;
+    if (!isNativeSlot(i.dst)) return false;
     const NativeType t = nativeTypeOf(i.dst);
     if (!isNativeInteger(t) && !isNativeFloat(t)) return false;
+    // 比较子码（7..12）的结果是 boolean，绝不能按数值槽发射（否则裸档把
+    // `a < b` 物化成 1/0，与 safe/直译器的 true/false 分裂）。
+    if (i.pred >= 7) return false;
     const char* op = nativeArithOp(i.pred);
     if (!op) return false;  // /、%、**、&&、|| 暂走动态回退
+    // 操作数不要求是原生槽：常量槽按目标类型定成字面量（报告 §2 A1/A2）。
+    std::string a, b;
+    if (!nativeOperand(i.a, t, &a)) return false;
+    if (!nativeOperand(i.b, t, &b)) return false;
     const std::string d = nativeSlotName(i.dst);
-    const std::string a = nativeSlotName(i.a);
-    const std::string b = nativeSlotName(i.b);
     if (isNativeInteger(t) && (i.pred == 1 || i.pred == 2 || i.pred == 3)) {
         const char* builtin = i.pred == 1 ? "__builtin_add_overflow"
                               : (i.pred == 2 ? "__builtin_sub_overflow"
@@ -1151,21 +1342,25 @@ bool Cgen::nativeBuiltin(const std::string& name, const LirInstr& i,
     const int argc = (int)i.args.size();
     // 一元：bit_not
     if (name == "bit_not" && argc == 1) {
-        if (!isNativeSlot(i.dst) || !isNativeSlot(i.args[0])) return false;
+        if (!isNativeSlot(i.dst)) return false;
         if (!isNativeInteger(nativeTypeOf(i.dst))) return false;
-        const std::string d = nativeSlotName(i.dst), a = nativeSlotName(i.args[0]);
+        std::string a;
+        if (!nativeOperand(i.args[0], nativeTypeOf(i.dst), &a)) return false;
+        const std::string d = nativeSlotName(i.dst);
         out->push_back(fmt("  %s = ~%s;", d.c_str(), a.c_str()));
         const std::string sh = nativeShadowStore(i.dst);
         if (!sh.empty()) out->push_back(sh);
         return true;
     }
     if (argc != 2) return false;
-    if (!isNativeSlot(i.dst) || !isNativeSlot(i.args[0]) || !isNativeSlot(i.args[1])) return false;
+    if (!isNativeSlot(i.dst)) return false;
     const NativeType t = nativeTypeOf(i.dst);
     if (!isNativeInteger(t)) return false;
+    // 实参可以是常量槽（`a << 2`、`int_div(a, 4)` 这类最常见写法）。
+    std::string a, b;
+    if (!nativeOperand(i.args[0], t, &a)) return false;
+    if (!nativeOperand(i.args[1], t, &b)) return false;
     const std::string d = nativeSlotName(i.dst);
-    const std::string a = nativeSlotName(i.args[0]);
-    const std::string b = nativeSlotName(i.args[1]);
     const char* op = nullptr;
     if (name == "bit_and") op = "&";
     else if (name == "bit_or") op = "|";
@@ -1769,7 +1964,7 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
             return emitConstVal(i);
         case LIR_MOV_V:
             if (!safeMode && i.dst >= 0 && i.a >= 0 && isNativeSlot(i.dst) &&
-                isNativeSlot(i.a)) {
+                isNativeSlot(i.a) && nativeTypeOf(i.dst) == nativeTypeOf(i.a)) {
                 std::vector<std::string> mv = {fmt("  %s = %s;", nativeSlotName(i.dst).c_str(),
                                                     nativeSlotName(i.a).c_str())};
                 const std::string shadow = nativeShadowStore(i.dst);
@@ -1827,12 +2022,19 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
         case LIR_STORE_F64:
             E.push_back(fmt("  %s = qotrt_num(f%d);", vref(i.dst).c_str(), (int)i.a));
             return E;
-        case LIR_ARITH_GEN:
+        case LIR_ARITH_GEN: {
             if (!safeMode) {
                 std::vector<std::string> nat;
                 if (nativeArith(i, &nat)) return nat;
             }
-            return emitArithGen(i);
+            std::vector<std::string> gen = emitArithGen(i);
+            if (safeMode) {
+                // 【C】safe 档：typed 整数 + - * 仍确定性中止（三档一致）。
+                const std::string guard = typedArithGuardLine(i);
+                if (!guard.empty()) gen.insert(gen.begin(), guard);
+            }
+            return gen;
+        }
         case LIR_UNARY_GEN:
             return emitUnaryGen(i);
         case LIR_BR_IF_NOT: {
@@ -1957,6 +2159,13 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                         return E;
                     }
                 }
+                // 【C】未走原生路径时，typed 整数的 int_div/int_mod 仍要确定性
+                // 中止（裸档内联 void 检查已在 nativeBuiltin 里发过，这里只补
+                // 没走到原生的那一半 —— 三档对同一份代码同一结果）。
+                {
+                    const std::string dg = typedDivGuardLine(nm, i);
+                    if (!dg.empty()) E.push_back(dg);
+                }
                 std::string core;
                 const bool hasCore = builtinCore(nm, i, &core);
                 if (hasCore && core == "qotrt_push2") {
@@ -1992,12 +2201,14 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                 throw CgenError(fmt("CALL_USER 目标解析失败 idx=%d", (int)i.func_idx));
             }
             // 【可鉴符】静态调用：callee 有 typed ABI 且实参与形参同型 → 直连核心。
+            // 实参也允许常量槽（`tadd(s, 1)`：报告 §2 A3 的负收益就死在这里）。
             if (!safeMode && isTypedCallable(*callee) &&
                 (int)i.args.size() == (int)callee->nativeParamTypes.size()) {
                 bool allNative = true;
+                std::vector<std::string> argExprs(i.args.size());
                 for (size_t k = 0; k < i.args.size(); k++) {
-                    if (!isNativeSlot(i.args[k]) ||
-                        nativeTypeOf(i.args[k]) != callee->nativeParamTypes[k]) {
+                    if (!nativeOperand(i.args[k], callee->nativeParamTypes[k],
+                                       &argExprs[k])) {
                         allNative = false;
                         break;
                     }
@@ -2006,13 +2217,14 @@ std::vector<std::string> Cgen::emitInstr(const LirFunction& f, const LirInstr& i
                     std::string callArgs;
                     for (size_t k = 0; k < i.args.size(); k++) {
                         if (k) callArgs += ", ";
-                        callArgs += nativeSlotName(i.args[k]);
+                        callArgs += argExprs[k];
                     }
                     if (!callArgs.empty()) callArgs += ", ";
                     callArgs += isMain ? "1" : fmt("%s + 1", depthParam);
                     const std::string call = fmt("%s(%s)", typedSymbol(*callee).c_str(),
                                                  callArgs.c_str());
-                    if (isNativeSlot(i.dst)) {
+                    if (isNativeSlot(i.dst) &&
+                        nativeTypeOf(i.dst) == callee->nativeReturn) {
                         E.push_back(fmt("  %s = %s;", nativeSlotName(i.dst).c_str(),
                                         call.c_str()));
                         const std::string shadow = nativeShadowStore(i.dst);

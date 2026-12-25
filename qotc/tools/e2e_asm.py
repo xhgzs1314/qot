@@ -64,7 +64,9 @@ def main():
         asm_text = open(asm, encoding='utf-8').read()
         try:
             qot_cache.native_assemble_cached(asm_text, obj)
-            netlibs = ['-lws2_32'] if os.name == 'nt' else []
+            # -lsecur32 -lcrypt32：TLS 客户端走 SChannel（与 cli_main 的 native
+            # 链接参数同源；缺了它们 qotrt.lib 里的 qotrt_tls_* 就链接不过）。
+            netlibs = ['-lws2_32', '-lsecur32', '-lcrypt32'] if os.name == 'nt' else []
             qot_cache.link_native(obj, exe, netlibs=netlibs)
         except Exception as e:  # noqa: BLE001
             failed.append((name, 'toolchain: %s' % e))

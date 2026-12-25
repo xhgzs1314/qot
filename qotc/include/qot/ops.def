@@ -1,0 +1,62 @@
+# QOT-MIR 唯一 opcode 声明表（唯一真相源，由 qotc/tools/gen_qot_ops.py 生成）。
+#
+# 每条声明一行：
+#   name | category | field=value ; ...
+#
+# 字段：
+#   defs / uses / escapes : 结构化 Place 角色，取下面字段名之一（逗号分隔）：
+#       stmt 类别 : place（语句主 Place） / delegate（委托给内层 rvalue，仅 Assign）
+#       rvalue 类别（写在 Assign 的 Rvalue 里）: dst（=外层语句 place） / a / b / operands
+#       term 类别 : place / operands
+#   targets : 终结符后继字段（逗号分隔）；后缀 ? 表示可选边：
+#       target（Goto/Call/DropTerm 正常后继）
+#       unwind?（Call/DropTerm 的 unwind cleanup；Throw 的 cleanup 链）
+#       cases（SwitchInt 的 case 表，位于 Body::switch_cases）
+#       otherwise（SwitchInt 默认后继）
+#   any : ok（该指令的操作数位置允许 Any 动态域） | typed（仅允许具体类型，Any/Top/Bottom 非法）
+#   effects : 资源/类型效果标记集合，生成 ResEffect 位集合（唯一来源）：
+#       rc_retain, rc_release, rc_trace, drop_value, move_src, alloc, arith, cast,
+#       load, store, guard, set_disc, arena_push, arena_reset, call, may_throw,
+#       may_unwind, throw, return_, unreachable
+#   lower : 后端 lowering 分派钩子名。生成 LowerHook 枚举和逐 op 钩子表；
+#           后端按 LowerHook switch（-Werror=switch 穷尽），漏写即编译失败。
+#
+# 类别说明：
+#   stmt   : 语句（BlockData::statements 中的 Statement::op）
+#   rvalue : 右值（Statement::rvalue.op，仅当外层语句为 Assign）
+#   term   : 终结符（BlockData::terminator 唯一持有后继边）
+
+# ---- 语句 ----
+Nop             | stmt   | defs= ; uses= ; escapes= ; targets= ; any=ok ; effects= ; lower=emit_nop
+Assign          | stmt   | defs=delegate ; uses=delegate ; escapes=delegate ; targets= ; any=ok ; effects=delegate ; lower=emit_assign
+Retain          | stmt   | defs= ; uses=place ; escapes= ; targets= ; any=ok ; effects=rc_retain ; lower=call_retain
+Release         | stmt   | defs= ; uses=place ; escapes= ; targets= ; any=ok ; effects=rc_release ; lower=call_release
+Drop            | stmt   | defs= ; uses=place ; escapes= ; targets= ; any=typed ; effects=drop_value ; lower=call_drop
+Trace           | stmt   | defs= ; uses=place ; escapes= ; targets= ; any=ok ; effects=rc_trace ; lower=call_trace
+ArenaPush       | stmt   | defs= ; uses= ; escapes= ; targets= ; any=ok ; effects=arena_push ; lower=call_arena_push
+ArenaReset      | stmt   | defs= ; uses= ; escapes= ; targets= ; any=ok ; effects=arena_reset ; lower=call_arena_reset
+SetDiscriminant | stmt   | defs=place ; uses= ; escapes= ; targets= ; any=typed ; effects=set_disc ; lower=set_disc
+TryEnter        | stmt   | defs=place ; uses= ; escapes= ; targets= ; any=ok ; effects=call,alloc ; lower=call_try_enter
+TryLeave        | stmt   | defs= ; uses= ; escapes= ; targets= ; any=ok ; effects= ; lower=call_try_leave
+
+# ---- 右值（Assign 的 rvalue.op） ----
+Copy            | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects= ; lower=copy
+Move            | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects=move_src ; lower=move
+Const           | rvalue | defs=dst ; uses= ; escapes= ; targets= ; any=ok ; effects= ; lower=const
+Bin             | rvalue | defs=dst ; uses=a,b ; escapes= ; targets= ; any=ok ; effects=arith ; lower=bin
+Un              | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects=arith ; lower=un
+Cast            | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects=cast ; lower=cast
+Aggregate       | rvalue | defs=dst ; uses=operands ; escapes=operands ; targets= ; any=ok ; effects=alloc ; lower=aggregate
+Load            | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects=load ; lower=load
+Store           | rvalue | defs= ; uses=a,b ; escapes=b ; targets= ; any=ok ; effects=store ; lower=store
+Guard           | rvalue | defs=dst ; uses=a ; escapes= ; targets= ; any=ok ; effects=guard ; lower=guard
+Thrown          | rvalue | defs=dst ; uses= ; escapes= ; targets= ; any=ok ; effects= ; lower=thrown
+
+# ---- 终结符 ----
+Goto            | term   | defs= ; uses= ; escapes= ; targets=target ; any=ok ; effects= ; lower=jmp
+SwitchInt       | term   | defs= ; uses=place ; escapes= ; targets=cases,otherwise ; any=ok ; effects= ; lower=switch
+Return          | term   | defs= ; uses= ; escapes=place ; targets= ; any=ok ; effects=return_ ; lower=ret
+Call            | term   | defs=place ; uses=operands ; escapes=operands ; targets=target,unwind? ; any=ok ; effects=call,may_throw,may_unwind,alloc ; lower=call
+DropTerm        | term   | defs= ; uses=place ; escapes= ; targets=target,unwind? ; any=typed ; effects=drop_value,may_unwind ; lower=drop_term
+Throw           | term   | defs= ; uses=place ; escapes=place ; targets=unwind? ; any=ok ; effects=throw,may_unwind ; lower=throw
+Unreachable     | term   | defs= ; uses= ; escapes= ; targets= ; any=ok ; effects=unreachable ; lower=unreachable

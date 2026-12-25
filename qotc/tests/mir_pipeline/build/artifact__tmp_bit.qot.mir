@@ -1,0 +1,85 @@
+// func <main>
+MIR dump func=26 phase=1 args=0 locals=12 blocks=16
+  l0: none
+  l1: any
+  l2: any
+  l3: any
+  l4: any
+  l5: any
+  l6: any
+  l7: any
+  l8: any
+  l9: any
+  l10: any
+  l11: any
+  bb0:
+    Const l1 c0=1
+    Const l2 c1=63
+    Retain l1
+    Retain l2
+    Call func=5 args(l1, l2) -> l3 normal=bb7 unwind=bb6
+  bb1:  ; preds: bb7
+    Retain l3
+    Call func=25 args(l3) -> _ normal=bb9 unwind=bb8
+  bb2:  ; preds: bb9
+    Const l4 c2=9.22337e+18
+    Un l5 l4
+    Retain l5
+    Call func=25 args(l5) -> _ normal=bb11 unwind=bb10
+  bb3:  ; preds: bb11
+    Const l6 c3=1
+    Const l7 c4=63
+    Retain l6
+    Retain l7
+    Call func=5 args(l6, l7) -> l8 normal=bb13 unwind=bb12
+  bb4:  ; preds: bb13
+    Const l9 c5=9.22337e+18
+    Un l10 l9
+    Bin l11 l8, l10
+    Retain l11
+    Call func=25 args(l11) -> _ normal=bb15 unwind=bb14
+  bb5:  ; preds: bb15
+    Return _
+  bb6:  ; preds: bb0
+    Release l1
+    Release l2
+    Throw _
+  bb7:  ; preds: bb0
+    Release l1
+    Release l2
+    Goto bb1
+  bb8:  ; preds: bb1
+    Release l3
+    Throw _
+  bb9:  ; preds: bb1
+    Release l3
+    Goto bb2
+  bb10:  ; preds: bb2
+    Release l4
+    Release l5
+    Throw _
+  bb11:  ; preds: bb2
+    Release l4
+    Release l5
+    Goto bb3
+  bb12:  ; preds: bb3
+    Release l6
+    Release l7
+    Throw _
+  bb13:  ; preds: bb3
+    Release l6
+    Release l7
+    Goto bb4
+  bb14:  ; preds: bb4
+    Release l8
+    Release l9
+    Release l10
+    Release l11
+    Throw _
+  bb15:  ; preds: bb4
+    Release l8
+    Release l9
+    Release l10
+    Release l11
+    Goto bb5
+

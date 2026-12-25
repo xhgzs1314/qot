@@ -733,9 +733,15 @@ static void propagateNativeTypesImpl(LirProgram* prog, bool reseed) {
                         setType(in.a, typeOf(in.dst));
                     }
                 } else if (in.op == LIR_ARITH_GEN) {
-                    const NativeType ta = typeOf(in.a), tb = typeOf(in.b);
-                    if (ta == tb && (isNativeInteger(ta) || isNativeFloat(ta))) {
-                        setType(in.dst, ta);
+                    // 只有算术子码（+ - * / % ^）才把操作数类型传给 dst。
+                    // 比较子码（7..14）的结果是 boolean —— 早先把 dst 也标成
+                    // i64，裸档就会把 `a < b` 物化成一个整数（output 打 1 而不是
+                    // true），三档从此分裂。
+                    if (in.pred >= 1 && in.pred <= 6) {
+                        const NativeType ta = typeOf(in.a), tb = typeOf(in.b);
+                        if (ta == tb && (isNativeInteger(ta) || isNativeFloat(ta))) {
+                            setType(in.dst, ta);
+                        }
                     }
                 } else if (in.op == LIR_CALL_USER) {
                     // typed 函数返回值直接给 dst 定性（不依赖调用点槽号）。

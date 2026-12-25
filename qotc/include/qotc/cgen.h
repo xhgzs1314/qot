@@ -201,6 +201,23 @@ class Cgen {
     static std::string nativeSlotInit(NativeType t);
     bool nativeConstVal(const LirInstr& i, std::vector<std::string>* out);
     bool nativeArith(const LirInstr& i, std::vector<std::string>* out);
+    // 【可鉴符】常量参与原生化（报告 §2 问题 A）：
+    //   nativeConstOperand —— 纯常量槽 → C++ 字面量（整数/浮点，按目标类型定型）
+    //   nativeOperand      —— 原生槽（同型）或常量槽 → 可直发的 C++ 表达式
+    bool nativeConstOperand(int32_t slot, NativeType want, std::string* out);
+    bool nativeOperand(int32_t slot, NativeType want, std::string* out);
+    // 【可鉴符】逐点证明：该槽在本 pc 的 V16 tag 是否与该原生类型一致。
+    // 槽号在 pass 后会被复用（一个槽先后装 i64 变量、字符串临时量……），
+    // 只靠槽级类型表会把「字符串槽」当整数读 —— 必须按程序点取 QVT 证据。
+    bool nativeValueAt(int32_t slot, NativeType t) const;
+    // 【可鉴符】V16 镜像同步：通用（动态）发射路径只写 V16 槽；若该槽同时挂着
+    // 原生局部量（nK），后续原生读会读到旧值（`i64 n = to_i64(x); n + n` 曾读 0）。
+    std::string nativeMirrorFromV16(int32_t slot) const;
+    // 【可鉴符】三档同一错误契约（报告 §4 问题 C）：
+    //   typedArithGuardLine —— typed 整数 + - * 的 checked 判定（safe/直译器档）
+    //   typedDivGuardLine   —— typed 整数 int_div/int_mod 的除零判定（三档）
+    std::string typedArithGuardLine(const LirInstr& i);
+    std::string typedDivGuardLine(const std::string& name, const LirInstr& i);
     // 【可鉴符】typed builtins 快路径：int_div/int_mod/bit_* 等直接对 nK 运算，
     // 免 V16 args[] 构建与拆装箱；不符合静态域条件时返回 false 走通用路径。
     bool nativeBuiltin(const std::string& name, const LirInstr& i,

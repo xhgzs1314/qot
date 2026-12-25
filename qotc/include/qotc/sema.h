@@ -51,6 +51,7 @@ class Sema {
     std::string visit(uint32_t id);
     void visitList(uint32_t listId);
     void error(const std::string& msg, uint32_t nodeId);
+    void warn(const std::string& msg, uint32_t nodeId);
     bool numberCanGetMaybe(uint32_t nodeId);
     void checkForStep(uint32_t stepId, uint32_t nodeId, bool seqForm);
     void registerModuleUnit(const std::string& moduleName, const std::string& libName);
@@ -60,6 +61,18 @@ class Sema {
                          uint32_t nodeId);
     void checkModuleMember(const Slot& left, const std::string& member, const Slot& args,
                            uint32_t nodeId);
+
+    // ------------------------------------------------------------ 可鉴符转换面
+    // 【可鉴符 · 宽度等级表】四条 typed 边界（初值 / 实参 / return / 赋值）
+    // 共用同一张判据表（nativeImplicitOk）。hint 是目标类型：整数字面量按它
+    // 定型（README「窄化必须显式」只做到粗粒度类别，宽度和符号全丢——已修）。
+    // 返回空串 = 通过；否则为错误原因（已含显式转换建议）。
+    std::string typedConvProblem(NativeType target, const std::string& srcCoarse,
+                                 uint32_t exprId);
+    // 表达式在目标类型提示下的「原生态」：能证明则返回具体类型，否则 None
+    // （None 表示退回旧粗粒度判据，不新增诊断）。err 非空时附带硬错误
+    // （常量超出目标范围这类静态可判事实）。
+    NativeType nativeExprType(uint32_t exprId, NativeType hint, std::string* err);
 
     std::string visitVarDeclaration(uint32_t id);
     std::string visitTypedVarDeclaration(uint32_t id);

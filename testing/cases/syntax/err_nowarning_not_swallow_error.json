@@ -1,0 +1,18 @@
+{
+ "name": "err_nowarning_not_swallow_error",
+ "runs_on": "none",
+ "compile": {
+  "args": [],
+  "expect_ok": false
+ },
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["不能隐式转换为 i32"],
+  "artifact": null
+ },
+ "tags": [
+  "negative",
+  "sema"
+ ],
+ "note": "复合体最终设计 §9/§11：rule::nowarning 只关闭警告，绝不吞语义错误/fatal（旧 Sema::error 的 if(!warningEnabled_) return 会把 fatal 语义错误静默放行）。"
+}

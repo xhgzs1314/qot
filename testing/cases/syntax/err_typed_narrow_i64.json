@@ -1,0 +1,19 @@
+{
+ "name": "err_typed_narrow_i64",
+ "runs_on": "none",
+ "compile": {
+  "args": [],
+  "expect_ok": false
+ },
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["不能隐式转换为 i32"],
+  "artifact": null
+ },
+ "tags": [
+  "audited-native",
+  "negative",
+  "typed-width"
+ ],
+ "note": "V1.36 报告 §3 B3 回归：i64 → i32 窄化必须显式（旧实现放行且不截断，值域失守）。同一张宽度等级表也服务初值/实参/return/赋值四条边界。"
+}

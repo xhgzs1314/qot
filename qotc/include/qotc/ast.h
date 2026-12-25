@@ -193,6 +193,11 @@ class Ast {
     void setLine(uint32_t node, uint32_t line) { nodes_[node].line = line; }
     uint32_t list(std::vector<Slot> items);
     uint32_t intern(const std::string& s);
+    // 原地改写字符串池条目（模块符号 mangle 用；保持字符串 id 不变，
+    // 节点/列表中的 Slot::Str 引用全部自动生效）。
+    void setString(uint32_t id, const std::string& s);
+    // 无去重追加（池合并用，保证 id = off + src_id 一一对应）。
+    uint32_t appendString(const std::string& s);
 
     size_t nodeCount() const { return nodes_.size(); }
     size_t listCount() const { return lists_.size(); }

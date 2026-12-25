@@ -1,0 +1,170 @@
+diff --git a/amd64/emit.c b/amd64/emit.c
+--- a/amd64/emit.c
++++ b/amd64/emit.c
+@@ -764,25 +764,59 @@
+ 		elf_emitfnfin(fn->name, f);
+ }
+ 
+-static void
+-winabi_framesz(E *e)
+-{
+-	uint64_t i, o, f;
+-
+-	/* specific to NAlign == 3 */
+-	o = 0;
+-	if (!e->fn->leaf) {
+-		for (i=0, o=0; i<NCLR_WIN; i++)
+-			o ^= e->fn->reg >> amd64_winabi_rclob[i];
+-		o &= 1;
+-	}
+-	f = e->fn->slot;
+-	f = (f + 3) & -4;
+-	if (f > 0
+-	&& e->fp == RSP
+-	&& e->fn->salign == 4)
+-		f += 2;
+-	e->fsz = 4*f + 8*o;
++/*
++ * QOT Win64 ABI patch: the emitter uses XMM15 as an internal scratch register
++ * (Oswap float, float Odiv 2-address rewrite, slot-to-slot copies), and the
++ * allocator may assign XMM6..XMM14. Windows x64 requires XMM6..XMM15 to be
++ * preserved across calls, so collect exactly the ones this function clobbers.
++ */
++static int
++win_xmm15_used(Fn *fn)
++{
++	Blk *b;
++	Ins *i;
++	int t0;
++
++	for (b=fn->start; b; b=b->link) {
++		for (i=b->ins; i<&b->ins[b->nins]; i++) {
++			switch (i->op) {
++			case Odiv:
++				if (req(i->to, i->arg[1]))
++					return 1;
++				break;
++			case Oswap:
++				if (KBASE(i->cls) != 0)
++					return 1;
++				break;
++			case Ocopy:
++				if (req(i->to, R) || req(i->arg[0], R)
++				|| req(i->to, i->arg[0]))
++					break;
++				t0 = rtype(i->arg[0]);
++				if (rtype(i->to) == RSlot
++				&& (t0 == RSlot || t0 == RMem))
++					return 1;
++				break;
++			default:
++				break;
++			}
++		}
++	}
++	return 0;
++}
++
++static int
++win_collect_xmm(Fn *fn, int xmm[16])
++{
++	int n, r;
++
++	n = 0;
++	for (r=XMM6; r<=XMM14; r++)
++		if (fn->reg & BIT(r))
++			xmm[n++] = r;
++	if (win_xmm15_used(fn))
++		xmm[n++] = XMM15;
++	return n;
+ }
+ 
+ void
+@@ -796,11 +830,32 @@
+ 	static int id0;
+ 	Blk *b, *s;
+ 	Ins *i, itmp;
+-	int *r, c, n, lbl;
++	int *r, c, n, lbl, k;
++	int xmm[16], nx;
++	int ngpr, use_fp, o;
++	uint64_t fsz, fw;
+ 	E *e;
+ 
+ 	e = &(E){.f = f, .fn = fn};
++	nx = win_collect_xmm(fn, xmm);
++	ngpr = 0;
++	for (r=amd64_winabi_rclob; r<&amd64_winabi_rclob[NCLR_WIN]; r++)
++		if (fn->reg & BIT(*r))
++			ngpr++;
++	/* XMM saves are addressed off %rbp, so require a frame pointer. */
++	use_fp = !fn->leaf || fn->vararg || fn->dynalloc || nx > 0;
++	e->fp = use_fp ? RBP : RSP;
++	fw = fn->slot;
++	fw = (fw + 3) & -4;
++	if (fw > 0 && e->fp == RSP && fn->salign == 4)
++		fw += 2;
++	o = (use_fp && (ngpr & 1)) ? 1 : 0;
++	fsz = 4*fw + 16*(uint64_t)nx + 8*o;
++	e->fsz = fsz;
++	e->nclob = 0;
++
+ 	emitfnlnk(fn->name, &fn->lnk, f);
++	fprintf(f, "\t.seh_proc %s\n", fn->name);
+ 	fputs("\tendbr64\n", f);
+ 	if (fn->vararg) {
+ 		fprintf(f, "\tmovq %%rcx, 0x8(%%rsp)\n");
+@@ -808,20 +863,28 @@
+ 		fprintf(f, "\tmovq %%r8, 0x18(%%rsp)\n");
+ 		fprintf(f, "\tmovq %%r9, 0x20(%%rsp)\n");
+ 	}
+-	if (!fn->leaf || fn->vararg || fn->dynalloc) {
+-		e->fp = RBP;
+-		fputs("\tpushq %rbp\n\tmovq %rsp, %rbp\n", f);
+-	} else
+-		e->fp = RSP;
+-	winabi_framesz(e);
+-	if (e->fsz)
+-		fprintf(f, "\tsubq $%"PRIu64", %%rsp\n", e->fsz);
++	if (use_fp) {
++		fputs("\tpushq %rbp\n", f);
++		fprintf(f, "\t.seh_pushreg %%rbp\n");
++		fputs("\tmovq %rsp, %rbp\n", f);
++		fprintf(f, "\t.seh_setframe %%rbp, 0\n");
++	}
++	if (fsz) {
++		fprintf(f, "\tsubq $%"PRIu64", %%rsp\n", fsz);
++		fprintf(f, "\t.seh_stackalloc %"PRIu64"\n", fsz);
++	}
+ 	for (r=amd64_winabi_rclob; r<&amd64_winabi_rclob[NCLR_WIN]; r++)
+ 		if (fn->reg & BIT(*r)) {
+ 			itmp.arg[0] = TMP(*r);
+ 			emitf("pushq %L0", &itmp, e);
++			fprintf(f, "\t.seh_pushreg %%%s\n", rname[*r][0]);
+ 			e->nclob++;
+ 		}
++	/* Save clobbered callee-saved XMM registers in the frame (rbp-relative). */
++	for (k=0; k<nx; k++)
++		fprintf(f, "\tmovaps %%xmm%d, -%"PRIu64"(%%rbp)\n",
++			xmm[k]-XMM0, 4*fw + 16*(uint64_t)(k+1));
++	fprintf(f, "\t.seh_endprologue\n");
+ 
+ 	for (lbl=0, b=fn->start; b; b=b->link) {
+ 		if (lbl || b->npred > 1)
+@@ -844,6 +907,9 @@
+ 					itmp.arg[0] = TMP(*r);
+ 					emitf("popq %L0", &itmp, e);
+ 				}
++			for (k=0; k<nx; k++)
++				fprintf(f, "\tmovaps -%"PRIu64"(%%rbp), %%xmm%d\n",
++					4*fw + 16*(uint64_t)(k+1), xmm[k]-XMM0);
+ 			if (e->fp == RBP)
+ 				fputs("\tleave\n", f);
+ 			else if (e->fsz)
+@@ -878,4 +944,5 @@
+ 		}
+ 	}
+ 	id0 += fn->nblk;
+-}
++	fprintf(f, "\t.seh_endproc\n");
++}

@@ -1,0 +1,8 @@
+{
+ "name": "feat_typed_const_arith",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "audited-native", "typed-const", "aot"],
+ "note": "V1.36 报告 §2 问题 A 回归：typed 变量 ± 字面量必须留在静态原生域（checked 算术，不退回 V16）；i64 大数 ± 小常量保持 i64 精确；typed 函数调用点的常量实参直连静态核心。直译器同果（见 interp 套件 feat_typed_const_arith_interp）。"
+}

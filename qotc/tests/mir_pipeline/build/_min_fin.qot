@@ -1,0 +1,10 @@
+try {
+    try {
+        throw "up";
+    } finally {
+        output("fin-inner");
+    }
+} catch (e2) {
+    output("outer-caught:" + e2);
+}
+output("end");

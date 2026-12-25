@@ -1,0 +1,10 @@
+// qotc-only: 可鉴符 int_div/int_mod 除零契约（三档一致）
+//
+// 定价钉（V1.36 报告 §4 问题 C）：
+//   typed 整数上的 int_div/int_mod 除零 = [2000] 确定性中止（exit 3）；
+//   动态域（var 变量）仍保持旧约定：返回 -1 哨兵。
+//   旧实现裸档报错、--safe 与直译器静默返回 -1 —— 同一份代码一个崩一个返回 -1。
+
+i64 a = 7;
+i64 b = 0;
+output("d=" + num_to_str_int(int_div(a, b)));

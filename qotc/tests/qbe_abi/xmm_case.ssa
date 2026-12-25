@@ -1,0 +1,53 @@
+# Win64 ABI probe: forces >6 live doubles across a loop backedge (XMM6..XMM9+)
+# and float division (XMM15 scratch path in QBE emit).
+export
+function d $qbe_xmm(w %n) {
+@start
+	%c0 =d copy d_1.10
+	%c1 =d copy d_1.20
+	%c2 =d copy d_1.30
+	%c3 =d copy d_1.40
+	%c4 =d copy d_1.50
+	%c5 =d copy d_1.60
+	%c6 =d copy d_1.70
+	%c7 =d copy d_1.80
+	%c8 =d copy d_1.90
+	%c9 =d copy d_2.00
+	%i0 =w copy 0
+@loop
+	%a0 =d phi @start %c0, @loop %d0
+	%a1 =d phi @start %c1, @loop %d1
+	%a2 =d phi @start %c2, @loop %d2
+	%a3 =d phi @start %c3, @loop %d3
+	%a4 =d phi @start %c4, @loop %d4
+	%a5 =d phi @start %c5, @loop %d5
+	%a6 =d phi @start %c6, @loop %d6
+	%a7 =d phi @start %c7, @loop %d7
+	%a8 =d phi @start %c8, @loop %d8
+	%a9 =d phi @start %c9, @loop %d9
+	%i  =w phi @start %i0, @loop %i1
+	%d0 =d add %a0, d_0.50
+	%d1 =d add %a1, d_0.25
+	%d2 =d sub %a2, d_0.125
+	%d3 =d mul %a3, d_1.0009765625
+	%d4 =d div %a4, d_1.0000001
+	%d5 =d add %a5, %d0
+	%d6 =d sub %a6, %d1
+	%d7 =d mul %a7, %d2
+	%d8 =d div %a8, %d3
+	%d9 =d add %a9, %d4
+	%i1 =w add %i, 1
+	%cond =w csltw %i1, %n
+	jnz %cond, @loop, @done
+@done
+	%r0 =d add %d0, %d1
+	%r1 =d add %d2, %d3
+	%r2 =d add %d4, %d5
+	%r3 =d add %d6, %d7
+	%r4 =d add %d8, %d9
+	%s0 =d add %r0, %r1
+	%s1 =d add %r2, %r3
+	%s2 =d add %s0, %s1
+	%ret =d add %s2, %r4
+	ret %ret
+}

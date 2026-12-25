@@ -1,0 +1,19 @@
+{
+ "name": "err_typed_const_range",
+ "runs_on": "none",
+ "compile": {
+  "args": [],
+  "expect_ok": false
+ },
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["超出 i32 范围"],
+  "artifact": null
+ },
+ "tags": [
+  "audited-native",
+  "negative",
+  "typed-width"
+ ],
+ "note": "V1.36 报告 §3 B1 回归：i32 装不下 5000000000 —— 常量超出声明类型范围必须编译期报错（旧实现静默落到 V16 槽、值域失守）。"
+}

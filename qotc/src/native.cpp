@@ -184,8 +184,25 @@ struct FrameLayout {
         // ≡8 (mod 16) 的量，call 点才回到 rsp%16==0。
         subAmt = total + 8;
     }
-    int voff(int slot) const { return vBase + slot * 16; }
-    int foff(int slot) const { return fBase + slot * 8; }
+    // 槽越界立刻停下并打印槽号：比事后读 core 便宜得多（报告 §5 的建议）。
+    int voff(int slot) const {
+        if (slot < 0 || slot * 16 >= vSize) {
+            std::fprintf(stderr,
+                         "[qotc] 内部错误：v 槽 %d 越界（本帧只有 %d 个 v 槽）\n",
+                         slot, vSize / 16);
+            std::abort();
+        }
+        return vBase + slot * 16;
+    }
+    int foff(int slot) const {
+        if (slot < 0 || slot * 8 >= fSize) {
+            std::fprintf(stderr,
+                         "[qotc] 内部错误：f 槽 %d 越界（本帧只有 %d 个 f 槽）\n",
+                         slot, fSize / 8);
+            std::abort();
+        }
+        return fBase + slot * 8;
+    }
 };
 
 class NativeCg {
@@ -671,7 +688,9 @@ class NativeCg {
         E("\tje %s", slow.c_str());
         E("\tcmpl $%d, (%s)", ix, reg);  // n（int32 @0）vs ix
         E("\tjle %s", slow.c_str());
-        E("\tleaq %d(%s), %s", 8 + ix * 16, reg, reg);
+        // QEnv 布局：n@0 / parent@8 / a[0]@16 —— 槽地址是 16 + ix*16
+        // （旧值 8+ix*16 少算一个 V16：ix=0 时取到 parent 字段本身）。
+        E("\tleaq %d(%s), %s", 16 + ix * 16, reg, reg);
         E("\tjmp %s", done.c_str());
         E("%s:", slow.c_str());
         E("\tmovq %s, %s", reg, aG64(0));
@@ -765,6 +784,66 @@ class NativeCg {
         E("\tjne %s", targetLab.c_str());
     }
 
+    // ---------------------------------------------------------- 【可鉴符】
+    // native（x64 asm）后端不生成静态原生局部量：typed 变量在这里就是 V16 槽。
+    // 但**错误契约必须一致** —— typed 整数 ± * 溢出、int_div/int_mod 除零
+    // 要和 C++ 裸档/--safe/直译器一样确定性中止。判据同样只认「已证明为原生
+    // 整数」的槽（_nativeSlotTypes 由 lower 的传播算出），操作数可以是纯常量槽。
+    static bool pureConstSlotOf(const LirFunction& f, int32_t s, int depth = 0) {
+        if (depth > 8 || s < 0) return false;
+        if (((uint32_t)s) & (LIR_GLOBAL_BIT | LIR_UPVAL_BIT)) return false;
+        bool sawDef = false;
+        for (const LirInstr& in : f.instrs) {
+            if (in.op == LIR_CONST_VAL && in.dst == s) {
+                sawDef = true;
+                continue;
+            }
+            if (in.op == LIR_MOV_V && in.dst == s && in.a != s) {
+                sawDef = true;
+                if (!pureConstSlotOf(f, in.a, depth + 1)) return false;
+                continue;
+            }
+            if (in.dst == s) return false;
+        }
+        return sawDef;
+    }
+
+    NativeType slotNativeType(int32_t s) const {
+        if (s < 0) return NativeType::None;
+        if (((uint32_t)s) & LIR_GLOBAL_BIT) {
+            const int g = (int)(((uint32_t)s) & ~LIR_GLOBAL_BIT);
+            if ((size_t)g < prog_->globalNativeTypes.size()) {
+                return prog_->globalNativeTypes[(size_t)g];
+            }
+            return NativeType::None;
+        }
+        if (curF_ != nullptr && (size_t)s < curF_->nativeSlotTypes.size()) {
+            return curF_->nativeSlotTypes[(size_t)s];
+        }
+        return NativeType::None;
+    }
+
+    bool typedIntOperand(int32_t s) const {
+        const NativeType t = slotNativeType(s);
+        if (t != NativeType::None && isNativeInteger(t)) return true;
+        return curF_ != nullptr && pureConstSlotOf(*curF_, s);
+    }
+
+    // typed 整数 ± * 的 checked 判定（返回发出守卫的「dst 原生类型」，0 = 不适用）
+    NativeType typedArithGuard(const LirInstr& i) const {
+        if (i.pred < 1 || i.pred > 3) return NativeType::None;
+        const NativeType t = slotNativeType(i.dst);
+        if (t == NativeType::None || !isNativeInteger(t)) return NativeType::None;
+        if (!typedIntOperand(i.a) || !typedIntOperand(i.b)) return NativeType::None;
+        return t;
+    }
+
+    bool typedDivGuard(const LirInstr& i, const std::string& nm) const {
+        if (nm != "int_div" && nm != "int_mod") return false;
+        if (i.args.size() < 2) return false;
+        return typedIntOperand(i.args[0]) && typedIntOperand(i.args[1]);
+    }
+
     // ================================================================ 函数
     void emitFunction(const LirFunction& f, bool isMain) {
         const std::string sym =
@@ -779,6 +858,7 @@ class NativeCg {
             }
         }
         nt_ = &f.name_table;
+        curF_ = &f;
         const std::vector<LirInstr>& instrs = f.instrs;
         // fid 必须确定性（prog CAS 的 K1）：发射序号（funcs 迭代序稳定）。
         ++nfuncFid_;
@@ -1400,6 +1480,16 @@ class NativeCg {
         }
 
         if (op == LIR_ARITH_GEN) {
+            // 【可鉴符】typed 整数 ± *：先做与 C++ 裸档/直译器同一条 checked
+            // 判定（qotrt_native_checked_arith），溢出即确定性中止。
+            const NativeType guardT = typedArithGuard(i);
+            if (guardT != NativeType::None) {
+                E("\tmovl $%d, %s", (int)guardT, aG32(0));
+                E("\tmovl $%d, %s", i.pred, aG32(1));
+                addrOf(i.a, aG64(2));
+                addrOf(i.b, aG64(3));
+                ES("\tcall qotrt_native_checked_arith");
+            }
             // qotrt_arith(op, l, r, out)
             addrOf(i.a, aG64(1));
             addrOf(i.b, aG64(2));
@@ -2165,6 +2255,15 @@ class NativeCg {
             calleeF = it->second;
             calleeSym_ = "qot_u_" + cSanitizeName(nm);
         }
+        // 【可鉴符】typed 整数 int_div/int_mod：除零确定性中止（三档一致）。
+        if (i.op == LIR_CALL_BUILTIN && typedDivGuard(i, nm)) {
+            std::string opLab;
+            rdataQ(nm + std::string(1, '\0'), 1, &opLab);
+            addrOf(i.args[0], aG64(0));
+            addrOf(i.args[1], aG64(1));
+            E("\tleaq %s(%%rip), %s", opLab.c_str(), aG64(2));
+            ES("\tcall qotrt_native_checked_divzero");
+        }
         std::string fastDone;
         if (i.op == LIR_CALL_USER && fast_ != nullptr) {
             fastDone = tryFastCallHead(i);
@@ -2907,6 +3006,12 @@ class NativeCg {
                 ES("\tcall qotrt_str_shared");
                 ES("\tmovq 32(%rsp), %rax");
                 ES("\tmovq 40(%rsp), %rdx");
+                // 【FIX-D】%r10 是易失寄存器，上面的调用会毁掉它 —— 不重载池基址
+                // 就会拿它去写常量池（野指针写）。常量池 ≤6144 走 slab 分配时
+                // 内部不深入 MSVCRT，侥幸没踩；一旦超过 6144 走 malloc（例如
+                // 192 个函数 = 385 条常量 = 6160 字节）就整片写飞 →
+                // 0xC0000374 堆损坏 / 0xC0000005。
+                ES("\tmovq qotrt_consts(%rip), %r10");
                 E("\tmovq %%rax, %d(%%r10)", off16);
                 E("\tmovq %%rdx, %d(%%r10)", off16 + 8);
             } else {
@@ -3118,6 +3223,7 @@ class NativeCg {
     bool isMain_ = false;
     bool curHasEnv_ = false;
     bool curHasTry_ = false;
+    const LirFunction* curF_ = nullptr;   // 【可鉴符】typed 槽判据取当前函数表
     const std::vector<std::string>* nt_ = nullptr;
     int fid_ = 0;
     std::unordered_map<int, int> siteArgs_, siteRet_, siteLd_;

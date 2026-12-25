@@ -1,0 +1,19 @@
+{
+ "name": "err_typed_f64_to_i64",
+ "runs_on": "none",
+ "compile": {
+  "args": [],
+  "expect_ok": false
+ },
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["不能隐式转换为 i64"],
+  "artifact": null
+ },
+ "tags": [
+  "audited-native",
+  "negative",
+  "typed-width"
+ ],
+ "note": "V1.36 报告 §3 B2 回归：f64 → i64 必须显式 to_i64（旧实现静默截断成 2）。"
+}

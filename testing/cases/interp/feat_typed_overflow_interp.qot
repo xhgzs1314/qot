@@ -1,0 +1,9 @@
+// qotc-only: 可鉴符溢出的直译器侧契约（必须与 AOT 裸档/--safe 同果）
+//
+// V1.36 报告 §4 问题 C：同一份 typed 代码在三档下必须同一结果。
+// 裸档发射 __builtin_*_overflow；直译器（qotc run）走
+// qotrt_native_checked_arith —— 文案与退出码都钉在这里。
+
+i32 m = 2147483647;
+i32 r = m + 1;
+output("r=" + num_to_str_int(r));

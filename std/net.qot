@@ -170,8 +170,10 @@ any_t func _net_pool_put(key, h) {
 
 any_t func _net_open(host, port, is_tls) {
     if (is_tls) {
-        // tls_connect 自己完成 TCP 连接与握手（不要再 socket_connect）
-        return tls_connect(_net_str(host), _net_num(port), _net_str(host), true, 10000, "");
+        // tls_connect_h1 自己完成 TCP 连接与握手（不要再 socket_connect）。
+        // 必须用 h1 变体：本模块只会讲 HTTP/1.1，若 ALPN 里带 h2，服务器会
+        // 选中 h2，随后收到 "GET / HTTP/1.1" 直接拒绝（status=0/0 字节的假故障）。
+        return tls_connect_h1(_net_str(host), _net_num(port), _net_str(host), true, 10000, "");
     }
     var h = socket_new();
     if (h == null) {
@@ -243,6 +245,13 @@ any_t func _net_request(url, method, body, ctype) {
         status = 0;
         if (arr_len(parts) >= 2) {
             status = str_to_num(arr_get(parts, 1));
+        }
+        // 状态行没解析出合法状态码（例如对端讲了别的协议、回了二进制帧）：
+        // 这是失败，不是「200 之外的成功」。关连接、走重试，最终返回 null ——
+        // 绝不把 status=0/body="" 的字典当成正常响应交出去。
+        if (status < 100 || status > 999) {
+            socket_close(h);
+            continue;
         }
         // 头部：读到空行；名字小写，值去首尾空白（下标语法糖）
         hdrs = dict_new();

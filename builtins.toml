@@ -7343,6 +7343,21 @@ native = "tls_connect"
 alloc_free = true
 desc = "TCP+TLS 客户端连接 → 句柄（与 socket_* 同槽表）；servername 为空用 host（IP 不发 SNI）；ca_file 空用系统信任库；verify=false 仅测试；失败 null"
 
+# TLS 客户端（仅 HTTP/1.1 的 ALPN）：ALPN 只声明 http/1.1。
+# std/net 走 HTTP/1.1，必须用这条 —— 用 tls_connect 时服务器会按 ALPN 选中 h2，
+# 随后的 "GET / HTTP/1.1" 被 h2 端点拒绝（status=0 / 0 字节的假故障）。
+[[builtin]]
+name = "tls_connect_h1"
+group = "net"
+engines = ["interp", "native"]
+argc = 6
+args = ["string", "number", "string", "boolean", "number", "string"]
+ret = "any"
+interp = "tls_connect_h1_handler"
+native = "tls_connect_h1"
+alloc_free = true
+desc = "同 tls_connect，但 ALPN 只声明 http/1.1（HTTP/1.1 客户端必须用这条）"
+
 [[builtin]]
 name = "tls_upgrade"
 group = "net"
