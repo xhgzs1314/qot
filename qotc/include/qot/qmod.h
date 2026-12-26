@@ -57,6 +57,9 @@ std::string qmodModuleKey(const std::string& source_hash_hex,
 // 函数级缓存键（两级哈希的第二级：函数 MIR 哈希 + 依赖接口哈希）。
 uint64_t qmodFuncKey(uint64_t func_mir_hash, uint64_t dep_interface_hash);
 
+// 当前编译单元已加载的所有 .qmod 依赖接口哈希的确定性聚合（供函数级缓存键使用）。
+uint64_t qmodDepInterfaceHash();
+
 // 把 require 链上的 .qmod 合并进主 AST（递归、带环检测、符号 mangle、
 // 移除 RequireStatement 节点）。成功后 root 指向合并后的 Start 节点。
 bool qmodLoadAndMerge(const std::string& mainPath, Ast& ast, uint32_t* root, QmodError* err);

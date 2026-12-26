@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -88,22 +89,61 @@ class QbeLowerer {
 public:
     QbeLowerer(const MirModule& mod, FuncId entry) : mod_(mod), entry_(entry), tys_(&mod.types()) {}
 
-    bool run(std::string& out, std::string& err) {
+    bool runGlobals(std::string& out, std::string& err) {
         try {
-            for (const FuncDecl& fd : mod_.funcs()) {
+            const uint32_t nFuncs = static_cast<uint32_t>(mod_.funcs().size());
+            wrappers_.clear();
+            body_.clear();
+            wrapped_.clear();
+            dataDefs_.clear();
+            strSyms_.clear();
+            fnPrefix_.clear();
+            for (uint32_t fi = 0; fi < nFuncs; ++fi) {
+                const FuncDecl& fd = mod_.funcs()[fi];
                 if (fd.is_builtin || fd.is_extern) continue;
-                emitFunction(fd);
+                emitWrapper(fi, fd);
             }
-            emitMainWrapper();
+            emitMainWrapper(nFuncs);
             std::ostringstream all;
-            // qotrt.lib 引用的生成程序侧全局表（无类/无闭包程序的空表兜底，
-            // 与旧 C++ AOT cgen_out 发射的空表同布局）。后续模块化时再由 .qmod 提供。
-            all << "export data $qot_clo_fns = { l 0 }\n"
-                   "export data $qotrt_clo_count = { w 0 }\n"
-                   "export data $qotrt_types = { l 0, l 0, l 0, l 0 }\n"
-                   "export data $qotrt_ntypes = { w 0 }\n";
+            // qot_clo_fns：下标 = FuncId；未包装项 0。qotrt_clo_count 与表长一致。
+            const uint32_t tableLen = nFuncs > 0 ? nFuncs : 1;
+            std::string cloTbl = "export data $qot_clo_fns = align 8 { ";
+            for (uint32_t i = 0; i < tableLen; ++i) {
+                if (i) cloTbl += ", ";
+                cloTbl += "l ";
+                if (i < nFuncs && wrapped_.count(i))
+                    cloTbl += "$qot_wrap" + std::to_string(i);
+                else
+                    cloTbl += "0";
+            }
+            cloTbl += " }\n";
+            all << cloTbl;
+            all << "export data $qotrt_clo_count = { w " << (nFuncs > 0 ? nFuncs : 0) << " }\n";
+            const uint32_t nClasses = static_cast<uint32_t>(mod_.classes.size());
+            const uint32_t typeBytes = (nClasses > 0 ? nClasses : 1) * 32;
+            all << "export data $qotrt_types = align 8 { z " << typeBytes << " }\n";
+            all << "export data $qotrt_ntypes = { w " << nClasses << " }\n";
             for (const auto& kv : dataDefs_) all << kv.second;
-            out = all.str() + body_;
+            out = all.str() + wrappers_ + body_;
+            return true;
+        } catch (const LowerFail& f) {
+            err = f.msg;
+            return false;
+        }
+    }
+
+    // 单函数自包含 IL 片段：字符串 data 符号按 FuncId 前缀隔离，绝不跨函数碰撞。
+    bool runFunctionFragment(const FuncDecl& fd, std::string& out, std::string& err) {
+        try {
+            fnPrefix_ = "_f" + std::to_string(fd.body.func.value != kInvalidId
+                                                  ? fd.body.func.value : 0) + "_";
+            fnDataDefs_.clear();
+            strSyms_.clear();
+            body_.clear();
+            emitFunction(fd);
+            std::string all;
+            for (const auto& kv : fnDataDefs_) all += kv.second;
+            out = all + body_;
             return true;
         } catch (const LowerFail& f) {
             err = f.msg;
@@ -125,8 +165,9 @@ private:
     std::string stringSym(const std::string& s) {
         auto it = strSyms_.find(s);
         if (it != strSyms_.end()) return it->second;
-        const std::string sym = "qstr" + std::to_string(dataDefs_.size());
-        dataDefs_[sym] = "data $" + sym + " = { b \"" + qbeStringLiteral(s) + "\", b 0 }\n";
+        auto& defs = fnPrefix_.empty() ? dataDefs_ : fnDataDefs_;
+        const std::string sym = "qstr" + fnPrefix_ + std::to_string(defs.size());
+        defs[sym] = "data $" + sym + " = { b \"" + qbeStringLiteral(s) + "\", b 0 }\n";
         strSyms_.emplace(s, sym);
         return sym;
     }
@@ -343,16 +384,21 @@ private:
 
     void emitTerminator(const Terminator& t);
     void emitFunction(const FuncDecl& fd);
-    void emitMainWrapper();
+    void emitWrapper(uint32_t fid, const FuncDecl& fd);
+    void emitMainWrapper(uint32_t nFuncs);
 
     const MirModule& mod_;
     FuncId entry_;
     const TyInterner* tys_;
     const FuncDecl* curFd_ = nullptr;
+    std::string wrappers_;
+    std::unordered_map<uint32_t, bool> wrapped_;
     std::string body_;
     std::string out_;
     std::string pendingChain_;
     std::unordered_map<std::string, std::string> dataDefs_;
+    std::unordered_map<std::string, std::string> fnDataDefs_;
+    std::string fnPrefix_;
     std::unordered_map<std::string, std::string> strSyms_;
     uint32_t tmpN_ = 0;
     uint32_t lblN_ = 0;
@@ -405,10 +451,20 @@ void QbeLowerer::emitAssign(const Statement& s) {
             callVoid("qotmir_thrown_get", "l " + slotAddr(dst.local));
             return;
         }
+        case LowerHook::LH_guard: {
+            const Place dst = requireBasePlace(s.place, "Guard 目标");
+            const Place src = requireBasePlace(rv.a, "Guard 源");
+            if (!isAnyTy(tyOfLocal(src.local)))
+                fail("QBE lowering: Guard 源必须是 Any 槽");
+            const std::string r = callRet(
+                "w", "qotmir_guard_tag",
+                "l " + slotAddr(src.local) + ", w " + std::to_string(rv.un_op));
+            storeScalar(dst, r);
+            return;
+        }
         case LowerHook::LH_aggregate:
         case LowerHook::LH_load:
         case LowerHook::LH_store:
-        case LowerHook::LH_guard:
             fail(std::string("QBE lowering: rvalue ") + op_name(rv.op) + " 暂未在 Round 2 子集支持");
         // 非 rvalue hooks（不可能出现在这里）
         case LowerHook::LH_emit_nop:
@@ -463,7 +519,8 @@ void QbeLowerer::emitBin(const Statement& s) {
     if (op >= MB_GT && op <= MB_NE) {
         const char* cc = (std::strcmp(ac, bc) == 0) ? ac : (is32Cls(ac) ? bc : ac);
         if (std::strcmp(ac, bc) != 0)
-            fail("QBE lowering: 比较操作数宽度不一致");
+            fail("QBE lowering: 比较操作数宽度不一致 dst=" + ty_to_string(dt) +
+                 " a=" + ty_to_string(at) + " b=" + ty_to_string(bt));
         const bool uns = (at->kind == TyKind::U32 || at->kind == TyKind::U64);
         const char* ins = cmpInstr(op, cc, uns);
         const std::string va = loadScalar(a);
@@ -1210,7 +1267,59 @@ void QbeLowerer::emitFunction(const FuncDecl& fd) {
     curFd_ = nullptr;
 }
 
-void QbeLowerer::emitMainWrapper() {
+void QbeLowerer::emitWrapper(uint32_t fid, const FuncDecl& fd) {
+    if (fid == entry_.value) return;
+    const Ty retTy = fd.sig.ret ? fd.sig.ret : tys_->none();
+    if (!isAnyTy(retTy) && retTy->kind != TyKind::None) return;
+    const uint32_t nUser = fd.user_params;
+    for (uint32_t i = 0; i < nUser; ++i) {
+        if (i >= fd.sig.params.size()) return;
+        if (!isAnyTy(fd.sig.params[i])) return;
+    }
+    const bool retAny = isAnyTy(retTy);
+    const bool sugar = fd.param_required >= 0 || fd.param_rest_idx >= 0;
+    std::string g;
+    g += "function $qot_wrap" + std::to_string(fid) +
+         "(l %wret, l %wargs, w %wargc, w %wdepth, l %wenv) {\n@start\n";
+    const uint32_t total = nUser + 2;
+    for (uint32_t i = 0; i < total; ++i)
+        g += "\t%ws" + std::to_string(i) + " =l alloc8 16\n";
+    for (uint32_t i = 0; i < nUser; ++i) {
+        if (sugar && fd.param_rest_idx >= 0 && static_cast<int32_t>(i) == fd.param_rest_idx) {
+            g += "\tcall $qotmir_pack_rest(l %ws" + std::to_string(i) +
+                 ", l %wargs, w " + std::to_string(i) + ", w %wargc)\n";
+            continue;
+        }
+        const int missing =
+            (sugar && fd.param_required >= 0 && static_cast<int32_t>(i) >= fd.param_required)
+                ? 1 : 0;
+        g += "\tcall $qotmir_arg_copy_retain(l %ws" + std::to_string(i) +
+             ", l %wargs, w %wargc, w " + std::to_string(i) + ", w " +
+             std::to_string(missing) + ")\n";
+    }
+    g += "\tcall $qotmir_root_env_retain(l %ws" + std::to_string(nUser) + ")\n";
+    g += "\tcall $qotmir_env_from_raw_retain(l %ws" + std::to_string(nUser + 1) +
+         ", l %wenv)\n";
+    g += "\tcall $qot_f" + std::to_string(fid) + "(";
+    bool first = true;
+    if (retAny) {
+        g += "l %wret";
+        first = false;
+    }
+    for (uint32_t i = 0; i < total; ++i) {
+        if (!first) g += ", ";
+        first = false;
+        g += "l %ws" + std::to_string(i);
+    }
+    g += ")\n";
+    if (!retAny) g += "\tcall $qotmir_const_null(l %wret)\n";
+    g += "\tret\n}\n\n";
+    wrappers_ += g;
+    wrapped_[fid] = true;
+}
+
+void QbeLowerer::emitMainWrapper(uint32_t nFuncs) {
+    (void)nFuncs;
     const uint32_t eid = entry_.valid() ? entry_.value : 0;
     std::string s;
     // 生成程序侧运行时初始化入口（与旧 C++/native 后端 main 同序）
@@ -1219,7 +1328,60 @@ void QbeLowerer::emitMainWrapper() {
     s += "\tcall $qotrt_init_args(w %argc, l %argv)\n";
     s += "\tcall $qotrt_init_limits()\n";
     s += "\tcall $qotrt_init_consts()\n";
-    s += "\tcall $qot_f" + std::to_string(eid) + "()\n";
+    // 类元数据注册（QTypeDesc 名称/字段偏移/方法包装函数下标）
+    const uint32_t nfids = static_cast<uint32_t>(mod_.field_names.size());
+    const uint32_t nmids = static_cast<uint32_t>(mod_.method_names.size());
+    for (uint32_t tid = 0; tid < static_cast<uint32_t>(mod_.classes.size()); ++tid) {
+        const ClassMeta& cm = mod_.classes[tid];
+        const std::string nameSym = stringSym(cm.name);
+        std::string foffArg = "l 0";
+        if (nfids > 0) {
+            std::vector<uint32_t> vals(nfids, 0xFFFFFFFFu);
+            for (size_t j = 0; j < cm.fields.size(); ++j) {
+                const int32_t fid = mod_.field_id(cm.fields[j]);
+                if (fid >= 0 && static_cast<uint32_t>(fid) < nfids)
+                    vals[static_cast<size_t>(fid)] = static_cast<uint32_t>(j);
+            }
+            const std::string sym = "qcfoff" + std::to_string(tid);
+            std::string def = "data $" + sym + " = align 4 { ";
+            for (uint32_t k = 0; k < nfids; ++k) {
+                if (k) def += ", ";
+                def += "w " + std::to_string(vals[k]);
+            }
+            def += " }\n";
+            dataDefs_[sym] = def;
+            foffArg = "l $" + sym;
+        }
+        std::string mfnsArg = "l 0";
+        if (nmids > 0) {
+            std::vector<uint32_t> vals(nmids, 0xFFFFFFFFu);
+            for (const auto& mn : cm.methods) {
+                const int32_t mid = mod_.method_id(mn.first);
+                if (mid >= 0 && static_cast<uint32_t>(mid) < nmids)
+                    vals[static_cast<size_t>(mid)] = static_cast<uint32_t>(mn.second.value);
+            }
+            const std::string sym = "qcmfns" + std::to_string(tid);
+            std::string def = "data $" + sym + " = align 4 { ";
+            for (uint32_t k = 0; k < nmids; ++k) {
+                if (k) def += ", ";
+                def += "w " + std::to_string(vals[k]);
+            }
+            def += " }\n";
+            dataDefs_[sym] = def;
+            mfnsArg = "l $" + sym;
+        }
+        s += "\tcall $qotmir_register_class(w " + std::to_string(tid) + ", l $" + nameSym +
+             ", w " + std::to_string(cm.fields.size()) + ", w " + std::to_string(nfids) + ", " +
+             foffArg + ", w " + std::to_string(nmids) + ", " + mfnsArg + ")\n";
+    }
+    // 根全局 Env + main(genv, cenv)
+    s += "\t%rgenv =l alloc8 16\n";
+    s += "\t%rcenv =l alloc8 16\n";
+    s += "\tcall $qotmir_const_null(l %rcenv)\n";
+    s += "\tcall $qotmir_root_env_create(l %rgenv, w " +
+         std::to_string(mod_.global_count) + ")\n";
+    s += "\tcall $qot_f" + std::to_string(eid) + "(l %rgenv, l %rcenv)\n";
+    s += "\tcall $qotmir_root_env_clear()\n";
     s += "\t%zret =w copy 0\n\tret %zret\n}\n";
     body_ += s;
 }
@@ -1229,15 +1391,51 @@ void QbeLowerer::emitMainWrapper() {
 QbeLowerResult mirToQbeIl(const MirModule& module, FuncId entry) {
     QbeLowerResult res;
     QbeLowerer lw(module, entry);
-    if (!lw.run(res.il, res.error)) {
+    std::string globals;
+    if (!lw.runGlobals(globals, res.error)) {
         res.ok = false;
         return res;
+    }
+    res.il = globals;
+    for (const FuncDecl& fd : module.funcs()) {
+        if (fd.is_builtin || fd.is_extern) continue;
+        std::string frag;
+        if (!lw.runFunctionFragment(fd, frag, res.error)) {
+            res.ok = false;
+            return res;
+        }
+        res.il += frag;
     }
     res.ok = true;
     return res;
 }
 
+bool qbeLowerFunctionFragment(const MirModule& module, const FuncDecl& fd,
+                              std::string& outIl, std::string& err) {
+    QbeLowerer lw(module, module.entry_id());
+    return lw.runFunctionFragment(fd, outIl, err);
+}
+
+bool qbeLowerGlobals(const MirModule& module, FuncId entry,
+                     std::string& outIl, std::string& err) {
+    QbeLowerer lw(module, entry);
+    return lw.runGlobals(outIl, err);
+}
+
+const char* qbeNativeTarget() {
+#ifdef _WIN32
+    return "amd64_win";
+#else
+    return "amd64_sysv";
+#endif
+}
+
+// QBE 1.3 库内部使用全局 Target/PHeap/异常 longjmp 状态，非线程安全；
+// 函数级并发编译时由本互斥量串行化 qbe_compile_mem 调用（MIR pass 与 lowering 仍并行）。
+std::mutex g_qbeCompileMutex;
+
 QbeCompileResult qbeCompileIl(const std::string& il, const std::string& target) {
+    std::lock_guard<std::mutex> lk(g_qbeCompileMutex);
     QbeCompileResult res;
     char* asmtext = nullptr;
     size_t len = 0;

@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 QBE = os.path.join(ROOT, "qotc", "third_party", "qbe")
 BUILD = os.path.join(HERE, "build")
-CLI = os.path.join(BUILD, "qbe_cli.exe")
+CLI = os.path.join(BUILD, "qbe_cli.exe" if sys.platform == "win32" else "qbe_cli")
 CC = os.environ.get("CC", "gcc")
 
 
@@ -30,6 +30,9 @@ def extract(text, what):
     return "\n".join(out) + ("\n" if out else "")
 
 
+TARGET = "amd64_win" if sys.platform == "win32" else "amd64_sysv"
+
+
 def main():
     testdir = os.path.join(QBE, "test")
     files = sorted(f for f in os.listdir(testdir)
@@ -45,10 +48,10 @@ def main():
         src = os.path.join(testdir, fn)
         text = open(src, encoding="utf-8", errors="replace").read()
         first = text.splitlines()[0] if text else ""
-        if re.search(r"skip.* amd64_win( .*)?$", first):
+        if re.search(r"skip.* %s( .*)?$" % TARGET, first):
             skipped += 1
             continue
-        cp = subprocess.run([CLI, "-t", "amd64_win", "-o", asm, src],
+        cp = subprocess.run([CLI, "-t", TARGET, "-o", asm, src],
                             capture_output=True, text=True)
         if cp.returncode != 0:
             failed += 1
@@ -84,8 +87,8 @@ def main():
                 fails.append((fn, "exit %d" % rp.returncode))
             else:
                 passed += 1
-    print("QBE upstream corpus on amd64_win: pass=%d fail=%d skip=%d"
-          % (passed, failed, skipped))
+    print("QBE upstream corpus on %s: pass=%d fail=%d skip=%d"
+          % (TARGET, passed, failed, skipped))
     for fn, msg in fails:
         print("  FAIL %s: %s" % (fn, msg))
     return 0 if failed == 0 else 1

@@ -1,0 +1,18 @@
+// §11 性能门禁：gzip ×10 典型场景（std/gzip 纯 QOT inflate）
+require "../../../../std/gzip.qot";
+
+var f = file_open("testing/fixtures/gz/big.gz", "rb");
+var z = file_read_all(f);
+file_close(f);
+
+var t0 = time_now_ms();
+var total = 0;
+var k = 0;
+loop (k < 10) {
+    var got = gzip##gunzip(z);
+    if (got != null) { total = total + str_len(got); }
+    k = k + 1;
+}
+var dt = time_now_ms() - t0;
+output("gzip_x10_ms=" + num_to_str(dt));
+output("gzip_x10_len=" + int_to_str(total));

@@ -8,6 +8,14 @@
 
 #include "../../third_party/qbe/qbe_lib.h"
 
+#if defined(_WIN32)
+#define QBE_PROBE_TARGET "amd64_win"
+#define QBE_PROBE_FN_MARK ".seh_proc ok"
+#else
+#define QBE_PROBE_TARGET "amd64_sysv"
+#define QBE_PROBE_FN_MARK ".cfi_startproc"
+#endif
+
 static char *
 read_file(const char *path, size_t *plen)
 {
@@ -59,14 +67,14 @@ main(int argc, char **argv)
 		    "}\n";
 		int i;
 		for (i = 0; i < 200; i++) {
-			rc = qbe_compile_mem(bad, strlen(bad), "amd64_win",
+			rc = qbe_compile_mem(bad, strlen(bad), QBE_PROBE_TARGET,
 			                     &asmtext, &outlen, err, sizeof err);
 			if (rc == 0 || qbe_pheap_live_count() != 0) {
 				fprintf(stderr, "pheap: bad IL left live=%u\n",
 				        (unsigned)qbe_pheap_live_count());
 				return 1;
 			}
-			rc = qbe_compile_mem(good, strlen(good), "amd64_win",
+			rc = qbe_compile_mem(good, strlen(good), QBE_PROBE_TARGET,
 			                     &asmtext, &outlen, err, sizeof err);
 			if (rc != 0 || !asmtext || qbe_pheap_live_count() != 0) {
 				fprintf(stderr, "pheap: good IL left live=%u err=%s\n",
@@ -89,15 +97,15 @@ main(int argc, char **argv)
 		    "\t%b =w add %a, 1\n"
 		    "\tret %b\n"
 		    "}\n";
-		rc = qbe_compile_mem(bad, strlen(bad), "amd64_win",
+		rc = qbe_compile_mem(bad, strlen(bad), QBE_PROBE_TARGET,
 		                     &asmtext, &outlen, err, sizeof err);
 		if (rc == 0) {
 			fprintf(stderr, "recover: bad IL unexpectedly compiled\n");
 			return 1;
 		}
-		rc = qbe_compile_mem(good, strlen(good), "amd64_win",
+		rc = qbe_compile_mem(good, strlen(good), QBE_PROBE_TARGET,
 		                     &asmtext, &outlen, err, sizeof err);
-		if (rc != 0 || !asmtext || !strstr(asmtext, ".seh_proc ok")) {
+		if (rc != 0 || !asmtext || !strstr(asmtext, QBE_PROBE_FN_MARK)) {
 			fprintf(stderr, "recover: good IL failed after error: %s\n", err);
 			if (asmtext) qbe_free(asmtext);
 			return 2;

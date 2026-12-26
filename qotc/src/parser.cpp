@@ -1544,6 +1544,11 @@ Slot Parser::parsePrimaryBase() {
             if (cur_.type == Tok::DColon) {
                 advance();
                 const std::string mname = expectIdent();
+                if (!isPunct("(")) {
+                    // `mod##member` 值引用（模块常量/变量/函数值）：编码为可被
+                    // qmod 字符串重映射为 mangle 名的标识符。
+                    return mk(NodeKind::Identifier, t.line, {strSlot(name + "##" + mname)});
+                }
                 expectPunct("(");
                 std::vector<Slot> args;
                 const bool nonEmpty = parseExprListOpt(&args);

@@ -65,6 +65,37 @@ enum QotMirBuiltin {
     QMIR_BI_FOR_KEYS = 25,
     // 通用内建名字分派（builtins.toml 全量 563 项，见 qotmir_builtins_gen.cpp）
     QMIR_BI_BY_NAME = 26,
+    // Round 5：显式 Env / 闭包 / 对象模型 / 动态分派（由 AST→MIR 发射的内部内建）
+    QMIR_BI_ENV_NEW = 27,
+    QMIR_BI_ENV_GET = 28,
+    QMIR_BI_ENV_SET = 29,
+    QMIR_BI_ENV_UP_GET = 30,
+    QMIR_BI_ENV_UP_SET = 31,
+    QMIR_BI_CLOSURE_NEW = 32,
+    QMIR_BI_DYN_CALL = 33,
+    QMIR_BI_OBJ_NEW = 34,
+    QMIR_BI_OBJ_GET = 35,
+    QMIR_BI_OBJ_SET = 36,
+    QMIR_BI_METHOD_CALL = 37,
+    QMIR_BI_NONE_VAL = 38,
+    QMIR_BI_LOGIC_OP = 39,
+};
+
+// 协议方法全局方法号固定前缀（MirModule/Lowerer 与运行期两端共用；不在表里的
+// 方法从 QMIR_PMID_COUNT 起顺序编号）。
+enum QotMirProtoMid {
+    QMIR_PMID_ADD = 0,
+    QMIR_PMID_SUB = 1,
+    QMIR_PMID_MUL = 2,
+    QMIR_PMID_DIV = 3,
+    QMIR_PMID_MOD = 4,
+    QMIR_PMID_EQ = 5,
+    QMIR_PMID_INDEX_GET = 6,
+    QMIR_PMID_INDEX_SET = 7,
+    QMIR_PMID_FOR_KEYS = 8,
+    QMIR_PMID_ITER_LEN = 9,
+    QMIR_PMID_TO_STR = 10,
+    QMIR_PMID_COUNT = 11,
 };
 
 // ---- 动态值构造（写 *out）----
@@ -86,6 +117,9 @@ void qotmir_builtin(int bi, void* out, const void* args, int argc);
 int qotmir_builtin_exists(const char* name);
 int qotmir_builtin_raw(const char* name, void* out, const void* args, int argc);
 void qotmir_builtin_by_name(const char* name, void* out, const void* args, int argc);
+
+// ---- 类型守卫（specialize / 循环版本化）：无副作用，返回 V16 运行时 tag 是否等于期望 ----
+int qotmir_guard_tag(const void* v, int tag);
 
 // ---- any <-> typed 显式转换（与 qotrt_to_* 同口径：非法输入报 [2000] 并退出 3）----
 long long qotmir_to_i64(const void* v);
@@ -148,6 +182,31 @@ void qotmir_try_leave(QotMirLanding* landing);
 void qotmir_throw(const void* v16);            // noreturn
 void qotmir_rethrow(void);                     // noreturn，转发当前异常
 void qotmir_thrown_get(void* out_v16);
+
+// ---- Round 5：对象模型/闭包/显式 Env 运行时支持（直译器与 QBE 共用）----
+// 类元数据注册（编译器或生成程序在 main 开头调用）：foff 长度 nfids（全局字段号
+// 索引），mfns 长度 nmids（全局方法号索引，值为 MIR FuncId 或 -1）。
+void qotmir_register_class(int32_t tid, const char* name, int32_t nfields,
+                           int32_t nfids, const int32_t* foff,
+                           int32_t nmids, const int32_t* mfns);
+// 解释器模式钩子：动态调用/方法/协议统一走 MIR 直译器；未设置钩子时（AOT exe）
+// 走 qot_clo_fns[] 里的 QBE 包装函数。
+typedef void (*QotMirInvokeHook)(void* ctx, int32_t fnIndex, void* retV16,
+                                 const void* argsV16, int32_t argc, void* envRaw);
+void qotmir_set_invoke_hook(QotMirInvokeHook hook, void* ctx);
+
+// 根全局 Env 句柄（AOT 入口包装/解释器入口创建；无捕获顶层函数与包装函数共用）。
+void qotmir_root_env_create(void* outV16, int32_t nslots);
+void qotmir_root_env_retain(void* outV16);
+void qotmir_root_env_clear(void);
+
+// QBE 包装函数（QotCloFn ABI）辅助：按目标函数绑定元数据把 raw args 拷成
+// 目标 MIR 形参槽（每个动态实参 retain 一份给 callee）。
+void qotmir_arg_copy_retain(void* outV16, const void* argsV16, int32_t argc,
+                            int32_t idx, int32_t missingKind);
+void qotmir_pack_rest(void* outV16, const void* argsV16, int32_t start,
+                      int32_t argc);
+void qotmir_env_from_raw_retain(void* outV16, void* rawEnv);
 
 #ifdef __cplusplus
 }

@@ -6,6 +6,7 @@
 
 #include "qot/mir_module.h"
 
+#include <unordered_set>
 #include <vector>
 
 namespace qotc {
@@ -14,6 +15,9 @@ namespace {
 constexpr uint32_t kInlineBudgetNodes = 80;
 constexpr uint32_t kInlineBudgetCalls = 57;
 constexpr uint32_t kInlineBudgetParamCalls = 17;
+// 迭代展开调用链的上限与调用体总量上限（防止链式/互递归内联爆炸）。
+constexpr uint32_t kInlineMaxIterations = 8;
+constexpr uint32_t kInlineMaxBodyNodes = 4000;
 
 struct Cost {
     uint32_t nodes = 0;
@@ -45,14 +49,21 @@ Cost costOf(const Body& b) {
     return c;
 }
 
-bool eligible(const FuncDecl& callee, const Body& caller, const Terminator& t) {
+bool eligible(const FuncDecl& callee, const Body& caller, const Terminator& t,
+              const std::unordered_set<uint32_t>& inlined) {
     if (callee.is_builtin || callee.is_extern) return false;
     if (callee.body.func == caller.func) return false;  // 直接自递归不内联
+    if (inlined.count(callee.body.func.value)) return false;  // 同一被调者不重复内联（阻断互递归）
     if (callee.body.phase != caller.phase) return false;
     if (callee.body.blocks.len() == 0) return false;
     if (callee.sig.params.size() != t.operands.n) return false;
     if (t.place.valid() && t.place.has_projections()) return false;
     if (t.unwind.valid()) return false;  // 有 unwind 边的 Call 属于 PostOwnership
+    for (uint32_t k = 0; k < t.operands.n; ++k) {
+        const uint32_t idx = t.operands.off + k;
+        if (idx >= caller.operand_pool.size()) return false;
+        if (caller.operand_pool[idx].has_projections()) return false;
+    }
     const Cost c = costOf(callee.body);
     if (c.hasTry) return false;
     if (c.nodes > kInlineBudgetNodes) return false;
@@ -178,19 +189,28 @@ void inlineCall(Body& body, BlockId callBlock, const Terminator& t, const FuncDe
 
 void pass_inline(PassContext& ctx, Body& body) {
     if (!ctx.module || body.phase != MirPhase::PreOwnership) return;
-    const uint32_t nblk = body.blocks.len();
-    std::vector<uint32_t> calls;
-    for (uint32_t bi = 0; bi < nblk; ++bi) {
-        if (body.blocks[BlockId(bi)].terminator.op == Op::Call)
-            calls.push_back(bi);
-    }
-    // 单趟按块序内联（被调者不含 Call 链扩张，避免迭代爆炸；预算已限制 57）
-    for (uint32_t bi : calls) {
-        const Terminator t = body.blocks[BlockId(bi)].terminator;
-        if (!t.callee.valid() || t.callee.index() >= ctx.module->count()) continue;
-        const FuncDecl& callee = ctx.module->func(t.callee);
-        if (!eligible(callee, body, t)) continue;
-        inlineCall(body, BlockId(bi), t, callee);
+    // 迭代展开调用链：每轮重扫全部 Call，直至不动点或达迭代/体量上限。
+    // 用 inlined 集合禁止同一被调者重复内联（含互递归），无需快照回滚。
+    std::unordered_set<uint32_t> inlined;
+    inlined.insert(body.func.value);
+    for (uint32_t iter = 0; iter < kInlineMaxIterations; ++iter) {
+        const uint32_t nblk = body.blocks.len();
+        bool changed = false;
+        for (uint32_t bi = 0; bi < nblk; ++bi) {
+            const Terminator t = body.blocks[BlockId(bi)].terminator;
+            if (t.op != Op::Call || !t.callee.valid() ||
+                t.callee.index() >= ctx.module->count())
+                continue;
+            const FuncDecl& callee = ctx.module->func(t.callee);
+            if (!eligible(callee, body, t, inlined)) continue;
+            const Cost cc = costOf(callee.body);
+            if (costOf(body).nodes + cc.nodes > kInlineMaxBodyNodes) continue;
+            inlineCall(body, BlockId(bi), t, callee);
+            inlined.insert(callee.body.func.value);
+            changed = true;
+            if (costOf(body).nodes > kInlineMaxBodyNodes) break;
+        }
+        if (!changed) break;
     }
     rebuild_preds(body);
 }

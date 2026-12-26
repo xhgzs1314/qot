@@ -9,7 +9,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -157,6 +159,13 @@ std::string mangleSymbol(uint64_t module_id, const std::string& name) {
     return "__qm_" + hex64(module_id & 0xFFFFFFFFULL) + "_" + name;
 }
 
+std::mutex g_depHashMutex;
+std::unordered_set<uint64_t> g_depIfaceHashes;
+void recordDepInterfaceHash(uint64_t h) {
+    std::lock_guard<std::mutex> lk(g_depHashMutex);
+    g_depIfaceHashes.insert(h);
+}
+
 // 收集模块顶层导出符号（函数 / 常量 / 变量 / 类）。
 std::vector<std::string> collectExports(const Ast& ast, uint32_t root) {
     std::vector<std::string> out;
@@ -237,6 +246,298 @@ void remapStringSlots(Ast& ast, const std::unordered_map<uint32_t, uint32_t>& id
     // 列表池通过 const 引用暴露；由 mergeAst 在插入列表前完成槽改写。
 }
 
+// 模块导出符号的作用域感知改名：只改模块顶层声明名与未被局部/形参遮蔽的引用，
+// 绝不误改与导出同名的形参/局部变量（如 std.qrcode 的 `text` 形参与导出函数）。
+namespace {
+void collectLocalNames(const Ast& ast, const std::vector<Slot>& stmts,
+                       std::unordered_set<std::string>& out) {
+    for (const Slot& st : stmts) {
+        if (st.tag != Slot::Tag::Node) continue;
+        const Node& n = ast.nodeAt(st.idx);
+        switch (n.kind) {
+            case NodeKind::VarDeclaration:
+            case NodeKind::ConstDeclaration:
+            case NodeKind::ArrayDeclaration:
+            case NodeKind::DictDeclaration:
+                if (n.f[0].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[0].idx));
+                break;
+            case NodeKind::TypedVarDeclaration:
+                if (n.f[1].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[1].idx));
+                break;
+            case NodeKind::ForStatement:
+                if (n.f[0].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[0].idx));
+                if (n.f[2].tag == Slot::Tag::List) collectLocalNames(ast, ast.listAt(n.f[2].idx), out);
+                break;
+            case NodeKind::IfStatement:
+                if (n.f[1].tag == Slot::Tag::List) collectLocalNames(ast, ast.listAt(n.f[1].idx), out);
+                if (n.f[2].tag == Slot::Tag::List) {
+                    for (const Slot& es : ast.listAt(n.f[2].idx)) {
+                        if (es.tag != Slot::Tag::Node) continue;
+                        const Node& en = ast.nodeAt(es.idx);
+                        if (en.f[1].tag == Slot::Tag::List)
+                            collectLocalNames(ast, ast.listAt(en.f[1].idx), out);
+                    }
+                }
+                if (n.f[3].tag == Slot::Tag::Node) {
+                    const Node& el = ast.nodeAt(n.f[3].idx);
+                    if (el.kind == NodeKind::ElseClause && el.f[0].tag == Slot::Tag::List)
+                        collectLocalNames(ast, ast.listAt(el.f[0].idx), out);
+                }
+                break;
+            case NodeKind::WhileStatement:
+                if (n.f[1].tag == Slot::Tag::List) collectLocalNames(ast, ast.listAt(n.f[1].idx), out);
+                break;
+            case NodeKind::TryStatement:
+            case NodeKind::TryFinallyStatement:
+                if (n.f[0].tag == Slot::Tag::List) collectLocalNames(ast, ast.listAt(n.f[0].idx), out);
+                if (n.f[1].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[1].idx));
+                if (n.f[2].tag == Slot::Tag::List) collectLocalNames(ast, ast.listAt(n.f[2].idx), out);
+                if (n.kind == NodeKind::TryFinallyStatement && n.f[3].tag == Slot::Tag::List)
+                    collectLocalNames(ast, ast.listAt(n.f[3].idx), out);
+                break;
+            case NodeKind::FuncDeclaration:
+                if (n.f[1].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[1].idx));
+                break;
+            case NodeKind::TypedFuncDeclaration:
+                if (n.f[1].tag == Slot::Tag::Str) out.insert(ast.strAt(n.f[1].idx));
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+struct ExportRenamer {
+    Ast& ast;
+    const std::unordered_map<std::string, std::string>& ren;
+
+    void renSlot(Slot& s, const std::unordered_set<std::string>& shadow) {
+        if (s.tag != Slot::Tag::Str) return;
+        const std::string& name = ast.strAt(s.idx);
+        if (shadow.count(name)) return;
+        auto it = ren.find(name);
+        if (it == ren.end()) return;
+        s.idx = ast.intern(it->second);
+    }
+
+    void walkExpr(uint32_t nodeId, const std::unordered_set<std::string>& shadow) {
+        if (!nodeId || nodeId >= ast.nodeCount()) return;
+        Node& n = ast.nodeAt(nodeId);
+        switch (n.kind) {
+            case NodeKind::Literal:
+            case NodeKind::Annotation:
+                return;
+            case NodeKind::Identifier:
+                renSlot(n.f[0], shadow);
+                return;
+            case NodeKind::Parenthesized:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                return;
+            case NodeKind::BinaryOp:
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                if (n.f[2].tag == Slot::Tag::Node) walkExpr(n.f[2].idx, shadow);
+                return;
+            case NodeKind::UnaryOp:
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::TernaryExpr:
+                for (int k = 0; k < 3; ++k)
+                    if (n.f[k].tag == Slot::Tag::Node) walkExpr(n.f[k].idx, shadow);
+                return;
+            case NodeKind::FunctionCall:
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag == Slot::Tag::List)
+                    for (const Slot& a : ast.listAt(n.f[1].idx))
+                        if (a.tag == Slot::Tag::Node) walkExpr(a.idx, shadow);
+                return;
+            case NodeKind::MethodCall:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                if (n.f[2].tag == Slot::Tag::List)
+                    for (const Slot& a : ast.listAt(n.f[2].idx))
+                        if (a.tag == Slot::Tag::Node) walkExpr(a.idx, shadow);
+                return;
+            case NodeKind::StaticMethodCall:
+                if (n.f[2].tag == Slot::Tag::List)
+                    for (const Slot& a : ast.listAt(n.f[2].idx))
+                        if (a.tag == Slot::Tag::Node) walkExpr(a.idx, shadow);
+                return;
+            case NodeKind::FieldAccess:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                return;
+            case NodeKind::Array:
+            case NodeKind::Dict:
+                if (n.f[0].tag == Slot::Tag::List)
+                    for (const Slot& a : ast.listAt(n.f[0].idx))
+                        if (a.tag == Slot::Tag::Node) walkExpr(a.idx, shadow);
+                return;
+            case NodeKind::DictEntry:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::ArrayIndex:
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::ArrayIndexChain:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::LambdaExpr: {
+                std::unordered_set<std::string> child = shadow;
+                if (n.f[0].tag == Slot::Tag::List)
+                    for (const Slot& p : ast.listAt(n.f[0].idx))
+                        if (p.tag == Slot::Tag::Str) child.insert(ast.strAt(p.idx));
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, child);
+                return;
+            }
+            case NodeKind::FunctionCallStatement:
+            case NodeKind::MethodCallStatement:
+            case NodeKind::StaticMethodCallStatement:
+            case NodeKind::MacroCallStatement:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                return;
+            default:
+                return;
+        }
+    }
+
+    void walkStmt(uint32_t nodeId, const std::unordered_set<std::string>& shadow) {
+        if (!nodeId || nodeId >= ast.nodeCount()) return;
+        Node& n = ast.nodeAt(nodeId);
+        auto walkBlock = [&](const Slot& listSlot, const std::unordered_set<std::string>& sh) {
+            if (listSlot.tag != Slot::Tag::List) return;
+            for (const Slot& st : ast.listAt(listSlot.idx))
+                if (st.tag == Slot::Tag::Node) walkStmt(st.idx, sh);
+        };
+        switch (n.kind) {
+            case NodeKind::Annotation:
+                return;
+            case NodeKind::VarDeclaration:
+            case NodeKind::ConstDeclaration:
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::ArrayDeclaration:
+            case NodeKind::DictDeclaration:
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag == Slot::Tag::List)
+                    for (const Slot& a : ast.listAt(n.f[1].idx))
+                        if (a.tag == Slot::Tag::Node) walkExpr(a.idx, shadow);
+                return;
+            case NodeKind::TypedVarDeclaration:
+                renSlot(n.f[1], shadow);
+                if (n.f[2].tag == Slot::Tag::Node) walkExpr(n.f[2].idx, shadow);
+                return;
+            case NodeKind::Assignment:
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::FunctionCallStatement:
+            case NodeKind::MethodCallStatement:
+            case NodeKind::StaticMethodCallStatement:
+            case NodeKind::MacroCallStatement:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                return;
+            case NodeKind::ArrayAssignment:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                return;
+            case NodeKind::FieldAssignment:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                if (n.f[2].tag == Slot::Tag::Node) walkExpr(n.f[2].idx, shadow);
+                return;
+            case NodeKind::ReturnStatement:
+            case NodeKind::ThrowStatement:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                return;
+            case NodeKind::IfStatement:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                walkBlock(n.f[1], shadow);
+                if (n.f[2].tag == Slot::Tag::List) {
+                    for (const Slot& es : ast.listAt(n.f[2].idx)) {
+                        if (es.tag != Slot::Tag::Node) continue;
+                        Node& en = ast.nodeAt(es.idx);
+                        if (en.f[0].tag == Slot::Tag::Node) walkExpr(en.f[0].idx, shadow);
+                        walkBlock(en.f[1], shadow);
+                    }
+                }
+                if (n.f[3].tag == Slot::Tag::Node) {
+                    Node& el = ast.nodeAt(n.f[3].idx);
+                    if (el.kind == NodeKind::ElseClause) walkBlock(el.f[0], shadow);
+                }
+                return;
+            case NodeKind::WhileStatement:
+                if (n.f[0].tag == Slot::Tag::Node) walkExpr(n.f[0].idx, shadow);
+                walkBlock(n.f[1], shadow);
+                return;
+            case NodeKind::ForStatement:
+                if (n.f[1].tag == Slot::Tag::Node) walkExpr(n.f[1].idx, shadow);
+                walkBlock(n.f[2], shadow);
+                return;
+            case NodeKind::TryStatement:
+            case NodeKind::TryFinallyStatement:
+                walkBlock(n.f[0], shadow);
+                walkBlock(n.f[2], shadow);
+                if (n.kind == NodeKind::TryFinallyStatement) walkBlock(n.f[3], shadow);
+                return;
+            case NodeKind::FuncDeclaration:
+            case NodeKind::TypedFuncDeclaration: {
+                renSlot(n.f[1], shadow);
+                std::unordered_set<std::string> child = shadow;
+                const Slot& params = (n.kind == NodeKind::TypedFuncDeclaration) ? n.f[3] : n.f[2];
+                if (params.tag == Slot::Tag::List)
+                    for (const Slot& p : ast.listAt(params.idx))
+                        if (p.tag == Slot::Tag::Str) child.insert(ast.strAt(p.idx));
+                const Slot& body = (n.kind == NodeKind::TypedFuncDeclaration) ? n.f[5] : n.f[3];
+                if (body.tag == Slot::Tag::List) {
+                    collectLocalNames(ast, ast.listAt(body.idx), child);
+                    for (const Slot& st : ast.listAt(body.idx))
+                        if (st.tag == Slot::Tag::Node) walkStmt(st.idx, child);
+                }
+                return;
+            }
+            case NodeKind::ClassDeclaration: {
+                renSlot(n.f[0], shadow);
+                if (n.f[1].tag != Slot::Tag::List) return;
+                for (const Slot& ms : ast.listAt(n.f[1].idx)) {
+                    if (ms.tag != Slot::Tag::Node) continue;
+                    Node& m = ast.nodeAt(ms.idx);
+                    if (m.kind == NodeKind::Field) {
+                        if (m.f[1].tag == Slot::Tag::Node) walkExpr(m.f[1].idx, shadow);
+                    } else if (m.kind == NodeKind::Method) {
+                        std::unordered_set<std::string> child = shadow;
+                        if (m.f[2].tag == Slot::Tag::List)
+                            for (const Slot& p : ast.listAt(m.f[2].idx))
+                                if (p.tag == Slot::Tag::Str) child.insert(ast.strAt(p.idx));
+                        const Slot& body = m.f[3];
+                        if (body.tag == Slot::Tag::List) {
+                            collectLocalNames(ast, ast.listAt(body.idx), child);
+                            for (const Slot& st : ast.listAt(body.idx))
+                                if (st.tag == Slot::Tag::Node) walkStmt(st.idx, child);
+                        }
+                    }
+                }
+                return;
+            }
+            default:
+                return;
+        }
+    }
+};
+}  // namespace
+
+void renameModuleExportsScopeAware(Ast& ast, uint32_t root,
+                                   const std::unordered_map<std::string, std::string>& ren) {
+    if (ren.empty()) return;
+    if (root >= ast.nodeCount()) return;
+    ExportRenamer rr{ast, ren};
+    Node& rn = ast.nodeAt(root);
+    if (rn.f[0].tag != Slot::Tag::List) return;
+    std::unordered_set<std::string> shadow;
+    for (const Slot& st : ast.listAt(rn.f[0].idx))
+        if (st.tag == Slot::Tag::Node) rr.walkStmt(st.idx, shadow);
+}
+
 // 把 src 的 AST 池并入 dst，返回各池的偏移；src 的 Str 槽按 strRemap 重映射。
 struct PoolOffsets { uint32_t nodes, lists, strings; };
 
@@ -277,47 +578,77 @@ PoolOffsets mergeAst(Ast& dst, const Ast& src,
     return off;
 }
 
+struct ModRec {
+    Ast ast;
+    uint32_t root = 0;
+    std::string abs;
+    std::string stemName;
+    uint64_t module_id = 0;
+    uint64_t interface_hash = 0;
+    std::vector<std::string> exports;
+    std::vector<std::pair<std::string, int>> reqs;  // raw require 名 -> 依赖模块下标
+};
+
 struct Loader {
     std::string mainPath;
-    std::unordered_map<std::string, std::string> globalMangle;  // "stem##sym" -> mangled
-    std::vector<std::string> stack;
-    std::vector<uint64_t> depChain;
     QmodError* err = nullptr;
+    std::vector<std::string> stack;
+    std::vector<ModRec> mods;
+    std::unordered_map<std::string, int> pathIndex;
 
     bool fail(const std::string& msg) {
         if (err) err->message = msg;
         return false;
     }
 
-    bool loadModule(const std::string& rawName, const std::string& currentFile,
-                    QmodData* outData, Ast* outAst, uint32_t* outRoot) {
+    // 递归加载模块（依赖先加载），返回 mods 下标；-1 = 失败。
+    int loadRec(const std::string& rawName, const std::string& currentFile) {
         const std::string resolved = qmodResolvePath(rawName, currentFile);
-        if (resolved.empty()) return fail("require 目标不存在: " + rawName + "（来自 " + currentFile + "）");
+        if (resolved.empty()) {
+            fail("require 目标不存在: " + rawName + "（来自 " + currentFile + "）");
+            return -1;
+        }
         const std::string abs = absolutePath(resolved);
+        {
+            auto pi = pathIndex.find(abs);
+            if (pi != pathIndex.end()) return pi->second;
+        }
         for (const std::string& s : stack) {
-            if (s == abs) return fail("循环依赖: " + abs);
+            if (s == abs) {
+                fail("循环依赖: " + abs);
+                return -1;
+            }
         }
         const std::string srcText = readFile(abs);
-        if (srcText.empty()) return fail("require 目标为空或不可读: " + abs);
+        if (srcText.empty()) {
+            fail("require 目标为空或不可读: " + abs);
+            return -1;
+        }
         const uint64_t srcHash = qmodHashBytes(srcText.data(), srcText.size());
         const uint64_t moduleId = qmodHashString(abs);
 
-        // 先解析该模块源码以获取其 require 依赖（仅内存，不落盘文本拼接）。
         SourceFile sf;
-        if (!sf.load(abs, nullptr)) return fail("无法读取模块: " + abs);
+        if (!sf.load(abs, nullptr)) {
+            fail("无法读取模块: " + abs);
+            return -1;
+        }
         Ast raw;
         Parser parser(sf, &raw);
         uint32_t rawRoot = 0;
         try {
             rawRoot = parser.parseProgram();
         } catch (const std::exception& e) {
-            return fail("模块解析失败 " + abs + ": " + e.what());
+            fail("模块解析失败 " + abs + ": " + e.what());
+            return -1;
         }
-        if (rawRoot >= raw.nodeCount() || raw.nodeAt(rawRoot).f[0].tag != Slot::Tag::List)
-            return fail("模块 AST 格式错误: " + abs);
+        if (rawRoot >= raw.nodeCount() || raw.nodeAt(rawRoot).f[0].tag != Slot::Tag::List) {
+            fail("模块 AST 格式错误: " + abs);
+            return -1;
+        }
 
         stack.push_back(abs);
-        std::vector<uint64_t> savedDepChain = depChain;
+        std::vector<std::string> depRawNames;
+        std::vector<int> depIdx;
         std::vector<uint64_t> depHashes;
         bool ok = true;
         for (const Slot& st : raw.listAt(raw.nodeAt(rawRoot).f[0].idx)) {
@@ -325,30 +656,25 @@ struct Loader {
             const Node& n = raw.nodeAt(st.idx);
             if (n.kind == NodeKind::RequireStatement && n.f[0].tag == Slot::Tag::Str) {
                 const std::string req = raw.strAt(n.f[0].idx);
-                QmodData depData;
-                Ast depAst;
-                uint32_t depRoot = 0;
-                if (!loadModule(req, abs, &depData, &depAst, &depRoot)) {
-                    ok = false; break;
+                const int di = loadRec(req, abs);
+                if (di < 0) {
+                    ok = false;
+                    break;
                 }
-                depHashes.push_back(depData.interface_hash);
-                depChain.push_back(depData.interface_hash);
+                depRawNames.push_back(req);
+                depIdx.push_back(di);
+                depHashes.push_back(mods[static_cast<size_t>(di)].interface_hash);
             }
         }
         stack.pop_back();
-        depChain = savedDepChain;
-        if (!ok) return false;
+        if (!ok) return -1;
 
-        // 两级哈希缓存：模块级键 = 源码哈希 + 依赖接口哈希 + 编译器指纹 + flags
         const std::string key = qmodModuleKey(hex64(srcHash), depHashes, kCompilerFingerprint);
         const std::string cachePath = qmodCacheRoot() + "/qmod/" + key + ".qmod";
-
         QmodData data;
-        if (!qmodRead(cachePath, &data, nullptr) ||
-            data.source_hash != srcHash || data.format_ver != kFormatVer ||
-            data.compiler_fingerprint != kCompilerFingerprint ||
+        if (!qmodRead(cachePath, &data, nullptr) || data.source_hash != srcHash ||
+            data.format_ver != kFormatVer || data.compiler_fingerprint != kCompilerFingerprint ||
             data.dep_hashes != depHashes) {
-            // 缓存未命中：从本次解析的 AST 构建 .qmod
             data = QmodData{};
             data.format_ver = kFormatVer;
             data.compiler_fingerprint = kCompilerFingerprint;
@@ -363,39 +689,31 @@ struct Loader {
             data.ast_root = rawRoot;
             data.ast_bytes = qmodSerializeAst(raw, rawRoot);
             QmodError we;
-            if (!qmodWrite(cachePath, data, &we))
-                return fail("写入 .qmod 缓存失败: " + we.message);
+            if (!qmodWrite(cachePath, data, &we)) {
+                fail("写入 .qmod 缓存失败: " + we.message);
+                return -1;
+            }
         }
 
-        // 登记导出名 mangle 映射（供主文件与其它模块改写 mod##sym）
-        const std::string modStem = stem(abs);
-        for (const auto& e : data.exports) {
-            const std::string mangled = mangleSymbol(data.module_id, e);
-            data.mangled_syms.push_back(mangled);
-            globalMangle[modStem + "##" + e] = mangled;
+        recordDepInterfaceHash(data.interface_hash);
+
+        ModRec rec;
+        rec.abs = abs;
+        rec.stemName = stem(abs);
+        rec.module_id = data.module_id;
+        rec.interface_hash = data.interface_hash;
+        rec.exports = data.exports;
+        QmodError de;
+        if (!qmodDeserializeAst(data.ast_bytes, rec.ast, &rec.root, &de)) {
+            fail(de.message.empty() ? "反序列化 .qmod 失败: " + abs : de.message);
+            return -1;
         }
-        if (!qmodDeserializeAst(data.ast_bytes, *outAst, outRoot, err)) return false;
-        // 模块自身 AST 的导出定义改名为 mangle 名（模块内部引用同步生效）
-        std::unordered_map<uint32_t, uint32_t> idmap;
-        const size_t nstr = outAst->stringCount();
-        std::unordered_map<std::string, std::string> selfRename;
-        for (const auto& e : data.exports)
-            selfRename[e] = mangleSymbol(data.module_id, e);
-        for (size_t i = 0; i < nstr; ++i) {
-            const std::string& s = outAst->strAt((uint32_t)i);
-            std::string repl = s;
-            auto git = globalMangle.find(s);
-            if (git != globalMangle.end()) repl = git->second;
-            else {
-                auto sit = selfRename.find(s);
-                if (sit != selfRename.end()) repl = sit->second;
-            }
-            idmap[(uint32_t)i] = (repl == s) ? (uint32_t)i : outAst->intern(repl);
-        }
-        (void)modStem;
-        remapStringSlots(*outAst, idmap);
-        *outData = data;
-        return true;
+        for (size_t k = 0; k < depIdx.size(); ++k)
+            rec.reqs.emplace_back(depRawNames[k], depIdx[k]);
+        const int idx = static_cast<int>(mods.size());
+        mods.push_back(std::move(rec));
+        pathIndex[abs] = idx;
+        return idx;
     }
 };
 
@@ -584,6 +902,18 @@ uint64_t qmodFuncKey(uint64_t func_mir_hash, uint64_t dep_interface_hash) {
     return qmodHashBytes(&func_mir_hash, sizeof(func_mir_hash)) ^ (dep_interface_hash * 1099511628211ULL);
 }
 
+uint64_t qmodDepInterfaceHash() {
+    std::vector<uint64_t> sorted;
+    {
+        std::lock_guard<std::mutex> lk(g_depHashMutex);
+        sorted.assign(g_depIfaceHashes.begin(), g_depIfaceHashes.end());
+    }
+    std::sort(sorted.begin(), sorted.end());
+    uint64_t h = 14695981039346656037ULL;
+    for (uint64_t x : sorted) h = (h ^ x) * 1099511628211ULL;
+    return h;
+}
+
 bool qmodLoadAndMerge(const std::string& mainPath, Ast& ast, uint32_t* root, QmodError* err) {
     Loader ld;
     ld.mainPath = mainPath;
@@ -592,91 +922,104 @@ bool qmodLoadAndMerge(const std::string& mainPath, Ast& ast, uint32_t* root, Qmo
     if (mainRoot >= ast.nodeCount() || ast.nodeAt(mainRoot).f[0].tag != Slot::Tag::List)
         return ld.fail("主 AST 根节点非法");
 
-    // 1) 先扫描主 AST 的全部 require 并加载为 .qmod，收集全局 mangle 映射
-    struct ReqEntry { std::string name; uint32_t idx; };
-    std::vector<ReqEntry> reqs;
-    for (const Slot& st : ast.listAt(ast.nodeAt(mainRoot).f[0].idx)) {
+    // 1) 扫描主 AST 的顶层 require，递归加载全部 .qmod（依赖先入表）
+    std::vector<Slot> mainList = ast.listAt(ast.nodeAt(mainRoot).f[0].idx);
+    std::vector<std::pair<std::string, int>> mainReqs;
+    for (const Slot& st : mainList) {
         if (st.tag != Slot::Tag::Node) continue;
         const Node& n = ast.nodeAt(st.idx);
-        if (n.kind == NodeKind::RequireStatement && n.f[0].tag == Slot::Tag::Str)
-            reqs.push_back({ast.strAt(n.f[0].idx), st.idx});
+        if (n.kind != NodeKind::RequireStatement || n.f[0].tag != Slot::Tag::Str) continue;
+        const std::string raw = ast.strAt(n.f[0].idx);
+        int di = -1;
+        for (const auto& pr : mainReqs)
+            if (pr.first == raw) di = pr.second;
+        if (di < 0) {
+            di = ld.loadRec(raw, mainPath);
+            if (di < 0) return false;
+            mainReqs.emplace_back(raw, di);
+        }
     }
-    struct Loaded {
-        Ast ast;
-        uint32_t root = 0;
-        std::vector<std::string> topStmts;  // 槽位（节点 id 属 loaded.ast）
+
+    // 2) 全局 mangle 表：所有模块导出 stem##sym -> __qm_<id>_sym
+    std::unordered_map<std::string, std::string> globalMangle;
+    for (const ModRec& rec : ld.mods) {
+        for (const std::string& e : rec.exports)
+            globalMangle[rec.stemName + "##" + e] = mangleSymbol(rec.module_id, e);
+    }
+    auto applyGlobalMangle = [&](Ast& a) {
+        const uint32_t nstr = (uint32_t)a.stringCount();
+        std::unordered_map<uint32_t, uint32_t> idmap;
+        for (uint32_t i = 0; i < nstr; ++i) {
+            const std::string& s = a.strAt(i);
+            auto git = globalMangle.find(s);
+            idmap[i] = (git == globalMangle.end()) ? i : a.intern(git->second);
+        }
+        remapStringSlots(a, idmap);
+        rewriteStaticCalls(a, globalMangle);
     };
-    std::vector<Loaded> loaded;
-    for (const auto& rq : reqs) {
-        QmodData data;
-        Loaded ldMod;
-        uint32_t depRoot = 0;
-        if (!ld.loadModule(rq.name, mainPath, &data, &ldMod.ast, &depRoot))
-            return false;
-        ldMod.root = depRoot;
-        loaded.push_back(std::move(ldMod));
+    for (ModRec& rec : ld.mods) {
+        applyGlobalMangle(rec.ast);
+        std::unordered_map<std::string, std::string> selfRename;
+        for (const std::string& e : rec.exports)
+            selfRename[e] = mangleSymbol(rec.module_id, e);
+        renameModuleExportsScopeAware(rec.ast, rec.root, selfRename);
     }
+    applyGlobalMangle(ast);
 
-    // 2) 主 AST 所有字符串槽按 globalMangle 改写（mod##sym -> __qm_...）
-    {
-        const size_t nstr = ast.stringCount();
-        std::unordered_map<uint32_t, uint32_t> idmap;
-        for (size_t i = 0; i < nstr; ++i) {
-            auto it = ld.globalMangle.find(ast.strAt((uint32_t)i));
-            idmap[(uint32_t)i] = (it == ld.globalMangle.end())
-                                     ? (uint32_t)i : ast.intern(it->second);
+    // 3) 按 require 位置深度优先展开：依赖语句先于引用它的模块语句，保持源序
+    std::vector<Slot> out;
+    std::vector<uint8_t> emitted(ld.mods.size(), 0);
+    std::function<bool(int)> emitRec = [&](int idx) -> bool {
+        if (emitted[static_cast<size_t>(idx)]) return true;
+        emitted[static_cast<size_t>(idx)] = 1;
+        const ModRec& rec = ld.mods[static_cast<size_t>(idx)];
+        PoolOffsets off = mergeAst(ast, rec.ast);
+        const Node& rr = rec.ast.nodeAt(rec.root);
+        if (rr.f[0].tag != Slot::Tag::List) return true;
+        for (const Slot& s : rec.ast.listAt(rr.f[0].idx)) {
+            if (s.tag == Slot::Tag::Node) {
+                const Node& sn = rec.ast.nodeAt(s.idx);
+                if (sn.kind == NodeKind::RequireStatement && sn.f[0].tag == Slot::Tag::Str) {
+                    const std::string raw = rec.ast.strAt(sn.f[0].idx);
+                    int dep = -1;
+                    for (const auto& pr : rec.reqs)
+                        if (pr.first == raw) {
+                            dep = pr.second;
+                            break;
+                        }
+                    if (dep < 0) {
+                        const std::string abs = absolutePath(qmodResolvePath(raw, rec.abs));
+                        auto pi = ld.pathIndex.find(abs);
+                        if (pi != ld.pathIndex.end()) dep = pi->second;
+                    }
+                    if (dep >= 0 && !emitRec(dep)) return false;
+                    continue;
+                }
+            }
+            Slot ms = s;
+            if (ms.tag == Slot::Tag::Node) ms.idx += off.nodes;
+            else if (ms.tag == Slot::Tag::List) ms.idx += off.lists;
+            else if (ms.tag == Slot::Tag::Str) ms.idx += off.strings;
+            out.push_back(ms);
         }
-        remapStringSlots(ast, idmap);
-        rewriteStaticCalls(ast, ld.globalMangle);
-        if (std::getenv("QOT_QMOD_DEBUG")) {
-            for (uint32_t ni = 0; ni < (uint32_t)ast.nodeCount(); ++ni) {
-                const Node& n = ast.nodeAt(ni);
-                if (n.kind == NodeKind::StaticMethodCall)
-                    std::fprintf(stderr, "[qmod] static call f0tag=%d f1tag=%d\n",
-                                 (int)n.f[0].tag, (int)n.f[1].tag);
+        return true;
+    };
+    for (const Slot& st : mainList) {
+        if (st.tag == Slot::Tag::Node) {
+            const Node& sn = ast.nodeAt(st.idx);
+            if (sn.kind == NodeKind::RequireStatement && sn.f[0].tag == Slot::Tag::Str) {
+                const std::string raw = ast.strAt(sn.f[0].idx);
+                for (const auto& pr : mainReqs)
+                    if (pr.first == raw) {
+                        if (!emitRec(pr.second)) return false;
+                        break;
+                    }
+                continue;
             }
         }
+        out.push_back(st);
     }
-
-    // 3) 合并各 .qmod 的顶层语句到主 Start（分别带自己的字符串 mangle 偏移）
-    std::vector<Slot> merged;
-    for (const Slot& st : ast.listAt(ast.nodeAt(mainRoot).f[0].idx)) {
-        if (st.tag == Slot::Tag::Node && ast.nodeAt(st.idx).kind == NodeKind::RequireStatement)
-            continue;
-        merged.push_back(st);
-    }
-    for (auto& lm : loaded) {
-        // 模块 AST 内字符串槽先用 globalMangle 重映射
-        std::unordered_map<uint32_t, uint32_t> idmap;
-        for (uint32_t i = 0; i < (uint32_t)lm.ast.stringCount(); ++i) {
-            auto it = ld.globalMangle.find(lm.ast.strAt(i));
-            idmap[i] = (it == ld.globalMangle.end()) ? i : lm.ast.intern(it->second);
-        }
-        remapStringSlots(lm.ast, idmap);
-        rewriteStaticCalls(lm.ast, ld.globalMangle);
-        PoolOffsets off = mergeAst(ast, lm.ast);
-        const Node& mroot = lm.ast.nodeAt(lm.root);
-        if (mroot.f[0].tag == Slot::Tag::List) {
-            for (const Slot& s : lm.ast.listAt(mroot.f[0].idx)) {
-                Slot ms = s;
-                if (ms.tag == Slot::Tag::Node) ms.idx += off.nodes;
-                merged.push_back(ms);
-            }
-        }
-    }
-    const uint32_t newList = ast.list(std::move(merged));
-    ast.set(mainRoot, 0, Slot::ofList(newList));
-    if (std::getenv("QOT_QMOD_DEBUG")) {
-        for (const Slot& st : ast.listAt(newList)) {
-            if (st.tag != Slot::Tag::Node) continue;
-            const Node& n = ast.nodeAt(st.idx);
-            std::fprintf(stderr, "[qmod] kind=%s", kindName(n.kind));
-            for (int k = 0; k < 2 && k < (int)n.nfields; ++k)
-                if (n.f[k].tag == Slot::Tag::Str)
-                    std::fprintf(stderr, " f%d='%s'", k, ast.strAt(n.f[k].idx).c_str());
-            std::fprintf(stderr, "\n");
-        }
-    }
+    ast.set(mainRoot, 0, Slot::ofList(ast.list(std::move(out))));
     return true;
 }
 

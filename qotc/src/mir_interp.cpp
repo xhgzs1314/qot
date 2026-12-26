@@ -1,9 +1,13 @@
 #include "qot/mir_interp.h"
+#include "qot/mir_heap.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
+
+extern "C" void qotrt_init_limits();
 
 namespace qotc {
 namespace {
@@ -27,6 +31,56 @@ struct MirThrown {
     QotMirV16 val{};
 };
 
+// 与运行时逐位一致的数组/闭包布局（只读遍历与排序重排用）。
+struct QArrView {
+    int32_t len;
+    int32_t cap;
+    QotMirV16* a;
+};
+struct QClosureView {
+    int32_t fn;
+    int32_t pad;
+    void* env;
+};
+inline uint8_t vtag(const QotMirV16& v) { return v.bytes[0]; }
+inline void* vptr(const QotMirV16& v) {
+    void* p = nullptr;
+    std::memcpy(&p, v.bytes + 8, sizeof(p));
+    return p;
+}
+inline void setTag(QotMirV16& v, uint8_t t) {
+    std::memset(v.bytes, 0, sizeof(v.bytes));
+    v.bytes[0] = t;
+}
+inline void setPtrVal(QotMirV16& v, uint8_t t, void* p) {
+    std::memset(v.bytes, 0, sizeof(v.bytes));
+    v.bytes[0] = t;
+    std::memcpy(v.bytes + 8, &p, sizeof(p));
+}
+inline QotMirV16 ownedCopyV16(const QotMirV16& src) {
+    QotMirV16 r = src;
+    if (vtag(r) >= QMIR_VT_STR && vtag(r) <= QMIR_VT_OBJ) {
+        if (qotmir_heap_is_managed(&r)) qotmir_retain(&r);
+        else qotmir_heap_adopt(&r);
+    }
+    return r;
+}
+inline double numericOf(const QotMirV16& v, bool* ok) {
+    *ok = true;
+    if (vtag(v) == QMIR_VT_INT) {
+        long long i = 0;
+        std::memcpy(&i, v.bytes + 8, 8);
+        return static_cast<double>(i);
+    }
+    if (vtag(v) == QMIR_VT_NUM || vtag(v) == QMIR_VT_BOOL) {
+        double d = 0;
+        std::memcpy(&d, v.bytes + 8, 8);
+        return d;
+    }
+    *ok = false;
+    return 0.0;
+}
+
 const char* kindName(Ty t) { return t ? ty_kind_name(t->kind) : "null"; }
 
 bool is_any(Ty t) { return t && (t->kind == TyKind::Any || t->kind == TyKind::Top); }
@@ -41,11 +95,13 @@ bool is_int(Ty t) { return is_i32(t) || is_u32(t) || is_i64(t) || is_u64(t); }
 bool is_float(Ty t) { return is_f32(t) || is_f64(t); }
 
 int64_t readInt(const Val& v, Ty t) {
+    if (is_bool(t)) return v.b ? 1 : 0;
     if (is_u32(t)) return static_cast<int64_t>(static_cast<uint32_t>(v.u));
     if (is_u64(t)) return static_cast<int64_t>(v.u);
     return v.i;
 }
 uint64_t readUInt(const Val& v, Ty t) {
+    if (is_bool(t)) return v.b ? 1 : 0;
     if (is_u32(t)) return static_cast<uint32_t>(v.u);
     if (is_u64(t)) return v.u;
     return static_cast<uint64_t>(v.i);
@@ -67,11 +123,15 @@ class Interp {
 public:
     Interp(MirModule& module, const MirInterpOptions& opts) : mod_(module), opts_(opts) {}
 
-    MirInterpResult run(FuncId entry) {
+    MirInterpResult run(FuncId entry, const QotMirV16& genvV) {
         try {
             const FuncDecl& fd = mod_.func(entry);
             Frame fr;
             initFrame(fr, fd, nullptr);
+            if (fr.locals.size() >= 3) {
+                fr.locals[1].any = genvV;  // main 隐藏 genv 形参
+                setTag(fr.locals[2].any, QMIR_VT_NULL);
+            }
             execute(fr, fd.body);
         } catch (const RuntimeError& e) {
             MirInterpResult r;
@@ -84,6 +144,67 @@ public:
             qotmir_throw(&e.val);
         }
         return {};
+    }
+
+    void invokeHook(int32_t fnIndex, void* retV16, const void* argsV16, int32_t argc,
+                    void* envRaw) {
+        QotMirV16* out = static_cast<QotMirV16*>(retV16);
+        if (out) setTag(*out, QMIR_VT_NULL);
+        if (fnIndex < 0 || static_cast<uint32_t>(fnIndex) >= mod_.count()) return;
+        const FuncDecl& fd = mod_.func(FuncId(static_cast<uint32_t>(fnIndex)));
+        if (fd.is_builtin || fd.is_extern) return;
+        const uint32_t nUser = fd.user_params;
+        const QotMirV16* src = static_cast<const QotMirV16*>(argsV16);
+        auto rawArg = [&](int32_t i, QotMirV16* dst) {
+            if (src && i >= 0 && i < argc) {
+                *dst = ownedCopyV16(src[i]);
+            } else {
+                setTag(*dst, QMIR_VT_NONE);
+            }
+        };
+        std::vector<QotMirV16> bound(nUser);
+        const bool sugar = fd.param_required >= 0 || fd.param_rest_idx >= 0;
+        if (sugar) {
+            const int32_t nFixed = fd.param_rest_idx >= 0 ? fd.param_rest_idx
+                                                          : static_cast<int32_t>(nUser);
+            const int32_t required = fd.param_required >= 0 ? fd.param_required : 0;
+            for (int32_t i = 0; i < nFixed && i < static_cast<int32_t>(nUser); ++i) {
+                if (src && i < argc) {
+                    bound[static_cast<size_t>(i)] = ownedCopyV16(src[i]);
+                } else if (i >= required) {
+                    setTag(bound[static_cast<size_t>(i)], QMIR_VT_NULL);
+                } else {
+                    setTag(bound[static_cast<size_t>(i)], QMIR_VT_NONE);
+                }
+            }
+            if (fd.param_rest_idx >= 0 &&
+                static_cast<size_t>(fd.param_rest_idx) < bound.size()) {
+                QotMirV16 arr;
+                qotmir_pack_rest(&arr, argsV16, fd.param_rest_idx, argc);
+                bound[static_cast<size_t>(fd.param_rest_idx)] = arr;
+            }
+        } else {
+            for (uint32_t i = 0; i < nUser; ++i) rawArg(static_cast<int32_t>(i), &bound[i]);
+        }
+        QotMirV16 genvV;
+        qotmir_root_env_retain(&genvV);
+        QotMirV16 cenvV;
+        qotmir_env_from_raw_retain(&cenvV, envRaw);
+        Frame child;
+        initFrame(child, fd, nullptr);
+        for (uint32_t i = 0; i < nUser; ++i) child.locals[1 + i].any = bound[i];
+        if (child.locals.size() >= nUser + 3) {
+            child.locals[1 + nUser].any = genvV;
+            child.locals[2 + nUser].any = cenvV;
+        }
+        if (depth_ + 1 > opts_.max_depth) fail("递归深度超限（动态调用）");
+        depth_++;
+        struct DepthGuard {
+            uint32_t& d;
+            ~DepthGuard() { --d; }
+        } dg{depth_};
+        execute(child, fd.body);
+        if (out) *out = child.locals[0].any;
     }
 
 private:
@@ -536,8 +657,16 @@ private:
                 result = convertCast(av, aTy, dstTy, rv.un_op);
                 break;
             }
+            case Op::Guard: {
+                const Ty aTy = placeType(body, rv.a);
+                if (!rv.a.valid() || !is_any(aTy)) fail("Guard 源必须是 Any 槽");
+                const Val av = placeValue(fr, body, rv.a);
+                result.b = qotmir_guard_tag(&av.any, rv.un_op) ? 1 : 0;
+                break;
+            }
             case Op::Thrown: {
                 result.any = thrown_;
+                qotmir_retain(&result.any);  // 产出新的 Owned 引用
                 break;
             }
             default:
@@ -589,8 +718,16 @@ private:
             if (callee.builtin_id == QMIR_BI_BY_NAME) {
                 const std::string nm = callee.name.rfind("builtin:", 0) == 0
                                            ? callee.name.substr(8) : callee.name;
-                qotmir_builtin_by_name(nm.c_str(), &out, argc ? raw.data() : nullptr,
-                                       static_cast<int>(argc));
+                if (nm == "arr_map" || nm == "arr_filter" || nm == "arr_reduce" ||
+                    nm == "arr_sort_by") {
+                    callClosureBuiltin(nm, raw, &out);
+                } else if (nm == "args_get") {
+                    // mirrun 无用户实参（与旧 `qotc run` 口径一致）；避免宿主命令行混入
+                    qotmir_heap_arr(&out, 0);
+                } else {
+                    qotmir_builtin_by_name(nm.c_str(), &out, argc ? raw.data() : nullptr,
+                                           static_cast<int>(argc));
+                }
             } else {
                 qotmir_builtin(callee.builtin_id, &out, argc ? raw.data() : nullptr,
                                static_cast<int>(argc));
@@ -621,6 +758,135 @@ private:
         execute(child, cbody);
         depth_--;
         return child.locals[0];
+    }
+
+    // 通过运行时钩子调用一个闭包值（fnIndex/env 来自 QClosure）。
+    void callClosureValue(const QotMirV16& clo, const QotMirV16* callArgs, int32_t argc,
+                          QotMirV16* out) {
+        if (vtag(clo) != QMIR_VT_CLOSURE || !vptr(clo))
+            fail("调用非闭包值");
+        const QClosureView* c = static_cast<const QClosureView*>(vptr(clo));
+        QotMirV16 nullv;
+        setTag(nullv, QMIR_VT_NULL);
+        if (out) *out = nullv;
+        if (depth_ + 1 > opts_.max_depth) fail("递归深度超限（闭包/方法回调）");
+        invokeHook(c->fn, out, callArgs, argc, c->env);
+    }
+
+    void releaseV(QotMirV16* v) {
+        if (!v) return;
+        if (vtag(*v) >= QMIR_VT_STR && vtag(*v) <= QMIR_VT_OBJ && qotmir_heap_is_managed(v))
+            qotmir_release(v);
+        setTag(*v, QMIR_VT_NONE);
+    }
+
+    // 解释器模式下带闭包回调的 4 个数组内建（QBE 侧走 qotrt_* → qot_clo_fns 包装）。
+    void callClosureBuiltin(const std::string& name, const std::vector<QotMirV16>& args,
+                            QotMirV16* out) {
+        auto arrOf = [&](const QotMirV16& v) -> QArrView* {
+            if (vtag(v) != QMIR_VT_ARR || !vptr(v)) return nullptr;
+            return static_cast<QArrView*>(vptr(v));
+        };
+        auto setNum = [&](QotMirV16* v, double d) {
+            setTag(*v, QMIR_VT_NUM);
+            std::memcpy(v->bytes + 8, &d, 8);
+        };
+        auto setBool = [&](QotMirV16* v, bool b) {
+            setTag(*v, QMIR_VT_BOOL);
+            double d = b ? 1.0 : 0.0;
+            std::memcpy(v->bytes + 8, &d, 8);
+        };
+        auto setNull = [&](QotMirV16* v) { setTag(*v, QMIR_VT_NULL); };
+        QArrView* a = args.size() >= 1 ? arrOf(args[0]) : nullptr;
+        if (name == "arr_map") {
+            if (!a || args.size() < 2) { setNull(out); return; }
+            QotMirV16 res;
+            qotmir_heap_arr(&res, a->len);
+            for (int32_t i = 0; i < a->len; ++i) {
+                QotMirV16 elem = a->a[i];
+                QotMirV16 r;
+                callClosureValue(args[1], &elem, 1, &r);
+                qotmir_heap_arr_set(&res, i, &r);  // r 所有权转入结果数组
+            }
+            *out = res;
+            return;
+        }
+        if (name == "arr_filter") {
+            if (!a || args.size() < 2) { setNull(out); return; }
+            QotMirV16 res;
+            qotmir_heap_arr(&res, a->len);
+            int32_t j = 0;
+            for (int32_t i = 0; i < a->len; ++i) {
+                QotMirV16 elem = a->a[i];
+                QotMirV16 keep;
+                callClosureValue(args[1], &elem, 1, &keep);
+                const bool t = qotmir_truthy(&keep) != 0;
+                releaseV(&keep);
+                if (t) {
+                    QotMirV16 cp = ownedCopyV16(elem);
+                    qotmir_heap_arr_set(&res, j++, &cp);
+                }
+            }
+            *out = res;
+            return;
+        }
+        if (name == "arr_reduce") {
+            if (!a || args.size() < 3) { setNull(out); return; }
+            QotMirV16 acc = ownedCopyV16(args[2]);
+            for (int32_t i = 0; i < a->len; ++i) {
+                QotMirV16 pair[2] = {acc, a->a[i]};
+                QotMirV16 r;
+                callClosureValue(args[1], pair, 2, &r);
+                releaseV(&acc);
+                acc = r;
+            }
+            *out = acc;
+            return;
+        }
+        if (name == "arr_sort_by") {
+            if (!a || args.size() < 2) { setBool(out, false); return; }
+            if (a->len <= 1) { setBool(out, true); return; }
+            const int32_t n = a->len;
+            std::vector<QotMirV16> keys(static_cast<size_t>(n));
+            std::vector<int32_t> order(static_cast<size_t>(n));
+            for (int32_t i = 0; i < n; ++i) {
+                QotMirV16 elem = a->a[i];
+                callClosureValue(args[1], &elem, 1, &keys[static_cast<size_t>(i)]);
+                order[static_cast<size_t>(i)] = i;
+            }
+            auto lessKey = [&](const QotMirV16& x, const QotMirV16& y) -> bool {
+                bool ox = false, oy = false;
+                const double dx = numericOf(x, &ox);
+                const double dy = numericOf(y, &oy);
+                if (ox && oy) return dx < dy;
+                if (vtag(x) == QMIR_VT_STR && vtag(y) == QMIR_VT_STR) {
+                    const int32_t lx = *reinterpret_cast<const int32_t*>(vptr(x));
+                    const int32_t ly = *reinterpret_cast<const int32_t*>(vptr(y));
+                    const char* sx = *reinterpret_cast<char* const*>(
+                        static_cast<const char*>(vptr(x)) + 8);
+                    const char* sy = *reinterpret_cast<char* const*>(
+                        static_cast<const char*>(vptr(y)) + 8);
+                    const int32_t m = lx < ly ? lx : ly;
+                    const int c = m > 0 ? std::memcmp(sx, sy, static_cast<size_t>(m)) : 0;
+                    if (c != 0) return c < 0;
+                    return lx < ly;
+                }
+                return false;
+            };
+            std::stable_sort(order.begin(), order.end(),
+                             [&](int32_t i, int32_t j) {
+                                 return lessKey(keys[static_cast<size_t>(i)],
+                                                keys[static_cast<size_t>(j)]);
+                             });
+            std::vector<QotMirV16> vals(static_cast<size_t>(n));
+            for (int32_t i = 0; i < n; ++i)
+                vals[static_cast<size_t>(i)] = a->a[order[static_cast<size_t>(i)]];
+            for (int32_t i = 0; i < n; ++i) a->a[i] = vals[static_cast<size_t>(i)];
+            for (int32_t i = 0; i < n; ++i) releaseV(&keys[static_cast<size_t>(i)]);
+            setBool(out, true);
+            return;
+        }
+        setNull(out);
     }
 
     void execTerminator(Frame& fr, const Body& body, const Terminator& t, uint32_t& nextBlock,
@@ -702,7 +968,7 @@ private:
             case Op::Throw: {
                 if (!t.place.valid()) throw MirThrown{thrown_};
                 Val v = placeValue(fr, body, t.place);
-                qotmir_retain(&v.any);  // 一份所有权移交异常通道
+                // Throw 位置的 Owned 引用直接移交异常通道（与 QBE 侧 qotmir_throw 同律）
                 throw MirThrown{v.any};
             }
             case Op::Unreachable:
@@ -746,12 +1012,25 @@ private:
     QotMirV16 thrown_{};
 };
 
+void hookBridge(void* ctx, int32_t fnIndex, void* retV16, const void* argsV16, int32_t argc,
+                void* envRaw) {
+    static_cast<Interp*>(ctx)->invokeHook(fnIndex, retV16, argsV16, argc, envRaw);
+}
+
 }  // namespace
 
 MirInterpResult mirInterpRun(MirModule& module, FuncId entry,
                              const MirInterpOptions& opts) {
     Interp interp(module, opts);
-    return interp.run(entry);
+    qotrt_init_limits();
+    qotmir_set_invoke_hook(&hookBridge, &interp);
+    qotmir_root_env_clear();
+    QotMirV16 genvV{};
+    qotmir_root_env_create(&genvV, static_cast<int32_t>(module.global_count));
+    MirInterpResult res = interp.run(entry, genvV);
+    qotmir_set_invoke_hook(nullptr, nullptr);
+    qotmir_root_env_clear();
+    return res;
 }
 
 }  // namespace qotc

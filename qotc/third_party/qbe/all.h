@@ -484,6 +484,12 @@ typedef enum {
 	PFn, /* discarded after processing the function */
 } Pool;
 
+/* QOT PHeap side-table tracking (library-mode error path cleanup) */
+void *qbe_pheap_alloc(size_t);
+void qbe_pheap_free(void *);
+void qbe_pheap_reset(void);
+size_t qbe_pheap_live_count(void);
+
 extern Typ *typ;
 extern Ins insb[NIns], *curi;
 uint32_t hash(char *);

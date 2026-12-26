@@ -1,9 +1,15 @@
+// AST → QOT-MIR lowering（Round 5：全局 Env / 闭包 / 类对象 / 默认与可变参 / 语法糖）。
 #include "qot/ast_lower.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <algorithm>
+#include <deque>
 #include <limits>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -71,26 +77,70 @@ public:
     MirLowerResult run(uint32_t root);
 
 private:
+    struct Scope;
     struct FnCtx {
+        Scope* scope = nullptr;
         FuncId func{};
         Body* body = nullptr;
         Ty retTy = nullptr;
-        bool isMain = false;
-        std::vector<std::pair<std::string, LocalId>> locals;
+        LocalId genvLocal{};
+        LocalId cenvLocal{};
         BlockId cur{};
         bool terminated = false;
         std::vector<std::pair<BlockId, BlockId>> loops;  // (continue, break)
-        std::vector<LocalId> predecl;                     // 函数入口预初始化的用户变量
         struct TryFrame {
             uint32_t slot = kInvalidId;
             bool inCatch = false;
             bool inFinally = false;
-            LocalId pendingAction{};  // 仅 finally 帧：0=正常 1=return 2=rethrow
+            LocalId pendingAction{};
             BlockId finallyB{};
             BlockId afterB{};
         };
         std::vector<TryFrame> tryStack;
         uint32_t nextLandingSlot = 0;
+    };
+
+    struct VarPath {
+        enum Kind { Unresolved = 0, OwnLocal, OwnEnv, AncestorEnv, Global };
+        Kind kind = Unresolved;
+        LocalId local{};
+        Ty ty = nullptr;
+        int envIdx = -1;
+        int envDepth = 0;
+    };
+
+    struct FieldInfo {
+        std::string name;
+        Slot init;
+        uint32_t line = 0;
+    };
+
+    struct Scope {
+        Scope* parent = nullptr;
+        FuncId func{};
+        Ty retTy = nullptr;
+        uint32_t nodeId = 0;
+        bool isMain = false;
+        bool isTopFunc = false;
+        bool isMethod = false;
+        bool isCtor = false;
+        bool isLambda = false;
+        bool isTypedFunc = false;
+        int ctorTid = -1;
+        uint32_t ctorInitNode = 0;
+        std::vector<std::string> paramNames;  // 用户可见形参（方法含 this 在 0）
+        std::vector<std::string> ownVars;     // 形参 + 局部变量 + 嵌套函数绑定
+        std::unordered_set<std::string> ownSet;
+        std::unordered_set<std::string> usedNames;
+        std::unordered_set<std::string> capturedSet;
+        std::vector<std::string> captured;
+        std::unordered_map<std::string, int> envSlot;
+        bool frameEnv = false;
+        std::unordered_map<std::string, std::string> typedLocals;
+        std::unordered_map<std::string, int> varClass;  // 静态类跟踪（协议方法绑定用）
+        std::unordered_map<std::string, LocalId> localIds;
+        std::unordered_map<std::string, Ty> localTys;
+        LocalId fenvLocal{};
     };
 
     [[noreturn]] void fail(uint32_t line, const std::string& msg) const { throw LowerError{msg, line}; }
@@ -120,9 +170,11 @@ private:
     void emit(Statement s);
     void setTerm(Terminator t);
     void emitGoto(BlockId target);
-    LocalId lookupLocal(const std::string& name, uint32_t line);
-    void bindLocal(const std::string& name, LocalId id);
     Place emitConst(Ty ty, ConstValue cv, Ty resultTy, uint32_t line);
+    Place emitNoneAny(uint32_t line);
+    Place emitNullAny(uint32_t line);
+    Place emitIntAny(int64_t v, uint32_t line);
+    Place emitStrAny(const std::string& s, uint32_t line);
     Place emitCast(Place src, Ty srcTy, Ty dstTy, int castKind, uint32_t line);
     Place emitBinTemp(int opc, Place lv, Place rv, Ty resTy, uint32_t line);
     Place coerce(Place src, Ty srcTy, Ty wantTy, uint32_t line);
@@ -133,13 +185,46 @@ private:
                    uint32_t line);
     Place emitBuiltinCall(const std::string& name, const std::vector<Place>& args, bool needResult,
                           uint32_t line);
+    FuncId ensureGenericBuiltin(const std::string& name);
+    FuncId ensureInternalBuiltin(const std::string& name, int bi);
+
+    // 作用域预扫描 / 捕获分析
+    Scope* newScope(Scope* parent, uint32_t nodeId, bool isLambda);
+    Scope* makeFuncScopeFromNode(Scope* parent, uint32_t nodeId);
+    void scanStmts(Scope* sc, const std::vector<Slot>& stmts);
+    void scanStmt(Scope* sc, uint32_t nodeId);
+    void scanExpr(Scope* sc, uint32_t nodeId);
+    void addOwnVar(Scope* sc, const std::string& name);
+    void markUsed(Scope* sc, const std::string& name);
+    void collectGlobalsStmts(const std::vector<Slot>& stmts);
+    void addGlobal(const std::string& name);
+    void scanTopLevelStmts(const std::vector<Slot>& stmts);
+    void scanTopLevelStmt(uint32_t nodeId);
+    void buildClass(uint32_t nodeId);
+    void buildCtorScope(Scope* clsScope, int tid, uint32_t classNodeId);
+    void resolveCaptures();
+    void predeclareAndPreinit(Scope* sc);
+
+    VarPath resolveVar(const std::string& name);
+    Place readVarPath(const VarPath& p, Ty expected, uint32_t line);
+    void assignVarValue(const std::string& name, Place val, Ty valTy, Ty expectedTy,
+                        uint32_t line);
+    void assignPathValue(const VarPath& p, Place val, Ty valTy, uint32_t line);
+    void assignVarByName(const std::string& name, Place val, uint32_t line);
+    Place closureForScope(Scope* sc, uint32_t line);
+    Place envToCapture(uint32_t line);
 
     Place lowerExpr(uint32_t nodeId, Ty expected);
+    Place lowerNullCoalesce(uint32_t nodeId, Ty expected);
+    Place lowerLogicalShortCircuit(const std::string& op, uint32_t lhsNode, uint32_t rhsNode,
+                                   Ty expected, uint32_t line);
     Place lowerArrayLiteral(const Slot& elems, uint32_t line);
     Place lowerDictLiteral(const Slot& entries, uint32_t line);
     std::pair<Place, Place> lowerIndexTarget(uint32_t nodeId);
     void lowerIndexAssign(uint32_t nodeId);
+    Place lowerMethodCall(uint32_t callNode, bool needResult);
     Place lowerCallNode(uint32_t callNode, bool needResult);
+    void lowerFieldAssign(uint32_t nodeId);
     void lowerStmts(const std::vector<Slot>& stmts);
     void lowerStmt(uint32_t nodeId);
     void lowerIf(uint32_t nodeId);
@@ -151,21 +236,33 @@ private:
     Ty branchCommonType(Ty a, Ty b, uint32_t line);
     int binOpCode(const std::string& op, uint32_t line);
     bool constIntOf(uint32_t nodeId, int64_t* out) const;
-    void scanTopFuncs(const std::vector<Slot>& stmts);
-    void predeclareVar(const std::string& name, Ty ty, uint32_t line);
-    void predeclareStmts(const std::vector<Slot>& stmts);
-    void emitPreinit();
-    void lowerFunction(uint32_t nodeId, FuncId fid);
+    bool constNumOf(uint32_t nodeId, double* out) const;
+    void lowerScopeBody(Scope* sc);
+    void lowerCtorScope(Scope* sc);
+    void lowerLambdaScope(Scope* sc);
     void finishFunction(FnCtx& ctx);
     int builtinIdFor(const std::string& name) const;
-    FuncId ensureGenericBuiltin(const std::string& name);
 
     Ast& ast_;
     TyInterner& tys_;
     MirModule& mod_;
     FnCtx* c_ = nullptr;
-    std::unordered_map<uint32_t, FuncId> funcNodeToId_;
+    Scope* curScope_ = nullptr;
+    std::deque<Scope> scopeStore_;
+    std::vector<Scope*> allScopes_;
+    Scope* mainScope_ = nullptr;
+    std::unordered_map<uint32_t, Scope*> nodeScopes_;
+    std::unordered_map<std::string, int> globalIndex_;
+    std::vector<std::string> globalNames_;
+    std::unordered_map<std::string, int> classTids_;
+    std::unordered_map<std::string, int> globalClass_;
+    std::vector<std::vector<FieldInfo>> classFields_;
+    int classOfExpr(uint32_t nodeId, int depth = 0);
+    bool classHasMethod(int tid, const std::string& name) const;
+    Scope* ownerScopeOf(const std::string& name);
+    void setVarClass(const std::string& name, int cls);
     std::unordered_map<std::string, int> builtins_;
+    std::unordered_map<std::string, FuncId> internalBuiltins_;
 };
 
 std::string Lowerer::mapTypeName(const std::string& raw, uint32_t line) const {
@@ -177,8 +274,7 @@ std::string Lowerer::mapTypeName(const std::string& raw, uint32_t line) const {
         raw == "object_t" || raw == "any_t") {
         return "any";
     }
-    // `str/arr/dict` 等可鉴符堆对象类型本轮尚未进入 QOT-MIR 子集
-    fail(line, "AST→MIR: Round 2 子集暂不支持类型 '" + raw + "'");
+    fail(line, "AST→MIR: 暂不支持类型 '" + raw + "'");
 }
 
 Ty Lowerer::tyFromName(const std::string& raw, uint32_t line) {
@@ -249,26 +345,6 @@ void Lowerer::emitGoto(BlockId target) {
     setTerm(std::move(t));
 }
 
-LocalId Lowerer::lookupLocal(const std::string& name, uint32_t line) {
-    for (auto it = c_->locals.rbegin(); it != c_->locals.rend(); ++it) {
-        if (it->first == name) return it->second;
-    }
-    if (!c_->isMain) {
-        fail(line, "AST→MIR: Round 2 子集暂不支持函数引用全局变量 '" + name + "'");
-    }
-    fail(line, "AST→MIR: 未定义变量 '" + name + "'");
-}
-
-void Lowerer::bindLocal(const std::string& name, LocalId id) {
-    for (auto& kv : c_->locals) {
-        if (kv.first == name) {
-            kv.second = id;
-            return;
-        }
-    }
-    c_->locals.emplace_back(name, id);
-}
-
 Place Lowerer::emitConst(Ty ty, ConstValue cv, Ty resultTy, uint32_t line) {
     LocalId dst = newLocal(ty);
     Statement s;
@@ -280,6 +356,22 @@ Place Lowerer::emitConst(Ty ty, ConstValue cv, Ty resultTy, uint32_t line) {
     s.span.line = line;
     emit(std::move(s));
     return Place::of(dst);
+}
+
+Place Lowerer::emitNoneAny(uint32_t line) {
+    return emitBuiltinCall("$none_val", {}, true, line);
+}
+
+Place Lowerer::emitNullAny(uint32_t line) {
+    return emitConst(tys_.any(), ConstValue::make_none(), tys_.any(), line);
+}
+
+Place Lowerer::emitIntAny(int64_t v, uint32_t line) {
+    return emitConst(tys_.any(), ConstValue::make_int(v), tys_.any(), line);
+}
+
+Place Lowerer::emitStrAny(const std::string& s, uint32_t line) {
+    return emitConst(tys_.any(), ConstValue::make_str(s), tys_.any(), line);
 }
 
 Place Lowerer::emitCast(Place src, Ty srcTy, Ty dstTy, int castKind, uint32_t line) {
@@ -423,6 +515,17 @@ Place Lowerer::emitBuiltinCall(const std::string& name, const std::vector<Place>
     return emitCall(callee, dyn, tys_.any(), needResult, line);
 }
 
+FuncId Lowerer::ensureGenericBuiltin(const std::string& name) {
+    const std::string key = "builtin:" + name;
+    FuncId fid = mod_.find(key);
+    if (fid.valid()) return fid;
+    FnSig sig;
+    sig.ret = tys_.any();
+    sig.variadic = true;
+    sig.params.push_back(tys_.any());
+    return mod_.add_builtin(QMIR_BI_BY_NAME, key, sig);
+}
+
 int Lowerer::binOpCode(const std::string& op, uint32_t line) {
     if (op == "+") return MB_ADD;
     if (op == "-") return MB_SUB;
@@ -454,6 +557,963 @@ Ty Lowerer::branchCommonType(Ty a, Ty b, uint32_t line) {
     fail(line, "AST→MIR: 分支结果类型不一致（" + ty_to_string(a) + " / " + ty_to_string(b) + "）");
 }
 
+int Lowerer::builtinIdFor(const std::string& name) const {
+    auto it = builtins_.find(name);
+    return it == builtins_.end() ? -1 : it->second;
+}
+
+FuncId Lowerer::ensureInternalBuiltin(const std::string& name, int bi) {
+    auto it = internalBuiltins_.find(name);
+    if (it != internalBuiltins_.end()) return it->second;
+    FnSig sig;
+    sig.ret = tys_.any();
+    sig.variadic = true;
+    sig.params.push_back(tys_.any());
+    FuncId fid = mod_.add_builtin(bi, "builtin:" + name, sig);
+    internalBuiltins_[name] = fid;
+    return fid;
+}
+
+// ============================================================ 作用域预扫描
+
+Lowerer::Scope* Lowerer::newScope(Scope* parent, uint32_t nodeId, bool isLambda) {
+    scopeStore_.emplace_back();
+    Scope* sc = &scopeStore_.back();
+    sc->parent = parent;
+    sc->nodeId = nodeId;
+    sc->isLambda = isLambda;
+    allScopes_.push_back(sc);
+    if (nodeId) nodeScopes_[nodeId] = sc;
+    return sc;
+}
+
+void Lowerer::addOwnVar(Scope* sc, const std::string& name) {
+    if (sc->ownSet.count(name)) return;
+    sc->ownSet.insert(name);
+    sc->ownVars.push_back(name);
+}
+
+void Lowerer::markUsed(Scope* sc, const std::string& name) {
+    if (!sc || name.empty()) return;
+    sc->usedNames.insert(name);
+}
+
+void Lowerer::scanExpr(Scope* sc, uint32_t nodeId) {
+    if (!sc || !nodeId) return;
+    const Node& n = node(nodeId);
+    switch (n.kind) {
+        case NodeKind::Literal:
+            return;
+        case NodeKind::Identifier:
+            markUsed(sc, strOf(n.f[0], n.line));
+            return;
+        case NodeKind::Parenthesized:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            return;
+        case NodeKind::BinaryOp:
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            if (isNode(n.f[2])) scanExpr(sc, n.f[2].idx);
+            return;
+        case NodeKind::UnaryOp:
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::TernaryExpr:
+            for (int i = 0; i < 3; ++i)
+                if (isNode(n.f[i])) scanExpr(sc, n.f[i].idx);
+            return;
+        case NodeKind::FunctionCall: {
+            markUsed(sc, strOf(n.f[0], n.line));
+            if (isList(n.f[1]))
+                for (const Slot& s : listOf(n.f[1].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            return;
+        }
+        case NodeKind::MethodCall: {
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isList(n.f[2]))
+                for (const Slot& s : listOf(n.f[2].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            return;
+        }
+        case NodeKind::StaticMethodCall: {
+            if (isList(n.f[2]))
+                for (const Slot& s : listOf(n.f[2].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            return;
+        }
+        case NodeKind::MethodCallStatement:
+        case NodeKind::FunctionCallStatement:
+        case NodeKind::StaticMethodCallStatement:
+        case NodeKind::MacroCallStatement: {
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            return;
+        }
+        case NodeKind::LambdaExpr: {
+            if (nodeScopes_.count(nodeId)) return;
+            Scope* parent = (sc && !sc->isMain) ? sc : nullptr;
+            Scope* child = makeFuncScopeFromNode(parent, nodeId);
+            (void)child;
+            return;
+        }
+        case NodeKind::FieldAccess:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            return;
+        case NodeKind::FieldAssignment:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isNode(n.f[2])) scanExpr(sc, n.f[2].idx);
+            return;
+        case NodeKind::Array:
+        case NodeKind::Dict: {
+            if (isList(n.f[0]))
+                for (const Slot& s : listOf(n.f[0].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            return;
+        }
+        case NodeKind::DictEntry:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::ArrayIndex:
+            markUsed(sc, strOf(n.f[0], n.line));
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::ArrayIndexChain:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::ArrayAssignment:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::FunctionRef:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isList(n.f[1]))
+                for (const Slot& s : listOf(n.f[1].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            return;
+        default:
+            return;
+    }
+}
+
+void Lowerer::scanStmts(Scope* sc, const std::vector<Slot>& stmts) {
+    for (const Slot& st : stmts)
+        if (isNode(st)) scanStmt(sc, st.idx);
+}
+
+void Lowerer::scanStmt(Scope* sc, uint32_t nodeId) {
+    const Node& n = node(nodeId);
+    switch (n.kind) {
+        case NodeKind::Annotation:
+            return;
+        case NodeKind::VarDeclaration:
+        case NodeKind::ConstDeclaration:
+        case NodeKind::ArrayDeclaration:
+        case NodeKind::DictDeclaration: {
+            addOwnVar(sc, strOf(n.f[0], n.line));
+            if (n.kind == NodeKind::VarDeclaration || n.kind == NodeKind::ConstDeclaration) {
+                if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            } else if (isList(n.f[1])) {
+                for (const Slot& s : listOf(n.f[1].idx))
+                    if (isNode(s)) scanExpr(sc, s.idx);
+            }
+            return;
+        }
+        case NodeKind::TypedVarDeclaration: {
+            const std::string name = strOf(n.f[1], n.line);
+            addOwnVar(sc, name);
+            sc->typedLocals[name] = strOf(n.f[0], n.line);
+            if (isNode(n.f[2])) scanExpr(sc, n.f[2].idx);
+            return;
+        }
+        case NodeKind::Assignment:
+            markUsed(sc, strOf(n.f[0], n.line));
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            return;
+        case NodeKind::FunctionCallStatement:
+        case NodeKind::MethodCallStatement:
+        case NodeKind::StaticMethodCallStatement:
+        case NodeKind::MacroCallStatement:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            return;
+        case NodeKind::ArrayAssignment:
+            scanExpr(sc, nodeId);
+            return;
+        case NodeKind::ReturnStatement:
+        case NodeKind::ThrowStatement:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            return;
+        case NodeKind::IfStatement: {
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isList(n.f[1])) scanStmts(sc, listOf(n.f[1].idx));
+            if (isList(n.f[2])) {
+                for (const Slot& es : listOf(n.f[2].idx)) {
+                    if (!isNode(es)) continue;
+                    const Node& en = node(es.idx);
+                    if (isNode(en.f[0])) scanExpr(sc, en.f[0].idx);
+                    if (isList(en.f[1])) scanStmts(sc, listOf(en.f[1].idx));
+                }
+            }
+            if (isNode(n.f[3])) {
+                const Node& el = node(n.f[3].idx);
+                if (el.kind == NodeKind::ElseClause && isList(el.f[0]))
+                    scanStmts(sc, listOf(el.f[0].idx));
+            }
+            return;
+        }
+        case NodeKind::WhileStatement:
+            if (isNode(n.f[0])) scanExpr(sc, n.f[0].idx);
+            if (isList(n.f[1])) scanStmts(sc, listOf(n.f[1].idx));
+            return;
+        case NodeKind::ForStatement: {
+            addOwnVar(sc, strOf(n.f[0], n.line));
+            if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+            if (isList(n.f[2])) scanStmts(sc, listOf(n.f[2].idx));
+            return;
+        }
+        case NodeKind::TryStatement:
+        case NodeKind::TryFinallyStatement: {
+            if (isList(n.f[0])) scanStmts(sc, listOf(n.f[0].idx));
+            if (isStr(n.f[1])) addOwnVar(sc, ast_.strAt(n.f[1].idx));
+            if (isList(n.f[2])) scanStmts(sc, listOf(n.f[2].idx));
+            if (n.kind == NodeKind::TryFinallyStatement && isList(n.f[3]))
+                scanStmts(sc, listOf(n.f[3].idx));
+            return;
+        }
+        case NodeKind::FuncDeclaration:
+        case NodeKind::TypedFuncDeclaration: {
+            const std::string fname = strOf(n.f[1], n.line);
+            if (n.kind == NodeKind::FuncDeclaration) addOwnVar(sc, fname);
+            if (!nodeScopes_.count(nodeId)) makeFuncScopeFromNode(sc, nodeId);
+            return;
+        }
+        case NodeKind::ClassDeclaration:
+            return;  // 仅顶层类（顶层在 scanTopLevelStmt 处理）
+        default:
+            return;
+    }
+}
+
+void Lowerer::collectGlobalsStmts(const std::vector<Slot>& stmts) {
+    for (const Slot& st : stmts) {
+        if (!isNode(st)) continue;
+        const Node& n = node(st.idx);
+        switch (n.kind) {
+            case NodeKind::VarDeclaration:
+            case NodeKind::ConstDeclaration:
+            case NodeKind::ArrayDeclaration:
+            case NodeKind::DictDeclaration:
+                addGlobal(strOf(n.f[0], n.line));
+                break;
+            case NodeKind::ForStatement:
+                addGlobal(strOf(n.f[0], n.line));
+                if (isList(n.f[2])) collectGlobalsStmts(listOf(n.f[2].idx));
+                break;
+            case NodeKind::IfStatement:
+                if (isList(n.f[1])) collectGlobalsStmts(listOf(n.f[1].idx));
+                if (isList(n.f[2])) {
+                    for (const Slot& es : listOf(n.f[2].idx)) {
+                        if (!isNode(es)) continue;
+                        const Node& en = node(es.idx);
+                        if (isList(en.f[1])) collectGlobalsStmts(listOf(en.f[1].idx));
+                    }
+                }
+                if (isNode(n.f[3])) {
+                    const Node& el = node(n.f[3].idx);
+                    if (el.kind == NodeKind::ElseClause && isList(el.f[0]))
+                        collectGlobalsStmts(listOf(el.f[0].idx));
+                }
+                break;
+            case NodeKind::WhileStatement:
+                if (isList(n.f[1])) collectGlobalsStmts(listOf(n.f[1].idx));
+                break;
+            case NodeKind::TryStatement:
+            case NodeKind::TryFinallyStatement:
+                if (isList(n.f[0])) collectGlobalsStmts(listOf(n.f[0].idx));
+                if (isStr(n.f[1])) addGlobal(ast_.strAt(n.f[1].idx));
+                if (isList(n.f[2])) collectGlobalsStmts(listOf(n.f[2].idx));
+                if (n.kind == NodeKind::TryFinallyStatement && isList(n.f[3]))
+                    collectGlobalsStmts(listOf(n.f[3].idx));
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void Lowerer::addGlobal(const std::string& name) {
+    if (globalIndex_.count(name)) return;
+    int idx = static_cast<int>(globalNames_.size());
+    globalIndex_[name] = idx;
+    globalNames_.push_back(name);
+}
+
+Lowerer::Scope* Lowerer::makeFuncScopeFromNode(Scope* parent, uint32_t nodeId) {
+    const Node& n = node(nodeId);
+    std::vector<std::string> paramNames;
+    bool isLambda = n.kind == NodeKind::LambdaExpr;
+    bool isTyped = n.kind == NodeKind::TypedFuncDeclaration;
+    enum Kind { F_FUNC, F_TYPED, F_LAMBDA } kind = isLambda ? F_LAMBDA
+                                                 : (isTyped ? F_TYPED : F_FUNC);
+    std::vector<std::string> paramTypeNames;
+    std::string fname;
+    uint32_t bodyNode = 0;
+    uint32_t line = n.line;
+    if (kind == F_FUNC) {
+        fname = strOf(n.f[1], n.line);
+        if (isList(n.f[2]))
+            for (const Slot& p : listOf(n.f[2].idx)) paramNames.push_back(strOf(p, n.line));
+    } else if (kind == F_TYPED) {
+        fname = strOf(n.f[1], n.line);
+        if (isList(n.f[2]))
+            for (const Slot& p : listOf(n.f[2].idx)) paramTypeNames.push_back(strOf(p, n.line));
+        if (isList(n.f[3]))
+            for (const Slot& p : listOf(n.f[3].idx)) paramNames.push_back(strOf(p, n.line));
+    } else {
+        fname = "<lambda_" + std::to_string(nodeId) + ">";
+        if (isList(n.f[0]))
+            for (const Slot& p : listOf(n.f[0].idx)) paramNames.push_back(strOf(p, n.line));
+    }
+    Scope* sc = newScope(parent, nodeId, isLambda);
+    sc->isLambda = isLambda;
+    sc->isTypedFunc = isTyped;
+    if (kind == F_FUNC && parent == nullptr) sc->isTopFunc = true;
+    sc->paramNames = paramNames;
+
+    FnSig sig;
+    sig.ret = tys_.any();
+    if (kind == F_TYPED) {
+        const std::string rt = strOf(n.f[0], n.line);
+        sig.ret = tyFromName(rt, line);
+        if (paramTypeNames.size() != paramNames.size())
+            fail(line, "typed 函数形参类型与形参表不匹配");
+        for (const std::string& tn : paramTypeNames)
+            sig.params.push_back(tyFromName(tn, line));
+    } else {
+        for (size_t i = 0; i < paramNames.size(); ++i) sig.params.push_back(tys_.any());
+    }
+    const uint32_t nUser = static_cast<uint32_t>(sig.params.size());
+    sig.params.push_back(tys_.any());  // hidden genv
+    sig.params.push_back(tys_.any());  // hidden cenv
+    FuncId fid = mod_.add_user(fname, sig);
+    sc->func = fid;
+    sc->retTy = sig.ret;
+    FuncDecl& fd = mod_.func(fid);
+    fd.user_params = nUser;
+    if (kind == F_FUNC) {
+        Slot s4 = ast_.shadow(nodeId, 4);
+        Slot s5 = ast_.shadow(nodeId, 5);
+        if (s5.tag == Slot::Tag::Int) {
+            fd.param_required = static_cast<int32_t>(s5.ival);
+            fd.param_rest_idx = (s4.tag == Slot::Tag::Int) ? static_cast<int32_t>(s4.ival) : -1;
+        }
+    }
+    // seed own vars: params
+    for (const std::string& pn : paramNames) addOwnVar(sc, pn);
+    if (kind == F_TYPED) {
+        const Slot& bodySlot = n.f[5];
+        if (isList(bodySlot)) scanStmts(sc, listOf(bodySlot.idx));
+    } else if (kind == F_FUNC) {
+        const Slot& bodySlot = n.f[3];
+        if (isList(bodySlot)) scanStmts(sc, listOf(bodySlot.idx));
+    } else {
+        if (isNode(n.f[1])) scanExpr(sc, n.f[1].idx);
+    }
+    (void)bodyNode;
+    return sc;
+}
+
+void Lowerer::buildClass(uint32_t nodeId) {
+    const Node& n = node(nodeId);
+    const std::string cname = strOf(n.f[0], n.line);
+    if (classTids_.count(cname)) fail(n.line, "类 '" + cname + "' 重复声明");
+    const int tid = static_cast<int>(mod_.classes.size());
+    ClassMeta cm;
+    cm.name = cname;
+    classTids_[cname] = tid;
+    std::vector<Slot> members;
+    if (isList(n.f[1])) members = listOf(n.f[1].idx);
+    // 字段
+    std::vector<FieldInfo> fields;
+    for (const Slot& ms : members) {
+        if (!isNode(ms)) continue;
+        const Node& m = node(ms.idx);
+        if (m.kind != NodeKind::Field) continue;
+        FieldInfo fi;
+        fi.name = strOf(m.f[0], m.line);
+        fi.init = m.f[1];
+        fi.line = m.line;
+        for (const FieldInfo& prev : fields)
+            if (prev.name == fi.name) fail(m.line, "类 '" + cname + "' 字段重复: " + fi.name);
+        mod_.intern_field(fi.name);
+        cm.fields.push_back(fi.name);
+        fields.push_back(fi);
+    }
+    // 方法扫描（先建 init/ctor 及普通方法 scope）
+    uint32_t initNode = 0;
+    std::vector<std::pair<std::string, uint32_t>> methodNodes;
+    for (const Slot& ms : members) {
+        if (!isNode(ms)) continue;
+        const Node& m = node(ms.idx);
+        if (m.kind != NodeKind::Method) continue;
+        const std::string mname = strOf(m.f[1], m.line);
+        if (mname == "init") {
+            initNode = ms.idx;
+        } else {
+            methodNodes.emplace_back(mname, ms.idx);
+        }
+    }
+    // 注册 ClassMeta 占位（ctor/method 随后填）
+    mod_.classes.push_back(cm);
+    // 普通方法
+    for (const auto& mn : methodNodes) {
+        const uint32_t mNodeId = mn.second;
+        const Node& m = node(mNodeId);
+        std::vector<std::string> declared;
+        if (isList(m.f[2]))
+            for (const Slot& p : listOf(m.f[2].idx)) declared.push_back(strOf(p, m.line));
+        Scope* sc = newScope(nullptr, mNodeId, false);
+        sc->isMethod = true;
+        sc->paramNames.push_back("this");
+        for (const std::string& p : declared) sc->paramNames.push_back(p);
+        FnSig sig;
+        sig.ret = tys_.any();
+        for (size_t i = 0; i < sc->paramNames.size(); ++i) sig.params.push_back(tys_.any());
+        const uint32_t nUser = static_cast<uint32_t>(sig.params.size());
+        sig.params.push_back(tys_.any());
+        sig.params.push_back(tys_.any());
+        const std::string mangled = cname + "::" + mn.first;
+        FuncId fid = mod_.add_user(mangled, sig);
+        sc->func = fid;
+        sc->retTy = tys_.any();
+        FuncDecl& fd = mod_.func(fid);
+        fd.user_params = nUser;
+        Slot s4 = ast_.shadow(mNodeId, 4);
+        Slot s5 = ast_.shadow(mNodeId, 5);
+        if (s5.tag == Slot::Tag::Int) {
+            fd.param_required = 1 + static_cast<int32_t>(s5.ival);
+            fd.param_rest_idx = (s4.tag == Slot::Tag::Int && s4.ival >= 0)
+                                    ? 1 + static_cast<int32_t>(s4.ival) : -1;
+        }
+        mod_.intern_method(mn.first);
+        for (const std::string& p : sc->paramNames) addOwnVar(sc, p);
+        if (isList(m.f[3])) scanStmts(sc, listOf(m.f[3].idx));
+        mod_.classes[static_cast<size_t>(tid)].methods.emplace_back(mn.first, fid);
+    }
+    // 构造器（init 方法或空构造）
+    Scope* ctorScope = newScope(nullptr, nodeId, false);
+    ctorScope->isCtor = true;
+    ctorScope->ctorTid = tid;
+    ctorScope->ctorInitNode = initNode;
+    std::vector<std::string> initParams;
+    if (initNode) {
+        const Node& m = node(initNode);
+        if (isList(m.f[2]))
+            for (const Slot& p : listOf(m.f[2].idx)) initParams.push_back(strOf(p, m.line));
+    }
+    ctorScope->paramNames = initParams;
+    addOwnVar(ctorScope, "this");
+    for (const std::string& p : initParams) addOwnVar(ctorScope, p);
+    FnSig csig;
+    csig.ret = tys_.any();
+    for (size_t i = 0; i < initParams.size(); ++i) csig.params.push_back(tys_.any());
+    const uint32_t cUser = static_cast<uint32_t>(csig.params.size());
+    csig.params.push_back(tys_.any());
+    csig.params.push_back(tys_.any());
+    FuncId ctorFid = mod_.add_user(cname, csig);
+    ctorScope->func = ctorFid;
+    ctorScope->retTy = tys_.any();
+    FuncDecl& cfd = mod_.func(ctorFid);
+    cfd.user_params = cUser;
+    if (initNode) {
+        Slot s4 = ast_.shadow(initNode, 4);
+        Slot s5 = ast_.shadow(initNode, 5);
+        if (s5.tag == Slot::Tag::Int) {
+            cfd.param_required = static_cast<int32_t>(s5.ival);
+            cfd.param_rest_idx = (s4.tag == Slot::Tag::Int && s4.ival >= 0)
+                                     ? static_cast<int32_t>(s4.ival) : -1;
+        }
+        const Node& m = node(initNode);
+        if (isList(m.f[3])) scanStmts(ctorScope, listOf(m.f[3].idx));
+    }
+    mod_.classes[static_cast<size_t>(tid)].ctor = ctorFid;
+    classFields_.push_back(fields);
+    // classFields_ 顺序需与 tid 对齐：buildClass 按声明序调用，push 对齐
+}
+
+void Lowerer::scanTopLevelStmt(uint32_t nodeId) {
+    const Node& n = node(nodeId);
+    switch (n.kind) {
+        case NodeKind::VarDeclaration:
+        case NodeKind::ConstDeclaration:
+        case NodeKind::ArrayDeclaration:
+        case NodeKind::DictDeclaration: {
+            // 顶层动态变量是全局槽，不加入 mainScope ownVars
+            if (n.kind == NodeKind::VarDeclaration || n.kind == NodeKind::ConstDeclaration) {
+                if (isNode(n.f[1])) scanExpr(mainScope_, n.f[1].idx);
+            } else if (isList(n.f[1])) {
+                const uint32_t listId = n.f[1].idx;
+                for (const Slot& s : listOf(listId))
+                    if (isNode(s)) scanExpr(mainScope_, s.idx);
+            }
+            return;
+        }
+        case NodeKind::TypedVarDeclaration: {
+            const std::string name = strOf(n.f[1], n.line);
+            addOwnVar(mainScope_, name);
+            mainScope_->typedLocals[name] = strOf(n.f[0], n.line);
+            if (isNode(n.f[2])) scanExpr(mainScope_, n.f[2].idx);
+            return;
+        }
+        case NodeKind::FuncDeclaration:
+        case NodeKind::TypedFuncDeclaration: {
+            if (!nodeScopes_.count(nodeId)) {
+                Scope* sc = makeFuncScopeFromNode(nullptr, nodeId);
+                sc->isTopFunc = true;
+            }
+            return;
+        }
+        case NodeKind::ClassDeclaration:
+            if (!classTids_.count(strOf(n.f[0], n.line))) buildClass(nodeId);
+            return;
+        default:
+            break;
+    }
+    // 顶层控制流：作用域仍是 mainScope（动态顶层变量按全局名解析）
+    switch (n.kind) {
+        case NodeKind::IfStatement: {
+            if (isNode(n.f[0])) scanExpr(mainScope_, n.f[0].idx);
+            auto scanBlock = [&](const Slot& listSlot) {
+                if (!isList(listSlot)) return;
+                for (const Slot& s : listOf(listSlot.idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            };
+            scanBlock(n.f[1]);
+            if (isList(n.f[2])) {
+                for (const Slot& es : listOf(n.f[2].idx)) {
+                    if (!isNode(es)) continue;
+                    const Node& en = node(es.idx);
+                    if (isNode(en.f[0])) scanExpr(mainScope_, en.f[0].idx);
+                    scanBlock(en.f[1]);
+                }
+            }
+            if (isNode(n.f[3])) {
+                const Node& el = node(n.f[3].idx);
+                if (el.kind == NodeKind::ElseClause) scanBlock(el.f[0]);
+            }
+            return;
+        }
+        case NodeKind::WhileStatement:
+            if (isNode(n.f[0])) scanExpr(mainScope_, n.f[0].idx);
+            if (isList(n.f[1]))
+                for (const Slot& s : listOf(n.f[1].idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            return;
+        case NodeKind::ForStatement:
+            if (isNode(n.f[1])) scanExpr(mainScope_, n.f[1].idx);
+            if (isList(n.f[2]))
+                for (const Slot& s : listOf(n.f[2].idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            return;
+        case NodeKind::TryStatement:
+        case NodeKind::TryFinallyStatement:
+            if (isList(n.f[0]))
+                for (const Slot& s : listOf(n.f[0].idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            if (isList(n.f[2]))
+                for (const Slot& s : listOf(n.f[2].idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            if (n.kind == NodeKind::TryFinallyStatement && isList(n.f[3]))
+                for (const Slot& s : listOf(n.f[3].idx))
+                    if (isNode(s)) scanTopLevelStmt(s.idx);
+            return;
+        case NodeKind::Annotation:
+            return;
+        default:
+            scanStmt(mainScope_, nodeId);
+            return;
+    }
+}
+
+void Lowerer::resolveCaptures() {
+    for (Scope* sc : allScopes_) {
+        if (sc->isMain) continue;
+        for (const std::string& name : sc->usedNames) {
+            if (sc->ownSet.count(name)) continue;
+            for (Scope* a = sc->parent; a; a = a->parent) {
+                if (a->ownSet.count(name)) {
+                    a->capturedSet.insert(name);
+                    break;
+                }
+            }
+        }
+    }
+    for (Scope* sc : allScopes_) {
+        int idx = 0;
+        for (const std::string& name : sc->ownVars) {
+            if (sc->capturedSet.count(name)) {
+                sc->envSlot[name] = idx++;
+                sc->captured.push_back(name);
+            }
+        }
+        sc->frameEnv = idx > 0;
+    }
+}
+
+// ============================================================ 变量解析
+
+Lowerer::VarPath Lowerer::resolveVar(const std::string& name) {
+    VarPath p;
+    Scope* s = curScope_;
+    if (!s) return p;
+    if (s->ownSet.count(name)) {
+        auto es = s->envSlot.find(name);
+        if (es != s->envSlot.end()) {
+            p.kind = VarPath::OwnEnv;
+            p.envIdx = es->second;
+            p.ty = tys_.any();
+            return p;
+        }
+        auto li = s->localIds.find(name);
+        if (li != s->localIds.end()) {
+            p.kind = VarPath::OwnLocal;
+            p.local = li->second;
+            auto ti = s->localTys.find(name);
+            p.ty = (ti != s->localTys.end()) ? ti->second : tys_.any();
+            return p;
+        }
+        return p;
+    }
+    int depth = 0;
+    for (Scope* a = s->parent; a; a = a->parent) {
+        if (a->ownSet.count(name)) {
+            auto es = a->envSlot.find(name);
+            if (es != a->envSlot.end()) {
+                p.kind = VarPath::AncestorEnv;
+                p.envIdx = es->second;
+                p.envDepth = depth;
+                p.ty = tys_.any();
+            }
+            return p;
+        }
+        if (a->frameEnv) ++depth;
+    }
+    auto gi = globalIndex_.find(name);
+    if (gi != globalIndex_.end()) {
+        p.kind = VarPath::Global;
+        p.envIdx = gi->second;
+        p.ty = tys_.any();
+        return p;
+    }
+    return p;
+}
+
+Place Lowerer::readVarPath(const VarPath& p, Ty expected, uint32_t line) {
+    Place out;
+    switch (p.kind) {
+        case VarPath::OwnLocal: {
+            if (p.ty->kind == TyKind::Any || p.ty->kind == TyKind::Top) {
+                LocalId tmp = newLocal(p.ty);
+                emitCopyInto(tmp, Place::of(p.local), p.ty, line);
+                out = Place::of(tmp);
+            } else {
+                LocalId tmp = newLocal(p.ty);
+                emitCopyInto(tmp, Place::of(p.local), p.ty, line);
+                out = Place::of(tmp);
+            }
+            break;
+        }
+        case VarPath::OwnEnv:
+            out = emitBuiltinCall("$env_get",
+                                  {Place::of(c_->scope->fenvLocal), emitIntAny(p.envIdx, line)},
+                                  true, line);
+            break;
+        case VarPath::AncestorEnv:
+            out = emitBuiltinCall(
+                "$env_up_get",
+                {Place::of(c_->cenvLocal), emitIntAny(p.envDepth, line),
+                 emitIntAny(p.envIdx, line)},
+                true, line);
+            break;
+        case VarPath::Global:
+            out = emitBuiltinCall("$env_get",
+                                  {Place::of(c_->genvLocal), emitIntAny(p.envIdx, line)}, true,
+                                  line);
+            break;
+        default:
+            fail(line, "AST→MIR: 未定义变量");
+    }
+    if (expected && !isAnyTy(expected)) {
+        if (isAnyTy(p.ty)) return coerce(out, tys_.any(), expected, line);
+        if (p.ty != expected) return coerce(out, p.ty, expected, line);
+    }
+    return out;
+}
+
+void Lowerer::assignPathValue(const VarPath& p, Place val, Ty valTy, uint32_t line) {
+    switch (p.kind) {
+        case VarPath::OwnLocal: {
+            Ty ty = p.ty ? p.ty : tys_.any();
+            Place v = coerce(val, valTy, ty, line);
+            emitCopyInto(p.local, v, ty, line);
+            return;
+        }
+        case VarPath::OwnEnv: {
+            Place v = coerce(val, valTy, tys_.any(), line);
+            emitBuiltinCall("$env_set",
+                            {Place::of(c_->scope->fenvLocal), emitIntAny(p.envIdx, line), v},
+                            false, line);
+            return;
+        }
+        case VarPath::AncestorEnv: {
+            Place v = coerce(val, valTy, tys_.any(), line);
+            emitBuiltinCall("$env_up_set",
+                            {Place::of(c_->cenvLocal), emitIntAny(p.envDepth, line),
+                             emitIntAny(p.envIdx, line), v},
+                            false, line);
+            return;
+        }
+        case VarPath::Global: {
+            Place v = coerce(val, valTy, tys_.any(), line);
+            emitBuiltinCall("$env_set",
+                            {Place::of(c_->genvLocal), emitIntAny(p.envIdx, line), v}, false,
+                            line);
+            return;
+        }
+        default:
+            fail(line, "AST→MIR: 未定义变量赋值");
+    }
+}
+
+void Lowerer::assignVarByName(const std::string& name, Place val, uint32_t line) {
+    VarPath p = resolveVar(name);
+    if (p.kind == VarPath::Unresolved) {
+        // 未声明变量赋值：保持旧管线的宽松行为（求值副作用已发生，忽略存储）
+        return;
+    }
+    assignPathValue(p, val, placeTypeOf(val), line);
+}
+
+void Lowerer::assignVarValue(const std::string& name, Place val, Ty valTy, Ty expectedTy,
+                             uint32_t line) {
+    (void)expectedTy;
+    VarPath p = resolveVar(name);
+    if (p.kind == VarPath::Unresolved) return;
+    assignPathValue(p, val, valTy, line);
+}
+
+// ============================================================ 预声明与预初始化
+
+void Lowerer::predeclareAndPreinit(Scope* sc) {
+    FnCtx* saved = c_;
+    (void)saved;
+    // 1) 为未捕获的 own var 创建 MIR 局部槽（参数已有局部槽）
+    for (const std::string& name : sc->ownVars) {
+        if (sc->paramNames.size() && std::find(sc->paramNames.begin(), sc->paramNames.end(), name) !=
+                                         sc->paramNames.end())
+            continue;
+        if (sc->envSlot.count(name)) continue;
+        if (sc->localIds.count(name)) continue;
+        Ty ty = tys_.any();
+        auto tit = sc->typedLocals.find(name);
+        if (tit != sc->typedLocals.end()) ty = tyFromName(tit->second, 0);
+        LocalId id = newLocal(ty, true);
+        sc->localIds[name] = id;
+        sc->localTys[name] = ty;
+    }
+    // 捕获的 typed 变量不支持（环境槽为动态 Any）
+    for (const std::string& name : sc->captured) {
+        bool typedParam = false;
+        for (size_t i = 0; i < sc->paramNames.size(); ++i) {
+            if (sc->paramNames[i] == name) {
+                const FuncDecl& fd = mod_.func(sc->func);
+                if (i < fd.user_params && !isAnyTy(fd.sig.params[i])) typedParam = true;
+            }
+        }
+        if (typedParam || sc->typedLocals.count(name))
+            fail(0, "AST→MIR: 可鉴符变量 '" + name + "' 暂不支持闭包按引用捕获");
+    }
+    // 2) 预初始化默认值（参数/this 除外；捕获槽由 env_new 初值 null，按旧口径设 none）
+    for (const std::string& name : sc->ownVars) {
+        if (std::find(sc->paramNames.begin(), sc->paramNames.end(), name) != sc->paramNames.end())
+            continue;
+        auto es = sc->envSlot.find(name);
+        if (es != sc->envSlot.end()) {
+            // 捕获槽：保持与未捕获 Any 局部一致的初值 null（声明赋值随后覆盖）
+            emitBuiltinCall("$env_set",
+                            {Place::of(sc->fenvLocal), emitIntAny(es->second, 0),
+                             emitNullAny(0)},
+                            false, 0);
+            continue;
+        }
+        auto li = sc->localIds.find(name);
+        if (li == sc->localIds.end()) continue;
+        Ty ty = sc->localTys[name];
+        Place v = (ty && (ty->kind == TyKind::Any || ty->kind == TyKind::Top))
+                      ? emitConst(ty, ConstValue::make_none(), ty, 0)
+                      : emitConst(ty, defaultConstFor(ty), ty, 0);
+        emitCopyInto(li->second, v, ty, 0);
+    }
+}
+
+// ============================================================ 闭包/环境辅助
+
+Place Lowerer::envToCapture(uint32_t line) {
+    Scope* sc = curScope_;
+    if (!sc || sc->isMain) return emitNullAny(line);
+    if (sc->frameEnv && sc->fenvLocal.valid()) {
+        LocalId tmp = newLocal(tys_.any());
+        emitCopyInto(tmp, Place::of(sc->fenvLocal), tys_.any(), line);
+        return Place::of(tmp);
+    }
+    LocalId tmp = newLocal(tys_.any());
+    emitCopyInto(tmp, Place::of(c_->cenvLocal), tys_.any(), line);
+    return Place::of(tmp);
+}
+
+Place Lowerer::closureForScope(Scope* sc, uint32_t line) {
+    std::vector<Place> args;
+    args.push_back(emitIntAny(static_cast<int64_t>(sc->func.value), line));
+    args.push_back(envToCapture(line));
+    return emitBuiltinCall("$closure_new", args, true, line);
+}
+
+bool Lowerer::classHasMethod(int tid, const std::string& name) const {
+    if (tid < 0 || static_cast<size_t>(tid) >= mod_.classes.size()) return false;
+    for (const auto& mn : mod_.classes[static_cast<size_t>(tid)].methods)
+        if (mn.first == name) return true;
+    return false;
+}
+
+Lowerer::Scope* Lowerer::ownerScopeOf(const std::string& name) {
+    for (Scope* s = curScope_; s; s = s->parent)
+        if (s->ownSet.count(name)) return s;
+    return nullptr;
+}
+
+void Lowerer::setVarClass(const std::string& name, int cls) {
+    VarPath p = resolveVar(name);
+    if (p.kind == VarPath::Unresolved) return;
+    if (p.kind == VarPath::Global) {
+        globalClass_[name] = cls;
+        return;
+    }
+    Scope* o = ownerScopeOf(name);
+    if (o) o->varClass[name] = cls;
+}
+
+int Lowerer::classOfExpr(uint32_t nodeId, int depth) {
+    if (!nodeId || depth > 24) return -1;
+    const Node& n = node(nodeId);
+    switch (n.kind) {
+        case NodeKind::Parenthesized:
+            return isNode(n.f[0]) ? classOfExpr(n.f[0].idx, depth + 1) : -1;
+        case NodeKind::Identifier: {
+            const std::string name = strOf(n.f[0], n.line);
+            VarPath p = resolveVar(name);
+            if (p.kind == VarPath::Unresolved) return -1;
+            if (p.kind == VarPath::Global) {
+                auto it = globalClass_.find(name);
+                return it == globalClass_.end() ? -1 : it->second;
+            }
+            Scope* o = ownerScopeOf(name);
+            if (!o) return -1;
+            auto it = o->varClass.find(name);
+            return it == o->varClass.end() ? -1 : it->second;
+        }
+        case NodeKind::FunctionCall: {
+            const std::string name = strOf(n.f[0], n.line);
+            auto it = classTids_.find(name);
+            return it == classTids_.end() ? -1 : it->second;
+        }
+        case NodeKind::BinaryOp: {
+            const std::string op = strOf(n.f[0], n.line);
+            const char* mid = nullptr;
+            if (op == "+") mid = "__add__";
+            else if (op == "-") mid = "__sub__";
+            else if (op == "*") mid = "__mul__";
+            else if (op == "/") mid = "__div__";
+            else if (op == "%") mid = "__mod__";
+            if (!mid) return -1;
+            int lc = isNode(n.f[1]) ? classOfExpr(n.f[1].idx, depth + 1) : -1;
+            if (lc >= 0 && classHasMethod(lc, mid)) return lc;
+            int rc = isNode(n.f[2]) ? classOfExpr(n.f[2].idx, depth + 1) : -1;
+            if (rc >= 0 && classHasMethod(rc, mid)) return rc;
+            return -1;
+        }
+        case NodeKind::MethodCall: {
+            const std::string mname = strOf(n.f[1], n.line);
+            if (mname == "__add__" || mname == "__sub__" || mname == "__mul__" ||
+                mname == "__div__" || mname == "__mod__") {
+                int c = isNode(n.f[0]) ? classOfExpr(n.f[0].idx, depth + 1) : -1;
+                if (c >= 0 && classHasMethod(c, mname)) return c;
+            }
+            return -1;
+        }
+        case NodeKind::TernaryExpr: {
+            int a = isNode(n.f[1]) ? classOfExpr(n.f[1].idx, depth + 1) : -1;
+            int b = isNode(n.f[2]) ? classOfExpr(n.f[2].idx, depth + 1) : -1;
+            return (a >= 0 && a == b) ? a : -1;
+        }
+        default:
+            return -1;
+    }
+}
+
+// ============================================================ 表达式 lowering
+
+bool Lowerer::constNumOf(uint32_t nodeId, double* out) const {
+    const Node& n = node(nodeId);
+    if (n.kind == NodeKind::Literal) {
+        const Slot& v = n.f[0];
+        if (v.tag == Slot::Tag::Int) {
+            *out = static_cast<double>(v.ival);
+            return true;
+        }
+        if (v.tag == Slot::Tag::Float) {
+            *out = v.fval;
+            return true;
+        }
+        if (v.tag == Slot::Tag::BigInt) {
+            *out = std::strtod(ast_.strAt(v.idx).c_str(), nullptr);
+            return true;
+        }
+        return false;
+    }
+    if (n.kind == NodeKind::UnaryOp && isStr(n.f[0]) &&
+        (ast_.strAt(n.f[0].idx) == "-" || ast_.strAt(n.f[0].idx) == "UMINUS")) {
+        double v = 0;
+        if (constNumOf(nodeIdOf(n.f[1], n.line), &v)) {
+            *out = -v;
+            return true;
+        }
+    }
+    if (n.kind == NodeKind::Parenthesized) return constNumOf(nodeIdOf(n.f[0], n.line), out);
+    return false;
+}
+
+bool Lowerer::constIntOf(uint32_t nodeId, int64_t* out) const {
+    const Node& n = node(nodeId);
+    if (n.kind == NodeKind::Literal && n.f[0].tag == Slot::Tag::Int) {
+        *out = n.f[0].ival;
+        return true;
+    }
+    if (n.kind == NodeKind::UnaryOp && isStr(n.f[0]) &&
+        (ast_.strAt(n.f[0].idx) == "-" || ast_.strAt(n.f[0].idx) == "UMINUS")) {
+        int64_t v = 0;
+        if (constIntOf(nodeIdOf(n.f[1], n.line), &v)) {
+            if (v == std::numeric_limits<int64_t>::min()) {
+                *out = v;
+                return true;
+            }
+            *out = -v;
+            return true;
+        }
+    }
+    if (n.kind == NodeKind::Parenthesized) return constIntOf(nodeIdOf(n.f[0], n.line), out);
+    return false;
+}
+
 Place Lowerer::lowerArrayLiteral(const Slot& elems, uint32_t line) {
     std::vector<Place> args;
     if (isList(elems)) {
@@ -483,8 +1543,15 @@ Place Lowerer::lowerDictLiteral(const Slot& entries, uint32_t line) {
 std::pair<Place, Place> Lowerer::lowerIndexTarget(uint32_t nodeId) {
     const Node& n = node(nodeId);
     if (n.kind == NodeKind::ArrayIndex) {
-        LocalId base = lookupLocal(strOf(n.f[0], n.line), n.line);
-        Place b = coerce(Place::of(base), c_->body->locals[base].ty, tys_.any(), n.line);
+        const std::string baseName = strOf(n.f[0], n.line);
+        VarPath vp = resolveVar(baseName);
+        Place b;
+        if (vp.kind != VarPath::Unresolved) {
+            b = readVarPath(vp, nullptr, n.line);
+        } else {
+            b = emitNoneAny(n.line);
+        }
+        b = coerce(b, placeTypeOf(b), tys_.any(), n.line);
         Place idx = lowerExpr(nodeIdOf(n.f[1], n.line), nullptr);
         idx = coerce(idx, placeTypeOf(idx), tys_.any(), n.line);
         return {b, idx};
@@ -507,6 +1574,54 @@ void Lowerer::lowerIndexAssign(uint32_t nodeId) {
     emitBuiltinCall("$index_set", {t.first, t.second, v}, false, n.line);
 }
 
+Place Lowerer::lowerNullCoalesce(uint32_t nodeId, Ty expected) {
+    const Node& n = node(nodeId);
+    const uint32_t lhsNode = nodeIdOf(n.f[1], n.line);
+    const uint32_t rhsNode = nodeIdOf(n.f[2], n.line);
+    Ty resTy = (expected && !isAnyTy(expected)) ? expected : tys_.any();
+    Place lhsP = lowerExpr(lhsNode, nullptr);
+    lhsP = coerce(lhsP, placeTypeOf(lhsP), tys_.any(), n.line);
+    Place nullP = emitNullAny(n.line);
+    Place eqDyn = emitBinTemp(MB_EQ, lhsP, nullP, tys_.any(), n.line);
+    Place isNullB = emitCast(eqDyn, tys_.any(), tys_.bool_(), MC_ANY_TO_BOOL, n.line);
+    BlockId rhsB = newBlock();
+    BlockId useLhsB = newBlock();
+    BlockId mergeB = newBlock();
+    emitCondBranch(isNullB, rhsB, useLhsB, n.line);
+    LocalId res = newLocal(resTy);
+    c_->cur = useLhsB;
+    c_->terminated = false;
+    {
+        Place v = coerce(lhsP, tys_.any(), resTy, n.line);
+        emitCopyInto(res, v, resTy, n.line);
+        emitGoto(mergeB);
+    }
+    c_->cur = rhsB;
+    c_->terminated = false;
+    {
+        Place rv = lowerExpr(rhsNode, isAnyTy(resTy) ? nullptr : resTy);
+        rv = coerce(rv, placeTypeOf(rv), resTy, n.line);
+        emitCopyInto(res, rv, resTy, n.line);
+        if (!c_->terminated) emitGoto(mergeB);
+    }
+    c_->cur = mergeB;
+    c_->terminated = false;
+    return Place::of(res);
+}
+
+Place Lowerer::lowerLogicalShortCircuit(const std::string& op, uint32_t lhsNode, uint32_t rhsNode,
+                                        Ty expected, uint32_t line) {
+    (void)expected;
+    // 与旧执行器同律（两侧均求值；数值×数值返回 null，其余返回 bool 合取/析取）。
+    Place lv = lowerExpr(lhsNode, nullptr);
+    lv = coerce(lv, placeTypeOf(lv), tys_.any(), line);
+    Place rv = lowerExpr(rhsNode, nullptr);
+    rv = coerce(rv, placeTypeOf(rv), tys_.any(), line);
+    const int opc = (op == "&&") ? MB_AND : MB_OR;
+    Place r = emitBuiltinCall("$logic_op", {emitIntAny(opc, line), lv, rv}, true, line);
+    return r;
+}
+
 Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
     const Node& n = node(nodeId);
     switch (n.kind) {
@@ -521,8 +1636,6 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
                     return emitConst(ty, ConstValue::make_int(v.ival), ty, n.line);
                 }
                 if (v.tag == Slot::Tag::BigInt) {
-                    // 与旧管线 bytecode.cpp:1304 同口径：BigInt 按 double 落入常量池，
-                    // 避免 strtoll 饱和把 -9223372036854775808 变成 -...807。
                     const std::string& txt = ast_.strAt(v.idx);
                     double dv = std::strtod(txt.c_str(), nullptr);
                     if (ty->kind == TyKind::F32 || ty->kind == TyKind::F64)
@@ -559,13 +1672,27 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
         }
         case NodeKind::Identifier: {
             const std::string name = strOf(n.f[0], n.line);
-            LocalId id = lookupLocal(name, n.line);
-            Ty ty = c_->body->locals[id].ty;
-            LocalId tmp = newLocal(ty);
-            emitCopyInto(tmp, Place::of(id), ty, n.line);
-            Place p = Place::of(tmp);
-            if (expected) p = coerce(p, ty, expected, n.line);
-            return p;
+            VarPath p = resolveVar(name);
+            if (p.kind != VarPath::Unresolved) return readVarPath(p, expected, n.line);
+            // 顶层函数作为值：构造闭包（无捕获环境）
+            FuncId fid = mod_.find(name);
+            if (fid.valid()) {
+                const FuncDecl& fd = mod_.func(fid);
+                if (!fd.is_builtin && !fd.is_extern) {
+                    std::vector<Place> args;
+                    args.push_back(emitIntAny(static_cast<int64_t>(fid.value), n.line));
+                    args.push_back(emitNullAny(n.line));
+                    Place cl = emitBuiltinCall("$closure_new", args, true, n.line);
+                    if (expected && !isAnyTy(expected))
+                        return coerce(cl, tys_.any(), expected, n.line);
+                    return cl;
+                }
+            }
+            // 未定义变量读：旧管线得到 none（bound_undefined_var）
+            Place noneP = emitNoneAny(n.line);
+            if (expected && !isAnyTy(expected))
+                return coerce(noneP, tys_.any(), expected, n.line);
+            return noneP;
         }
         case NodeKind::Parenthesized:
             return lowerExpr(nodeIdOf(n.f[0], n.line), expected);
@@ -573,6 +1700,9 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             const std::string op = strOf(n.f[0], n.line);
             const uint32_t lhsNode = nodeIdOf(n.f[1], n.line);
             const uint32_t rhsNode = nodeIdOf(n.f[2], n.line);
+            if (op == "??") return lowerNullCoalesce(nodeId, expected);
+            if (op == "&&" || op == "||")
+                return lowerLogicalShortCircuit(op, lhsNode, rhsNode, expected, n.line);
             const int opc = binOpCode(op, n.line);
             const bool arith = (opc == MB_ADD || opc == MB_SUB || opc == MB_MUL ||
                                 opc == MB_DIV || opc == MB_MOD || opc == MB_POW ||
@@ -584,7 +1714,6 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             Place rv = lowerExpr(rhsNode, opExpand);
             Ty lty = placeTypeOf(lv);
             Ty rty = placeTypeOf(rv);
-
             if (opc >= MB_GT && opc <= MB_NE) {
                 if (isAnyTy(lty) || isAnyTy(rty)) {
                     lv = coerce(lv, lty, tys_.any(), n.line);
@@ -599,16 +1728,6 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
                 Ty ct = branchCommonType(lty, rty, n.line);
                 lv = coerce(lv, lty, ct, n.line);
                 rv = coerce(rv, rty, ct, n.line);
-                return emitBinTemp(opc, lv, rv, tys_.bool_(), n.line);
-            }
-            if (opc == MB_AND || opc == MB_OR) {
-                if (isAnyTy(lty) || isAnyTy(rty)) {
-                    lv = coerce(lv, lty, tys_.any(), n.line);
-                    rv = coerce(rv, rty, tys_.any(), n.line);
-                    return emitBinTemp(opc, lv, rv, tys_.any(), n.line);
-                }
-                lv = coerce(lv, lty, tys_.bool_(), n.line);
-                rv = coerce(rv, rty, tys_.bool_(), n.line);
                 return emitBinTemp(opc, lv, rv, tys_.bool_(), n.line);
             }
             if (opc >= MB_BITAND && opc <= MB_SHR) {
@@ -677,13 +1796,13 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             LocalId res = newLocal(resTy);
             c_->cur = thenB;
             c_->terminated = false;
-            Place tv = lowerExpr(nodeIdOf(n.f[1], n.line), expected);
+            Place tv = lowerExpr(nodeIdOf(n.f[1], n.line), isAnyTy(resTy) ? nullptr : resTy);
             tv = coerce(tv, placeTypeOf(tv), resTy, n.line);
             emitCopyInto(res, tv, resTy, n.line);
             if (!c_->terminated) emitGoto(mergeB);
             c_->cur = elseB;
             c_->terminated = false;
-            Place ev = lowerExpr(nodeIdOf(n.f[2], n.line), expected);
+            Place ev = lowerExpr(nodeIdOf(n.f[2], n.line), isAnyTy(resTy) ? nullptr : resTy);
             ev = coerce(ev, placeTypeOf(ev), resTy, n.line);
             emitCopyInto(res, ev, resTy, n.line);
             if (!c_->terminated) emitGoto(mergeB);
@@ -693,6 +1812,26 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
         }
         case NodeKind::FunctionCall:
             return lowerCallNode(nodeId, true);
+        case NodeKind::MethodCall:
+            return lowerMethodCall(nodeId, true);
+        case NodeKind::LambdaExpr: {
+            auto it = nodeScopes_.find(nodeId);
+            if (it == nodeScopes_.end()) fail(n.line, "AST→MIR: lambda 作用域未预扫描");
+            Place cl = closureForScope(it->second, n.line);
+            if (expected && !isAnyTy(expected))
+                return coerce(cl, tys_.any(), expected, n.line);
+            return cl;
+        }
+        case NodeKind::FieldAccess: {
+            Place obj = lowerExpr(nodeIdOf(n.f[0], n.line), nullptr);
+            obj = coerce(obj, placeTypeOf(obj), tys_.any(), n.line);
+            const std::string fname = strOf(n.f[1], n.line);
+            const int fid = mod_.intern_field(fname);
+            Place r = emitBuiltinCall("$obj_get", {obj, emitIntAny(fid, n.line)}, true, n.line);
+            if (expected && !isAnyTy(expected))
+                return coerce(r, tys_.any(), expected, n.line);
+            return r;
+        }
         case NodeKind::Array:
             return lowerArrayLiteral(n.f[0], n.line);
         case NodeKind::Dict:
@@ -700,28 +1839,17 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
         case NodeKind::ArrayIndex:
         case NodeKind::ArrayIndexChain: {
             std::pair<Place, Place> t = lowerIndexTarget(nodeId);
-            return emitBuiltinCall("$index_get", {t.first, t.second}, true, n.line);
+            Place r = emitBuiltinCall("$index_get", {t.first, t.second}, true, n.line);
+            if (expected && !isAnyTy(expected))
+                return coerce(r, tys_.any(), expected, n.line);
+            return r;
         }
         default:
             fail(n.line, std::string("AST→MIR: 子集暂不支持表达式节点 ") + kindName(n.kind));
     }
 }
 
-int Lowerer::builtinIdFor(const std::string& name) const {
-    auto it = builtins_.find(name);
-    return it == builtins_.end() ? 0 : it->second;
-}
-
-FuncId Lowerer::ensureGenericBuiltin(const std::string& name) {
-    const std::string key = "builtin:" + name;
-    FuncId fid = mod_.find(key);
-    if (fid.valid()) return fid;
-    FnSig sig;
-    sig.ret = tys_.any();
-    sig.variadic = true;
-    sig.params.push_back(tys_.any());
-    return mod_.add_builtin(QMIR_BI_BY_NAME, key, sig);
-}
+// ============================================================ 调用 lowering
 
 Place Lowerer::lowerCallNode(uint32_t callNode, bool needResult) {
     const Node& n = node(callNode);
@@ -745,15 +1873,20 @@ Place Lowerer::lowerCallNode(uint32_t callNode, bool needResult) {
                  : (name == "to_f32") ? tys_.f32()
                                       : tys_.bool_();
         if (at == dst) return a;
+        if (name == "to_bool" && isAnyTy(at)) {
+            // to_bool 内建口径（qrt_truthy_of：空容器/err/闭包为真）≠ 条件判定 cast
+            if (qotmir_builtin_exists("to_bool")) {
+                FuncId callee = ensureGenericBuiltin("to_bool");
+                return emitCall(callee, {a}, tys_.any(), true, n.line);
+            }
+        }
         if (isAnyTy(at)) {
-            int ck = anyToScalarCast(dst);
             if (dst->kind == TyKind::U32) {
                 Place tmp = emitCast(a, at, tys_.i64(), MC_ANY_TO_I64, n.line);
                 return emitCast(tmp, tys_.i64(), dst, MC_I64_TO_U32, n.line);
             }
-            return emitCast(a, at, dst, ck, n.line);
+            return emitCast(a, at, dst, anyToScalarCast(dst), n.line);
         }
-        // 标量之间显式转换：先装箱走 any->typed 边界（语义统一：带检查）
         Place boxed = coerce(a, at, tys_.any(), n.line);
         if (dst->kind == TyKind::U32) {
             Place tmp = emitCast(boxed, tys_.any(), tys_.i64(), MC_ANY_TO_I64, n.line);
@@ -762,8 +1895,6 @@ Place Lowerer::lowerCallNode(uint32_t callNode, bool needResult) {
         return emitCast(boxed, tys_.any(), dst, anyToScalarCast(dst), n.line);
     }
 
-    // int_div / int_mod：标量 typed 整数走 checked 原生语义（除零确定性中止）；
-    // 动态域走既有内建哨兵语义。
     if (name == "int_div" || name == "int_mod") {
         if (argNodes.size() != 2) fail(n.line, name + " 需要 2 个实参");
         Place a = lowerExpr(argNodes[0], nullptr);
@@ -775,8 +1906,7 @@ Place Lowerer::lowerCallNode(uint32_t callNode, bool needResult) {
                          t->kind == TyKind::I64 || t->kind == TyKind::U64);
         };
         if (!isAnyTy(at) && !isAnyTy(bt)) {
-            if (!isIntTy(at) || !isIntTy(bt))
-                fail(n.line, name + " 标量实参必须是整数类型");
+            if (!isIntTy(at) || !isIntTy(bt)) fail(n.line, name + " 标量实参必须是整数类型");
             Ty ct = branchCommonType(at, bt, n.line);
             a = coerce(a, at, ct, n.line);
             b = coerce(b, bt, ct, n.line);
@@ -784,60 +1914,197 @@ Place Lowerer::lowerCallNode(uint32_t callNode, bool needResult) {
         }
         Place ba = coerce(a, at, tys_.any(), n.line);
         Place bb = coerce(b, bt, tys_.any(), n.line);
-        FuncId callee = mod_.find("builtin:" + name);
-        if (!callee.valid()) fail(n.line, "内部错误: 内建未注册: " + name);
+        FuncId callee = ensureInternalBuiltin(name, name == "int_div" ? QMIR_BI_INT_DIV
+                                                                    : QMIR_BI_INT_MOD);
         return emitCall(callee, {ba, bb}, tys_.any(), needResult, n.line);
     }
 
+    // 变量/全局中保存的可调用值（闭包）优先于同名函数/内建
+    {
+        VarPath vp = resolveVar(name);
+        if (vp.kind != VarPath::Unresolved) {
+            Place calleeVal = readVarPath(vp, nullptr, n.line);
+            calleeVal = coerce(calleeVal, placeTypeOf(calleeVal), tys_.any(), n.line);
+            std::vector<Place> callArgs;
+            callArgs.push_back(calleeVal);
+            for (uint32_t an : argNodes) {
+                Place p = lowerExpr(an, nullptr);
+                callArgs.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
+            }
+            Place r = emitBuiltinCall("$dyn_call", callArgs, true, n.line);
+            return needResult ? r : r;
+        }
+    }
+
+    // 内部 / 特殊内建
     const int bi = builtinIdFor(name);
-    if (bi != 0) {
+    if (bi >= 0) {
+        if (bi == QMIR_BI_OUTPUT) {
+            // output 的协议方法绑定按静态类型已知（构造点/变量跟踪）展开：
+            // 类型未知对象走既有默认 <Class> 输出（旧管线口径）。
+            std::vector<Place> args;
+            for (uint32_t an : argNodes) {
+                const int cls = classOfExpr(an);
+                Place p = lowerExpr(an, nullptr);
+                p = coerce(p, placeTypeOf(p), tys_.any(), n.line);
+                if (cls >= 0 && classHasMethod(cls, "__to_str")) {
+                    const int mid = mod_.intern_method("__to_str");
+                    p = emitBuiltinCall("$method_call",
+                                        {p, emitIntAny(mid, n.line),
+                                         emitStrAny("__to_str", n.line)},
+                                        true, n.line);
+                }
+                args.push_back(p);
+            }
+            FuncId callee = mod_.find("builtin:output");
+            if (!callee.valid()) fail(n.line, "内部错误: 内建未注册: output");
+            return emitCall(callee, args, tys_.any(), true, n.line);
+        }
+        if (bi == QMIR_BI_STR && argNodes.size() == 1) {
+            const int cls = classOfExpr(argNodes[0]);
+            Place p = lowerExpr(argNodes[0], nullptr);
+            p = coerce(p, placeTypeOf(p), tys_.any(), n.line);
+            if (cls >= 0 && classHasMethod(cls, "__to_str")) {
+                const int mid = mod_.intern_method("__to_str");
+                return emitBuiltinCall("$method_call",
+                                       {p, emitIntAny(mid, n.line),
+                                        emitStrAny("__to_str", n.line)},
+                                       true, n.line);
+            }
+            FuncId callee = mod_.find("builtin:str");
+            if (!callee.valid()) fail(n.line, "内部错误: 内建未注册: str");
+            return emitCall(callee, {p}, tys_.any(), true, n.line);
+        }
         std::vector<Place> args;
         for (uint32_t an : argNodes) {
             Place p = lowerExpr(an, nullptr);
-            p = coerce(p, placeTypeOf(p), tys_.any(), n.line);
-            args.push_back(p);
+            args.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
         }
         FuncId callee = mod_.find("builtin:" + name);
         if (!callee.valid()) fail(n.line, "内部错误: 内建未注册: " + name);
-        if (bi == QMIR_BI_OUTPUT) {
-            // output 返回 none（V16），可被嵌套调用（如 output(output(7)) → 7 / null）
-            return emitCall(callee, args, tys_.any(), needResult, n.line);
-        }
-        return emitCall(callee, args, tys_.any(), needResult, n.line);
+        return emitCall(callee, args, tys_.any(), true, n.line);
     }
 
-    // builtins.toml 全量内建（qotmir_builtin_exists 由 gen_mir_builtins.py 生成）
+    // builtins.toml 全量内建
     if (qotmir_builtin_exists(name.c_str())) {
         FuncId callee = ensureGenericBuiltin(name);
         std::vector<Place> args;
         for (uint32_t an : argNodes) {
             Place p = lowerExpr(an, nullptr);
-            p = coerce(p, placeTypeOf(p), tys_.any(), n.line);
-            args.push_back(p);
+            args.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
         }
-        return emitCall(callee, args, tys_.any(), needResult, n.line);
+        return emitCall(callee, args, tys_.any(), true, n.line);
     }
 
     FuncId fid = mod_.find(name);
-    if (!fid.valid()) fail(n.line, "AST→MIR: Round 2 子集未支持函数/内建 '" + name + "'");
+    if (!fid.valid()) fail(n.line, "AST→MIR: 子集未支持函数/内建 '" + name + "'");
     const FuncDecl& fd = mod_.func(fid);
-    if (argNodes.size() != fd.sig.params.size()) {
-        fail(n.line, "AST→MIR: 调用 " + name + " 实参数量不匹配（需要 " +
-                         std::to_string(fd.sig.params.size()) + "，实际 " +
-                         std::to_string(argNodes.size()) + "）");
+    if (fd.is_extern) fail(n.line, "AST→MIR: 不支持 extern 函数 " + name);
+    if (fd.is_builtin) {
+        fail(n.line, "AST→MIR: 未注册内建 " + name);
     }
+    const uint32_t nUser = fd.user_params;
+    const bool sugar = fd.param_required >= 0 || fd.param_rest_idx >= 0;
+    const bool typedParams = nUser > 0 && !isAnyTy(fd.sig.params[0]);
     std::vector<Place> args;
-    args.reserve(argNodes.size());
-    for (size_t i = 0; i < argNodes.size(); ++i) {
-        Ty want = fd.sig.params[i];
-        Place p = lowerExpr(argNodes[i], want);
-        p = coerce(p, placeTypeOf(p), want, n.line);
-        args.push_back(p);
+    args.reserve(nUser + 2);
+    if (typedParams) {
+        if (argNodes.size() != nUser)
+            fail(n.line, "AST→MIR: 调用 " + name + " 实参数量不匹配（需要 " +
+                             std::to_string(nUser) + "，实际 " +
+                             std::to_string(argNodes.size()) + "）");
+        for (uint32_t i = 0; i < nUser; ++i) {
+            Ty want = fd.sig.params[i];
+            Place p = lowerExpr(argNodes[i], want);
+            p = coerce(p, placeTypeOf(p), want, n.line);
+            args.push_back(p);
+        }
+    } else if (sugar) {
+        const int32_t nFixed = fd.param_rest_idx >= 0 ? fd.param_rest_idx
+                                                      : static_cast<int32_t>(nUser);
+        const int32_t required = fd.param_required >= 0 ? fd.param_required : 0;
+        for (int32_t i = 0; i < nFixed; ++i) {
+            if (i < static_cast<int32_t>(argNodes.size())) {
+                Place p = lowerExpr(argNodes[static_cast<size_t>(i)], nullptr);
+                args.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
+            } else if (i >= required) {
+                args.push_back(emitNullAny(n.line));
+            } else {
+                args.push_back(emitNoneAny(n.line));
+            }
+        }
+        if (fd.param_rest_idx >= 0) {
+            std::vector<Place> extras;
+            for (int32_t i = nFixed; i < static_cast<int32_t>(argNodes.size()); ++i) {
+                Place p = lowerExpr(argNodes[static_cast<size_t>(i)], nullptr);
+                extras.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
+            }
+            Place arr = emitBuiltinCall("$arr_new", extras, true, n.line);
+            args.push_back(arr);
+        } else {
+            for (int32_t i = nFixed; i < static_cast<int32_t>(argNodes.size()); ++i) {
+                Place p = lowerExpr(argNodes[static_cast<size_t>(i)], nullptr);
+                (void)p;  // 多余实参求值副作用，随后丢弃
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < nUser; ++i) {
+            if (i < argNodes.size()) {
+                Place p = lowerExpr(argNodes[i], nullptr);
+                args.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
+            } else {
+                args.push_back(emitNoneAny(n.line));
+            }
+        }
+        for (size_t i = nUser; i < argNodes.size(); ++i) {
+            Place p = lowerExpr(argNodes[i], nullptr);
+            (void)p;
+        }
+    }
+    // 隐藏环境实参：genv 当前函数参数；cenv 顶层函数无捕获 = null
+    {
+        LocalId genvCopy = newLocal(tys_.any());
+        emitCopyInto(genvCopy, Place::of(c_->genvLocal), tys_.any(), n.line);
+        args.push_back(Place::of(genvCopy));
+        args.push_back(emitNullAny(n.line));
     }
     const Ty rt = fd.sig.ret ? fd.sig.ret : tys_.any();
     const bool voidRet = rt->kind == TyKind::None;
     return emitCall(fid, args, rt, needResult && !voidRet, n.line);
 }
+
+Place Lowerer::lowerMethodCall(uint32_t callNode, bool needResult) {
+    (void)needResult;
+    const Node& n = node(callNode);
+    Place recv = lowerExpr(nodeIdOf(n.f[0], n.line), nullptr);
+    recv = coerce(recv, placeTypeOf(recv), tys_.any(), n.line);
+    std::vector<Place> args;
+    args.push_back(recv);
+    const std::string mname = strOf(n.f[1], n.line);
+    const int mid = mod_.intern_method(mname);
+    args.push_back(emitIntAny(mid, n.line));
+    args.push_back(emitStrAny(mname, n.line));
+    if (isList(n.f[2])) {
+        for (const Slot& a : listOf(n.f[2].idx)) {
+            Place p = lowerExpr(nodeIdOf(a, n.line), nullptr);
+            args.push_back(coerce(p, placeTypeOf(p), tys_.any(), n.line));
+        }
+    }
+    return emitBuiltinCall("$method_call", args, true, n.line);
+}
+
+void Lowerer::lowerFieldAssign(uint32_t nodeId) {
+    const Node& n = node(nodeId);
+    Place obj = lowerExpr(nodeIdOf(n.f[0], n.line), nullptr);
+    obj = coerce(obj, placeTypeOf(obj), tys_.any(), n.line);
+    Place val = lowerExpr(nodeIdOf(n.f[2], n.line), nullptr);
+    val = coerce(val, placeTypeOf(val), tys_.any(), n.line);
+    const std::string fname = strOf(n.f[1], n.line);
+    const int fid = mod_.intern_field(fname);
+    emitBuiltinCall("$obj_set", {obj, emitIntAny(fid, n.line), val}, false, n.line);
+}
+
+// ============================================================ 语句 lowering
 
 void Lowerer::lowerStmts(const std::vector<Slot>& stmts) {
     for (const Slot& st : stmts) {
@@ -852,74 +2119,93 @@ void Lowerer::lowerStmt(uint32_t nodeId) {
     switch (n.kind) {
         case NodeKind::Annotation:
             return;
-        case NodeKind::ArrayDeclaration: {
-            const std::string name = strOf(n.f[0], n.line);
-            LocalId id = lookupLocal(name, n.line);
-            Place v = lowerArrayLiteral(n.f[1], n.line);
-            emitCopyInto(id, v, c_->body->locals[id].ty, n.line);
-            return;
-        }
+        case NodeKind::ArrayDeclaration:
         case NodeKind::DictDeclaration: {
             const std::string name = strOf(n.f[0], n.line);
-            LocalId id = lookupLocal(name, n.line);
-            Place v = lowerDictLiteral(n.f[1], n.line);
-            emitCopyInto(id, v, c_->body->locals[id].ty, n.line);
+            VarPath vp = resolveVar(name);
+            Place v = n.kind == NodeKind::ArrayDeclaration
+                          ? lowerArrayLiteral(n.f[1], n.line)
+                          : lowerDictLiteral(n.f[1], n.line);
+            if (vp.kind != VarPath::Unresolved) assignPathValue(vp, v, placeTypeOf(v), n.line);
+            setVarClass(name, -1);
             return;
         }
         case NodeKind::VarDeclaration:
         case NodeKind::ConstDeclaration: {
             const std::string name = strOf(n.f[0], n.line);
-            LocalId id = lookupLocal(name, n.line);
-            Ty ty = c_->body->locals[id].ty;
-            if (ty->kind != TyKind::Any && ty->kind != TyKind::Top) {
-                fail(n.line, "变量 '" + name + "' 声明类型冲突（前置声明为 " + ty_to_string(ty) + "）");
-            }
+            VarPath vp = resolveVar(name);
+            if (vp.kind == VarPath::Unresolved) return;
+            Ty targetTy = vp.ty ? vp.ty : tys_.any();
+            const int initClass = isNode(n.f[1]) ? classOfExpr(n.f[1].idx) : -1;
+            Place v;
             if (isNode(n.f[1])) {
-                Place v = lowerExpr(n.f[1].idx, nullptr);
-                v = coerce(v, placeTypeOf(v), ty, n.line);
-                emitCopyInto(id, v, ty, n.line);
+                v = lowerExpr(n.f[1].idx, isAnyTy(targetTy) ? nullptr : targetTy);
+                v = coerce(v, placeTypeOf(v), targetTy, n.line);
             } else {
-                Place v = emitConst(ty, ConstValue::make_none(), ty, n.line);
-                emitCopyInto(id, v, ty, n.line);
+                v = isAnyTy(targetTy)
+                        ? emitNullAny(n.line)
+                        : emitConst(targetTy, defaultConstFor(targetTy), targetTy, n.line);
             }
+            assignPathValue(vp, v, targetTy, n.line);
+            setVarClass(name, initClass);
             return;
         }
         case NodeKind::TypedVarDeclaration: {
             const std::string tname = strOf(n.f[0], n.line);
             const std::string name = strOf(n.f[1], n.line);
             Ty ty = tyFromName(tname, n.line);
-            LocalId id = lookupLocal(name, n.line);
-            if (c_->body->locals[id].ty != ty) {
+            VarPath vp = resolveVar(name);
+            if (vp.kind == VarPath::Unresolved)
+                fail(n.line, "AST→MIR: 可鉴符变量 '" + name + "' 仅支持函数/全局本地声明");
+            if (vp.kind == VarPath::OwnLocal && vp.ty != ty)
                 fail(n.line, "变量 '" + name + "' 声明类型冲突");
-            }
+            Place v;
             if (isNode(n.f[2])) {
-                Place v = lowerExpr(n.f[2].idx, ty);
+                v = lowerExpr(n.f[2].idx, ty);
                 v = coerce(v, placeTypeOf(v), ty, n.line);
-                emitCopyInto(id, v, ty, n.line);
             } else {
-                Place v = emitConst(ty, defaultConstFor(ty), ty, n.line);
-                emitCopyInto(id, v, ty, n.line);
+                v = emitConst(ty, defaultConstFor(ty), ty, n.line);
             }
+            if (vp.kind == VarPath::OwnLocal) emitCopyInto(vp.local, v, ty, n.line);
+            else assignPathValue(vp, v, ty, n.line);
+            setVarClass(name, -1);
             return;
         }
         case NodeKind::Assignment: {
             const std::string name = strOf(n.f[0], n.line);
-            LocalId id = lookupLocal(name, n.line);
-            Ty ty = c_->body->locals[id].ty;
-            Place v = lowerExpr(nodeIdOf(n.f[1], n.line), ty);
-            v = coerce(v, placeTypeOf(v), ty, n.line);
-            emitCopyInto(id, v, ty, n.line);
+            VarPath vp = resolveVar(name);
+            if (vp.kind == VarPath::Unresolved) {
+                Place p = lowerExpr(nodeIdOf(n.f[1], n.line), nullptr);
+                (void)p;
+                return;
+            }
+            const int rhsClass = classOfExpr(nodeIdOf(n.f[1], n.line));
+            Ty targetTy = vp.kind == VarPath::OwnLocal && vp.ty ? vp.ty : tys_.any();
+            Place v = lowerExpr(nodeIdOf(n.f[1], n.line),
+                                isAnyTy(targetTy) ? nullptr : targetTy);
+            v = coerce(v, placeTypeOf(v), targetTy, n.line);
+            assignPathValue(vp, v, targetTy, n.line);
+            setVarClass(name, rhsClass);
             return;
         }
         case NodeKind::FunctionCallStatement: {
             const uint32_t callNode = nodeIdOf(n.f[0], n.line);
-            lowerCallNode(callNode, false);
+            lowerCallNode(callNode, true);
             return;
         }
-        case NodeKind::ArrayAssignment: {
+        case NodeKind::MethodCallStatement: {
+            const uint32_t callNode = nodeIdOf(n.f[0], n.line);
+            lowerMethodCall(callNode, true);
+            return;
+        }
+        case NodeKind::StaticMethodCallStatement:
+            fail(n.line, "AST→MIR: 残留静态模块调用（require 需先内联/合并）");
+        case NodeKind::ArrayAssignment:
             lowerIndexAssign(nodeId);
             return;
-        }
+        case NodeKind::FieldAssignment:
+            lowerFieldAssign(nodeId);
+            return;
         case NodeKind::ReturnStatement: {
             const Ty rt = c_->retTy;
             const bool isNone = rt && rt->kind == TyKind::None;
@@ -931,7 +2217,8 @@ void Lowerer::lowerStmt(uint32_t nodeId) {
                         emitCopyInto(LocalId(0), v, rt, n.line);
                     }
                 } else if (!isNone) {
-                    Place v = emitConst(rt, defaultConstFor(rt), rt, n.line);
+                    Place v = isAnyTy(rt) ? emitNullAny(n.line)
+                                          : emitConst(rt, defaultConstFor(rt), rt, n.line);
                     emitCopyInto(LocalId(0), v, rt, n.line);
                 }
                 emitReturnWithFinally(n.line);
@@ -978,12 +2265,24 @@ void Lowerer::lowerStmt(uint32_t nodeId) {
             return;
         }
         case NodeKind::FuncDeclaration:
-        case NodeKind::TypedFuncDeclaration:
+        case NodeKind::TypedFuncDeclaration: {
+            auto it = nodeScopes_.find(nodeId);
+            if (it == nodeScopes_.end()) return;
+            Scope* target = it->second;
+            if (curScope_ && curScope_->isMain && target->isTopFunc) return;  // 顶层函数 hoist
+            if (target->isTopFunc) return;
+            const std::string fname = strOf(n.f[1], n.line);
+            Place cl = closureForScope(target, n.line);
+            assignVarByName(fname, cl, n.line);
+            return;
+        }
+        case NodeKind::ClassDeclaration:
             return;
         case NodeKind::RequireStatement:
-            fail(n.line, "AST→MIR: require 需先内联（Round 2 子集未接入模块）");
+            fail(n.line, "AST→MIR: require 需先内联/合并（.qmod 未加载）");
         default:
-            fail(n.line, std::string("AST→MIR: Round 2 子集暂不支持语句节点 ") + kindName(n.kind));
+            fail(n.line, std::string("AST→MIR: Round 2 子集暂不支持语句节点 ") +
+                             kindName(n.kind));
     }
 }
 
@@ -995,12 +2294,10 @@ void Lowerer::lowerIf(uint32_t nodeId) {
     BlockId thenB = newBlock();
     BlockId nextTestB = newBlock();
     emitCondBranch(condB, thenB, nextTestB, n.line);
-
     c_->cur = thenB;
     c_->terminated = false;
     if (isList(n.f[1])) lowerStmts(listOf(n.f[1].idx));
     if (!c_->terminated) emitGoto(mergeB);
-
     c_->cur = nextTestB;
     c_->terminated = false;
     if (isList(n.f[2])) {
@@ -1022,9 +2319,7 @@ void Lowerer::lowerIf(uint32_t nodeId) {
     }
     if (isNode(n.f[3])) {
         const Node& el = node(n.f[3].idx);
-        if (el.kind == NodeKind::ElseClause && isList(el.f[0])) {
-            lowerStmts(listOf(el.f[0].idx));
-        }
+        if (el.kind == NodeKind::ElseClause && isList(el.f[0])) lowerStmts(listOf(el.f[0].idx));
     }
     if (!c_->terminated) emitGoto(mergeB);
     c_->cur = mergeB;
@@ -1052,55 +2347,203 @@ void Lowerer::lowerLoop(uint32_t nodeId) {
     c_->terminated = false;
 }
 
-bool Lowerer::constIntOf(uint32_t nodeId, int64_t* out) const {
-    const Node& n = node(nodeId);
-    if (n.kind == NodeKind::Literal && n.f[0].tag == Slot::Tag::Int) {
-        *out = n.f[0].ival;
-        return true;
-    }
-    if (n.kind == NodeKind::UnaryOp && isStr(n.f[0]) &&
-        (ast_.strAt(n.f[0].idx) == "-" || ast_.strAt(n.f[0].idx) == "UMINUS")) {
-        int64_t v = 0;
-        if (constIntOf(nodeIdOf(n.f[1], n.line), &v)) {
-            if (v == std::numeric_limits<int64_t>::min()) {
-                *out = v;
-                return true;
-            }
-            *out = -v;
-            return true;
-        }
-    }
-    if (n.kind == NodeKind::Parenthesized) return constIntOf(nodeIdOf(n.f[0], n.line), out);
-    return false;
-}
-
 void Lowerer::lowerFor(uint32_t nodeId) {
     const Node& n = node(nodeId);
     const std::string varName = strOf(n.f[0], n.line);
-    const uint32_t rangeNode = nodeIdOf(n.f[1], n.line);
-    const Node& rn = node(rangeNode);
+    setVarClass(varName, -1);
+    VarPath varPath = resolveVar(varName);
+    if (varPath.kind == VarPath::Unresolved) {
+        // 顶层 for 循环变量可能是全局
+        auto it = globalIndex_.find(varName);
+        if (it != globalIndex_.end()) {
+            varPath.kind = VarPath::Global;
+            varPath.envIdx = it->second;
+            varPath.ty = tys_.any();
+        } else {
+            fail(n.line, "for 循环变量 '" + varName + "' 未声明");
+        }
+    }
+    if (varPath.kind == VarPath::OwnLocal && !isAnyTy(varPath.ty))
+        fail(n.line, "for 循环变量 '" + varName + "' 类型须为动态 any");
+    const uint32_t iterNode = nodeIdOf(n.f[1], n.line);
+    const Node& rn = node(iterNode);
     Ty any = tys_.any();
-    LocalId varId = lookupLocal(varName, n.line);
-    if (c_->body->locals[varId].ty != any)
-        fail(n.line, "for 循环变量 '" + varName + "' 与已声明类型冲突");
 
-    // 统一 for-in 脱糖（与 bytecode.py:_compile_for_plain 同律）：
-    //   数字 → idx = 0..__iter_len(E)-1，循环变量 = idx
-    //   序列 → __for_keys(E) 物化键数组，循环变量 = seq[idx]
-    //   dict → 键数组；null/bool → 长度 0
-    if (rn.kind != NodeKind::RangeExpr && rn.kind != NodeKind::SteppedExpr) {
+    auto storeLoopVar = [&](Place val, uint32_t line) {
+        assignPathValue(varPath, val, placeTypeOf(val), line);
+    };
+    auto readLoopVar = [&](uint32_t line) -> Place {
+        return readVarPath(varPath, nullptr, line);
+    };
+
+    // 带 by 步长的区间 / 序列
+    if (rn.kind == NodeKind::RangeExpr || rn.kind == NodeKind::SteppedExpr) {
+        double stepD = 1.0;
+        bool hasExplicitStep = false;
+        uint32_t startNode = 0, endNode = 0, stepNode = 0;
+        bool hasStart = false;
+        if (rn.kind == NodeKind::RangeExpr) {
+            startNode = nodeIdOf(rn.f[0], rn.line);
+            endNode = nodeIdOf(rn.f[1], rn.line);
+            hasStart = true;
+            if (isNode(rn.f[2])) {
+                stepNode = rn.f[2].idx;
+                hasExplicitStep = true;
+            }
+        } else {
+            // SteppedExpr: base / step；区间形态只有 by 给在范围外时
+            endNode = nodeIdOf(rn.f[0], rn.line);
+            hasStart = false;
+            stepNode = nodeIdOf(rn.f[1], rn.line);
+            hasExplicitStep = true;
+        }
+        if (hasExplicitStep) {
+            if (!constNumOf(stepNode, &stepD))
+                fail(rn.line, "for 的 by 步长必须是编译期数字字面量");
+            if (stepD == 0.0) fail(n.line, "for 步长不能为 0");
+            if (rn.kind == NodeKind::SteppedExpr && std::floor(stepD) != stepD)
+                fail(rn.line, "for 序列步长必须是整数");
+        }
+        // 对于 SteppedExpr：base 既可能是数字（0..E by S）也可能是序列（a by S）
+        Ty stepTy = (rn.kind == NodeKind::SteppedExpr) ? tys_.any() : tys_.any();
+        (void)stepTy;
+        BlockId numericB = newBlock();
+        BlockId seqB = newBlock();
+        BlockId endB = newBlock();
+        LocalId baseAny = newLocal(any);
+        {
+            Place baseP = hasStart ? lowerExpr(startNode, nullptr)
+                                   : lowerExpr(endNode, nullptr);
+            baseP = coerce(baseP, placeTypeOf(baseP), any, n.line);
+            emitCopyInto(baseAny, baseP, any, n.line);
+        }
+        if (rn.kind == NodeKind::RangeExpr) {
+            // 区间：直接进入数值循环（start..end），支持小数步长
+            emitGoto(numericB);
+        } else {
+            BlockId isNumCheck = c_->cur;
+            (void)isNumCheck;
+            Place isNum = emitBuiltinCall("$is_number", {Place::of(baseAny)}, true, n.line);
+            Place isNumB = toBool(isNum, any, n.line);
+            emitCondBranch(isNumB, numericB, seqB, n.line);
+        }
+
+        auto emitNumericLoop = [&](Place startP, Place limitP, uint32_t line) {
+            LocalId counter = newLocal(any);
+            emitCopyInto(counter, startP, any, line);
+            LocalId limit = newLocal(any);
+            emitCopyInto(limit, limitP, any, line);
+            Place one = emitConst(any, ConstValue::make_int(1), any, line);
+            Place stepP;
+            if (rn.kind == NodeKind::RangeExpr)
+                stepP = emitConst(any, ConstValue::make_float(stepD), any, line);
+            else
+                stepP = emitConst(any, ConstValue::make_int(static_cast<int64_t>(stepD)), any,
+                                  line);
+            BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
+            emitGoto(condB);
+            c_->cur = condB;
+            c_->terminated = false;
+            Place cmp = emitBinTemp(stepD > 0 ? MB_LT : MB_GT, Place::of(counter),
+                                    Place::of(limit), any, line);
+            Place condBool = toBool(cmp, any, line);
+            emitCondBranch(condBool, bodyB, endB, line);
+            c_->cur = bodyB;
+            c_->terminated = false;
+            storeLoopVar(Place::of(counter), line);
+            c_->loops.emplace_back(stepB, endB);
+            if (isList(n.f[2])) lowerStmts(listOf(n.f[2].idx));
+            c_->loops.pop_back();
+            if (!c_->terminated) emitGoto(stepB);
+            c_->cur = stepB;
+            c_->terminated = false;
+            Place next = emitBinTemp(MB_ADD, Place::of(counter), stepP, any, line);
+            emitCopyInto(counter, next, any, line);
+            emitGoto(condB);
+            (void)one;
+        };
+        auto emitSeqLoop = [&](Place seqP, uint32_t line) {
+            LocalId seq = newLocal(any);
+            emitCopyInto(seq, seqP, any, line);
+            Place lenP = emitBuiltinCall("$iter_len", {Place::of(seq)}, true, line);
+            LocalId len = newLocal(any);
+            emitCopyInto(len, lenP, any, line);
+            LocalId idx = newLocal(any);
+            if (stepD > 0) {
+                emitCopyInto(idx, emitConst(any, ConstValue::make_int(0), any, line), any, line);
+            } else {
+                Place one = emitConst(any, ConstValue::make_int(1), any, line);
+                Place lm1 = emitBinTemp(MB_SUB, Place::of(len), one, any, line);
+                emitCopyInto(idx, lm1, any, line);
+            }
+            Place stepP = emitConst(any, ConstValue::make_int(static_cast<int64_t>(stepD)), any,
+                                    line);
+            BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
+            emitGoto(condB);
+            c_->cur = condB;
+            c_->terminated = false;
+            Place zero = emitConst(any, ConstValue::make_int(0), any, line);
+            Place cmp = (stepD > 0)
+                            ? emitBinTemp(MB_LT, Place::of(idx), Place::of(len), any, line)
+                            : emitBinTemp(MB_GE, Place::of(idx), zero, any, line);
+            Place condBool = toBool(cmp, any, line);
+            emitCondBranch(condBool, bodyB, endB, line);
+            c_->cur = bodyB;
+            c_->terminated = false;
+            Place elem = emitBuiltinCall("$index_get", {Place::of(seq), Place::of(idx)}, true,
+                                         line);
+            storeLoopVar(elem, line);
+            c_->loops.emplace_back(stepB, endB);
+            if (isList(n.f[2])) lowerStmts(listOf(n.f[2].idx));
+            c_->loops.pop_back();
+            if (!c_->terminated) emitGoto(stepB);
+            c_->cur = stepB;
+            c_->terminated = false;
+            Place next = emitBinTemp(MB_ADD, Place::of(idx), stepP, any, line);
+            emitCopyInto(idx, next, any, line);
+            emitGoto(condB);
+        };
+
+        // 数值分支
+        c_->cur = numericB;
+        c_->terminated = false;
+        if (rn.kind == NodeKind::RangeExpr) {
+            // start 已求值到 baseAny；区间直接走数值循环并结束
+            Place endP = lowerExpr(endNode, nullptr);
+            emitNumericLoop(Place::of(baseAny), endP, n.line);
+            c_->cur = endB;
+            c_->terminated = false;
+            return;
+        }
+        // 0..E by S：baseAny 是数字；limit = iter_len(E)（负/0 长度由原语钳制）
+        {
+            Place limit = emitBuiltinCall("$iter_len", {Place::of(baseAny)}, true, n.line);
+            Place zero = emitConst(any, ConstValue::make_int(0), any, n.line);
+            emitNumericLoop(zero, limit, n.line);
+        }
+        c_->cur = seqB;
+        c_->terminated = false;
+        {
+            Place seq = emitBuiltinCall("$for_keys", {Place::of(baseAny)}, true, n.line);
+            emitSeqLoop(seq, n.line);
+        }
+        c_->cur = endB;
+        c_->terminated = false;
+        return;
+    }
+
+    // 普通 for-in
+    {
         LocalId rangeTmp = newLocal(any);
-        Place rp = lowerExpr(rangeNode, nullptr);
+        Place rp = lowerExpr(iterNode, nullptr);
         emitCopyInto(rangeTmp, coerce(rp, placeTypeOf(rp), any, n.line), any, n.line);
         Place isnum = emitBuiltinCall("$is_number", {Place::of(rangeTmp)}, true, n.line);
         Place isnumB = toBool(isnum, placeTypeOf(isnum), n.line);
         BlockId numB = newBlock(), seqB = newBlock(), endB = newBlock();
         emitCondBranch(isnumB, numB, seqB, n.line);
-
         auto emitLoop = [&](Place limitP, bool isNumeric, Place seqP) {
             LocalId idx = newLocal(any);
-            emitCopyInto(idx, emitConst(any, ConstValue::make_int(0), any, n.line),
-                         any, n.line);
+            emitCopyInto(idx, emitConst(any, ConstValue::make_int(0), any, n.line), any, n.line);
             BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
             emitGoto(condB);
             c_->cur = condB;
@@ -1111,11 +2554,11 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             c_->cur = bodyB;
             c_->terminated = false;
             if (isNumeric) {
-                emitCopyInto(varId, Place::of(idx), any, n.line);
+                storeLoopVar(Place::of(idx), n.line);
             } else {
-                Place elem = emitBuiltinCall("$index_get", {seqP, Place::of(idx)},
-                                             true, n.line);
-                emitCopyInto(varId, elem, any, n.line);
+                Place elem =
+                    emitBuiltinCall("$index_get", {seqP, Place::of(idx)}, true, n.line);
+                storeLoopVar(elem, n.line);
             }
             c_->loops.emplace_back(stepB, endB);
             if (isList(n.f[2])) lowerStmts(listOf(n.f[2].idx));
@@ -1128,76 +2571,19 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             emitCopyInto(idx, next, any, n.line);
             emitGoto(condB);
         };
-
         c_->cur = numB;
         c_->terminated = false;
         Place numLimit = emitBuiltinCall("$iter_len", {Place::of(rangeTmp)}, true, n.line);
         emitLoop(numLimit, true, Place{});
-
         c_->cur = seqB;
         c_->terminated = false;
         Place seq = emitBuiltinCall("$for_keys", {Place::of(rangeTmp)}, true, n.line);
         Place seqLimit = emitBuiltinCall("$iter_len", {seq}, true, n.line);
         emitLoop(seqLimit, false, seq);
-
         c_->cur = endB;
         c_->terminated = false;
-        return;
+        (void)readLoopVar;
     }
-
-    uint32_t startNode = 0;
-    uint32_t endNode = rangeNode;
-    bool hasStart = false;
-    int64_t stepVal = 1;
-    if (rn.kind == NodeKind::RangeExpr) {
-        startNode = nodeIdOf(rn.f[0], rn.line);
-        endNode = nodeIdOf(rn.f[1], rn.line);
-        hasStart = true;
-        if (isNode(rn.f[2]) && !constIntOf(rn.f[2].idx, &stepVal))
-            fail(rn.line, "for 的 by 步长必须是编译期整数字面量");
-    } else if (rn.kind == NodeKind::SteppedExpr) {
-        fail(rn.line, "AST→MIR: for ... by ...（非范围形式）暂不支持");
-    }
-    if (stepVal == 0) fail(n.line, "for 步长不能为 0");
-
-    Place initP = hasStart ? lowerExpr(startNode, nullptr)
-                           : emitConst(any, ConstValue::make_int(0), any, n.line);
-    initP = coerce(initP, placeTypeOf(initP), any, n.line);
-    emitCopyInto(varId, initP, any, n.line);
-    Place endP = lowerExpr(endNode, nullptr);
-    endP = coerce(endP, placeTypeOf(endP), any, n.line);
-    // 与旧管线直译器/AOT 语义一致：RangeExpr 的步进常量是 VT_NUM（double），
-    // 因此首轮迭代为起始字面量原值，后续迭代提升为浮点数；非范围 `for (x in N)`
-    // 的步进保持整数。
-    Place stepP = hasStart ? emitConst(any, ConstValue::make_float(static_cast<double>(stepVal)), any, n.line)
-                           : emitConst(any, ConstValue::make_int(stepVal), any, n.line);
-
-    BlockId condB = newBlock();
-    BlockId bodyB = newBlock();
-    BlockId stepB = newBlock();
-    BlockId endB = newBlock();
-    emitGoto(condB);
-    c_->cur = condB;
-    c_->terminated = false;
-    Place cmp = emitBinTemp(stepVal > 0 ? MB_LT : MB_GT, Place::of(varId), endP, any, n.line);
-    Place condBool = toBool(cmp, any, n.line);
-    emitCondBranch(condBool, bodyB, endB, n.line);
-
-    c_->cur = bodyB;
-    c_->terminated = false;
-    c_->loops.emplace_back(stepB, endB);
-    if (isList(n.f[2])) lowerStmts(listOf(n.f[2].idx));
-    c_->loops.pop_back();
-    if (!c_->terminated) emitGoto(stepB);
-
-    c_->cur = stepB;
-    c_->terminated = false;
-    Place next = emitBinTemp(MB_ADD, Place::of(varId), stepP, any, n.line);
-    emitCopyInto(varId, next, any, n.line);
-    emitGoto(condB);
-
-    c_->cur = endB;
-    c_->terminated = false;
 }
 
 void Lowerer::emitTryLeaveActive(bool all) {
@@ -1213,8 +2599,6 @@ void Lowerer::emitTryLeaveActive(bool all) {
 
 void Lowerer::emitReturnWithFinally(uint32_t line) {
     (void)line;
-    // 找最内层带 finally 的帧：设置 pendingAction=1 后执行 finally，
-    // finally 结束后再逐层向外传播 return（finally 内 return 可覆盖）。
     for (auto it = c_->tryStack.rbegin(); it != c_->tryStack.rend(); ++it) {
         if (!it->finallyB.valid() || it->inFinally) continue;
         Place act = emitConst(tys_.i32(), ConstValue::make_int(1), tys_.i32(), line);
@@ -1238,20 +2622,17 @@ void Lowerer::lowerTry(uint32_t nodeId) {
     const bool hasFinally = n.kind == NodeKind::TryFinallyStatement && isList(n.f[3]);
     const uint32_t slotMain = c_->nextLandingSlot++;
     const LocalId hit = newLocal(tys_.bool_());
-
     BlockId dispatchB = newBlock();
     BlockId tryB = newBlock();
     BlockId tryExitB = newBlock();
     BlockId afterB = newBlock();
-
     Statement enter;
     enter.op = Op::TryEnter;
     enter.place = Place::of(hit);
     enter.disc = slotMain;
     emit(std::move(enter));
     emitCondBranch(Place::of(hit), dispatchB, tryB, n.line);
-
-    // ---- try body ----
+    // try body
     c_->cur = tryB;
     c_->terminated = false;
     FnCtx::TryFrame mainFrame;
@@ -1268,8 +2649,7 @@ void Lowerer::lowerTry(uint32_t nodeId) {
         emitTryLeaveActive();
         emitGoto(tryExitB);
     }
-
-    // ---- dispatch (unwind from try body; landing already popped by qot_ljmp) ----
+    // dispatch
     c_->cur = dispatchB;
     c_->terminated = false;
     {
@@ -1280,18 +2660,22 @@ void Lowerer::lowerTry(uint32_t nodeId) {
     }
     if (hasCatch) {
         if (isStr(n.f[1])) {
-            const LocalId cv = lookupLocal(ast_.strAt(n.f[1].idx), n.line);
-            Statement s;
-            s.op = Op::Assign;
-            s.place = Place::of(cv);
-            s.rvalue.op = Op::Thrown;
-            s.rvalue.result_ty = tys_.any();
-            s.span.line = n.line;
-            emit(std::move(s));
+            const std::string cvName = ast_.strAt(n.f[1].idx);
+            VarPath cvp = resolveVar(cvName);
+            if (cvp.kind != VarPath::Unresolved) {
+                LocalId th = newLocal(tys_.any());
+                Statement s;
+                s.op = Op::Assign;
+                s.place = Place::of(th);
+                s.rvalue.op = Op::Thrown;
+                s.rvalue.result_ty = tys_.any();
+                s.span.line = n.line;
+                emit(std::move(s));
+                assignPathValue(cvp, Place::of(th), tys_.any(), n.line);
+            }
         }
         uint32_t slotCatch = slotMain;
         if (hasFinally) {
-            // catch 体自身抛异常时也要执行 finally 再重抛
             slotCatch = c_->nextLandingSlot++;
             const LocalId hitC = newLocal(tys_.bool_());
             BlockId catchUnwindB = newBlock();
@@ -1302,7 +2686,6 @@ void Lowerer::lowerTry(uint32_t nodeId) {
             ce.disc = slotCatch;
             emit(std::move(ce));
             emitCondBranch(Place::of(hitC), catchUnwindB, catchBodyB, n.line);
-
             c_->cur = catchUnwindB;
             c_->terminated = false;
             {
@@ -1314,7 +2697,6 @@ void Lowerer::lowerTry(uint32_t nodeId) {
             Place act2 = emitConst(tys_.i32(), ConstValue::make_int(2), tys_.i32(), n.line);
             emitCopyInto(mainFrame.pendingAction, act2, tys_.i32(), n.line);
             emitGoto(mainFrame.finallyB);
-
             c_->cur = catchBodyB;
             c_->terminated = false;
         }
@@ -1339,8 +2721,7 @@ void Lowerer::lowerTry(uint32_t nodeId) {
     } else {
         emitGoto(afterB);
     }
-
-    // ---- try normal exit ----
+    // try normal exit
     c_->cur = tryExitB;
     c_->terminated = false;
     if (hasFinally) {
@@ -1350,8 +2731,7 @@ void Lowerer::lowerTry(uint32_t nodeId) {
     } else {
         emitGoto(afterB);
     }
-
-    // ---- finally body ----
+    // finally body
     if (hasFinally) {
         c_->cur = mainFrame.finallyB;
         c_->terminated = false;
@@ -1362,7 +2742,6 @@ void Lowerer::lowerTry(uint32_t nodeId) {
         lowerStmts(listOf(n.f[3].idx));
         c_->tryStack.pop_back();
         if (!c_->terminated) {
-            // pendingAction: 0=正常, 1=return（继续向外层 finally 传播）, 2=重抛
             BlockId retB = newBlock();
             BlockId rethrowB = newBlock();
             const ConstId c1 = c_->body->consts.push(ConstValue::make_int(1));
@@ -1377,11 +2756,9 @@ void Lowerer::lowerTry(uint32_t nodeId) {
             sw.cases_n = 2;
             sw.otherwise = afterB;
             setTerm(std::move(sw));
-
             c_->cur = retB;
             c_->terminated = false;
             emitReturnWithFinally(n.line);
-
             c_->cur = rethrowB;
             c_->terminated = false;
             Terminator rt;
@@ -1390,151 +2767,11 @@ void Lowerer::lowerTry(uint32_t nodeId) {
             setTerm(std::move(rt));
         }
     }
-
     c_->cur = afterB;
     c_->terminated = false;
 }
 
-void Lowerer::predeclareVar(const std::string& name, Ty ty, uint32_t line) {
-    for (const auto& kv : c_->locals) {
-        if (kv.first == name) {
-            if (c_->body->locals[kv.second].ty != ty) {
-                fail(line, "变量 '" + name + "' 在同函数内类型重复声明冲突");
-            }
-            return;
-        }
-    }
-    LocalId id = newLocal(ty, true);
-    bindLocal(name, id);
-    c_->predecl.push_back(id);
-}
-
-void Lowerer::predeclareStmts(const std::vector<Slot>& stmts) {
-    for (const Slot& st : stmts) {
-        if (!isNode(st)) continue;
-        const Node& n = node(st.idx);
-        switch (n.kind) {
-            case NodeKind::VarDeclaration:
-            case NodeKind::ConstDeclaration:
-            case NodeKind::ArrayDeclaration:
-            case NodeKind::DictDeclaration:
-                predeclareVar(strOf(n.f[0], n.line), tys_.any(), n.line);
-                break;
-            case NodeKind::TypedVarDeclaration:
-                predeclareVar(strOf(n.f[1], n.line), tyFromName(strOf(n.f[0], n.line), n.line), n.line);
-                break;
-            case NodeKind::IfStatement: {
-                if (isList(n.f[1])) predeclareStmts(listOf(n.f[1].idx));
-                if (isList(n.f[2])) {
-                    for (const Slot& es : listOf(n.f[2].idx)) {
-                        if (!isNode(es)) continue;
-                        const Node& en = node(es.idx);
-                        if (isList(en.f[1])) predeclareStmts(listOf(en.f[1].idx));
-                    }
-                }
-                if (isNode(n.f[3])) {
-                    const Node& el = node(n.f[3].idx);
-                    if (el.kind == NodeKind::ElseClause && isList(el.f[0]))
-                        predeclareStmts(listOf(el.f[0].idx));
-                }
-                break;
-            }
-            case NodeKind::WhileStatement:
-                if (isList(n.f[1])) predeclareStmts(listOf(n.f[1].idx));
-                break;
-            case NodeKind::ForStatement:
-                predeclareVar(strOf(n.f[0], n.line), tys_.any(), n.line);
-                if (isList(n.f[2])) predeclareStmts(listOf(n.f[2].idx));
-                break;
-            case NodeKind::TryStatement:
-            case NodeKind::TryFinallyStatement: {
-                if (isList(n.f[0])) predeclareStmts(listOf(n.f[0].idx));
-                if (isStr(n.f[1]))
-                    predeclareVar(ast_.strAt(n.f[1].idx), tys_.any(), n.line);
-                if (isList(n.f[2])) predeclareStmts(listOf(n.f[2].idx));
-                if (n.kind == NodeKind::TryFinallyStatement && isList(n.f[3]))
-                    predeclareStmts(listOf(n.f[3].idx));
-                break;
-            }
-            default:
-                break;
-        }
-    }
-}
-
-void Lowerer::emitPreinit() {
-    for (LocalId id : c_->predecl) {
-        Ty ty = c_->body->locals[id].ty;
-        Place v = emitConst(ty, defaultConstFor(ty), ty, 0);
-        emitCopyInto(id, v, ty, 0);
-    }
-    // 返回值槽 l0 在入口统一初始化：try/finally 多路径汇合时 l0 所有权状态一致
-    if (c_->retTy && isAnyTy(c_->retTy)) {
-        Place v = emitConst(c_->retTy, ConstValue::make_none(), c_->retTy, 0);
-        emitCopyInto(LocalId(0), v, c_->retTy, 0);
-    }
-}
-
-void Lowerer::scanTopFuncs(const std::vector<Slot>& stmts) {
-    for (const Slot& st : stmts) {
-        if (!isNode(st)) continue;
-        const Node& n = node(st.idx);
-        if (n.kind == NodeKind::FuncDeclaration) {
-            const std::string name = strOf(n.f[1], n.line);
-            if (mod_.find(name).valid()) fail(n.line, "函数重复定义: " + name);
-            FnSig sig;
-            sig.ret = tys_.any();
-            if (isList(n.f[2])) {
-                for (size_t k = 0; k < listOf(n.f[2].idx).size(); ++k) sig.params.push_back(tys_.any());
-            }
-            FuncId fid = mod_.add_user(name, sig);
-            funcNodeToId_[st.idx] = fid;
-        } else if (n.kind == NodeKind::TypedFuncDeclaration) {
-            const std::string retName = strOf(n.f[0], n.line);
-            const std::string name = strOf(n.f[1], n.line);
-            if (mod_.find(name).valid()) fail(n.line, "函数重复定义: " + name);
-            FnSig sig;
-            sig.ret = tyFromName(retName, n.line);
-            if (!isList(n.f[2]) || !isList(n.f[3]) ||
-                listOf(n.f[2].idx).size() != listOf(n.f[3].idx).size()) {
-                fail(n.line, "typed 函数形参类型与形参表不匹配");
-            }
-            for (const Slot& ts : listOf(n.f[2].idx)) {
-                sig.params.push_back(tyFromName(strOf(ts, n.line), n.line));
-            }
-            FuncId fid = mod_.add_user(name, sig);
-            funcNodeToId_[st.idx] = fid;
-        }
-    }
-}
-
-void Lowerer::lowerFunction(uint32_t nodeId, FuncId fid) {
-    const Node& n = node(nodeId);
-    FuncDecl& fd = mod_.func(fid);
-    FnCtx ctx;
-    ctx.func = fid;
-    ctx.body = &fd.body;
-    ctx.retTy = fd.sig.ret ? fd.sig.ret : tys_.any();
-    ctx.cur = Body::entry();
-    ctx.terminated = false;
-    c_ = &ctx;
-    const bool typed = n.kind == NodeKind::TypedFuncDeclaration;
-    const Slot& paramsSlot = typed ? n.f[3] : n.f[2];
-    if (isList(paramsSlot)) {
-        const auto& ps = listOf(paramsSlot.idx);
-        for (size_t i = 0; i < ps.size(); ++i) {
-            bindLocal(strOf(ps[i], n.line), LocalId(static_cast<uint32_t>(1 + i)));
-        }
-    }
-    const Slot& bodySlot = typed ? n.f[5] : n.f[3];
-    if (isList(bodySlot)) {
-        predeclareStmts(listOf(bodySlot.idx));
-        emitPreinit();
-        lowerStmts(listOf(bodySlot.idx));
-    }
-    finishFunction(ctx);
-    c_ = nullptr;
-}
+// ============================================================ 作用域体 lowering
 
 void Lowerer::finishFunction(FnCtx& ctx) {
     c_ = &ctx;
@@ -1542,7 +2779,8 @@ void Lowerer::finishFunction(FnCtx& ctx) {
         const Ty rt = ctx.retTy;
         const bool isNone = rt && rt->kind == TyKind::None;
         if (!isNone) {
-            Place v = emitConst(rt, defaultConstFor(rt), rt, 0);
+            Place v = isAnyTy(rt) ? emitNullAny(0)
+                                  : emitConst(rt, defaultConstFor(rt), rt, 0);
             emitCopyInto(LocalId(0), v, rt, 0);
         }
         Terminator t;
@@ -1552,6 +2790,169 @@ void Lowerer::finishFunction(FnCtx& ctx) {
     }
     rebuild_preds(*ctx.body);
 }
+
+void Lowerer::lowerScopeBody(Scope* sc) {
+    FnCtx ctx;
+    ctx.scope = sc;
+    ctx.func = sc->func;
+    FuncDecl& fd = mod_.func(sc->func);
+    ctx.body = &fd.body;
+    ctx.retTy = sc->retTy ? sc->retTy : tys_.any();
+    const uint32_t nUser = fd.user_params;
+    ctx.genvLocal = LocalId(1 + nUser);
+    ctx.cenvLocal = LocalId(2 + nUser);
+    ctx.cur = Body::entry();
+    ctx.terminated = false;
+    c_ = &ctx;
+    curScope_ = sc;
+    if (ctx.retTy && isAnyTy(ctx.retTy)) {
+        Place z = emitNullAny(0);
+        emitCopyInto(LocalId(0), z, ctx.retTy, 0);
+    }
+    // 参数局部槽映射（make_empty_body 已创建 1..arg_count）
+    for (uint32_t i = 0; i < sc->paramNames.size() && i < nUser; ++i) {
+        sc->localIds[sc->paramNames[i]] = LocalId(1 + i);
+        sc->localTys[sc->paramNames[i]] =
+            (i < fd.sig.params.size()) ? fd.sig.params[i] : tys_.any();
+    }
+    // 帧环境（若存在捕获变量）
+    if (sc->frameEnv) {
+        std::vector<Place> args;
+        {
+            LocalId ctmp = newLocal(tys_.any());
+            emitCopyInto(ctmp, Place::of(ctx.cenvLocal), tys_.any(), 0);
+            args.push_back(Place::of(ctmp));
+        }
+        args.push_back(emitIntAny(static_cast<int64_t>(sc->captured.size()), 0));
+        Place fenvP = emitBuiltinCall("$env_new", args, true, 0);
+        sc->fenvLocal = fenvP.local;
+        // 捕获参数写入槽
+        for (uint32_t i = 0; i < sc->paramNames.size(); ++i) {
+            const std::string& pn = sc->paramNames[i];
+            auto es = sc->envSlot.find(pn);
+            if (es == sc->envSlot.end()) continue;
+            if (i >= nUser) break;
+            Place pv = Place::of(LocalId(1 + i));
+            Ty pty = fd.sig.params[i];
+            Place anyv = coerce(pv, pty, tys_.any(), 0);
+            emitBuiltinCall("$env_set",
+                            {Place::of(sc->fenvLocal), emitIntAny(es->second, 0), anyv},
+                            false, 0);
+        }
+    }
+    predeclareAndPreinit(sc);
+    if (sc->isLambda) {
+        const Node& ln = node(sc->nodeId);
+        if (!isNode(ln.f[1])) fail(ln.line, "AST→MIR: lambda 缺少表达式体");
+        Place v = lowerExpr(ln.f[1].idx, nullptr);
+        v = coerce(v, placeTypeOf(v), ctx.retTy, ln.line);
+        emitCopyInto(LocalId(0), v, ctx.retTy, ln.line);
+        Terminator t;
+        t.op = Op::Return;
+        t.place = Place::of(LocalId(0));
+        setTerm(std::move(t));
+    } else {
+        const Node& fn = node(sc->nodeId);
+        Slot bodySlot;
+        if (fn.kind == NodeKind::TypedFuncDeclaration) bodySlot = fn.f[5];
+        else bodySlot = fn.f[3];
+        if (isList(bodySlot)) lowerStmts(listOf(bodySlot.idx));
+    }
+    finishFunction(ctx);
+    c_ = nullptr;
+    curScope_ = nullptr;
+}
+
+void Lowerer::lowerLambdaScope(Scope* sc) {
+    // 与普通 scope 相同，差别只在体为表达式（lowerScopeBody 已分支处理）
+    lowerScopeBody(sc);
+}
+
+void Lowerer::lowerCtorScope(Scope* sc) {
+    FnCtx ctx;
+    ctx.scope = sc;
+    ctx.func = sc->func;
+    FuncDecl& fd = mod_.func(sc->func);
+    ctx.body = &fd.body;
+    ctx.retTy = sc->retTy ? sc->retTy : tys_.any();
+    const uint32_t nUser = fd.user_params;
+    ctx.genvLocal = LocalId(1 + nUser);
+    ctx.cenvLocal = LocalId(2 + nUser);
+    ctx.cur = Body::entry();
+    ctx.terminated = false;
+    c_ = &ctx;
+    curScope_ = sc;
+    if (ctx.retTy && isAnyTy(ctx.retTy)) {
+        Place z = emitNullAny(0);
+        emitCopyInto(LocalId(0), z, ctx.retTy, 0);
+    }
+    for (uint32_t i = 0; i < sc->paramNames.size() && i < nUser; ++i) {
+        sc->localIds[sc->paramNames[i]] = LocalId(1 + i);
+        sc->localTys[sc->paramNames[i]] = tys_.any();
+    }
+    if (sc->frameEnv) {
+        std::vector<Place> args;
+        {
+            LocalId ctmp = newLocal(tys_.any());
+            emitCopyInto(ctmp, Place::of(ctx.cenvLocal), tys_.any(), 0);
+            args.push_back(Place::of(ctmp));
+        }
+        args.push_back(emitIntAny(static_cast<int64_t>(sc->captured.size()), 0));
+        Place fenvP = emitBuiltinCall("$env_new", args, true, 0);
+        sc->fenvLocal = fenvP.local;
+        for (uint32_t i = 0; i < sc->paramNames.size(); ++i) {
+            const std::string& pn = sc->paramNames[i];
+            auto es = sc->envSlot.find(pn);
+            if (es == sc->envSlot.end()) continue;
+            Place anyv = coerce(Place::of(LocalId(1 + i)), tys_.any(), tys_.any(), 0);
+            emitBuiltinCall("$env_set",
+                            {Place::of(sc->fenvLocal), emitIntAny(es->second, 0), anyv},
+                            false, 0);
+        }
+    }
+    // 预声明：先为 this 局部槽建好（若未被捕获）
+    if (!sc->envSlot.count("this")) {
+        LocalId th = newLocal(tys_.any(), true);
+        sc->localIds["this"] = th;
+        sc->localTys["this"] = tys_.any();
+    }
+    predeclareAndPreinit(sc);
+    // 创建对象实例并绑定 this
+    Place obj = emitBuiltinCall("$obj_new", {emitIntAny(sc->ctorTid, 0)}, true, 0);
+    assignVarByName("this", obj, 0);
+    // 字段默认值（声明顺序）
+    if (sc->ctorTid >= 0 && static_cast<size_t>(sc->ctorTid) < classFields_.size()) {
+        for (const FieldInfo& fi : classFields_[static_cast<size_t>(sc->ctorTid)]) {
+            if (!isNode(fi.init)) continue;
+            Place val = lowerExpr(fi.init.idx, nullptr);
+            val = coerce(val, placeTypeOf(val), tys_.any(), fi.line);
+            VarPath tvp = resolveVar("this");
+            Place objRead = readVarPath(tvp, nullptr, fi.line);
+            const int fid = mod_.field_id(fi.name);
+            emitBuiltinCall("$obj_set", {objRead, emitIntAny(fid, fi.line), val}, false,
+                            fi.line);
+        }
+    }
+    // init 方法体
+    if (sc->ctorInitNode) {
+        const Node& m = node(sc->ctorInitNode);
+        if (isList(m.f[3])) lowerStmts(listOf(m.f[3].idx));
+    }
+    if (!ctx.terminated) {
+        VarPath tvp = resolveVar("this");
+        Place objRead = readVarPath(tvp, nullptr, 0);
+        emitCopyInto(LocalId(0), objRead, tys_.any(), 0);
+        Terminator t;
+        t.op = Op::Return;
+        t.place = Place::of(LocalId(0));
+        setTerm(std::move(t));
+    }
+    finishFunction(ctx);
+    c_ = nullptr;
+    curScope_ = nullptr;
+}
+
+// ============================================================ 顶层驱动
 
 MirLowerResult Lowerer::run(uint32_t root) {
     MirLowerResult res;
@@ -1575,7 +2976,6 @@ MirLowerResult Lowerer::run(uint32_t root) {
         {"bit_not", QMIR_BI_BIT_NOT},
         {"bit_shl", QMIR_BI_BIT_SHL},
         {"bit_shr", QMIR_BI_BIT_SHR},
-        // 内部容器构造/下标（由字面量与下标节点发射）
         {"$arr_new", QMIR_BI_ARR_NEW},
         {"$dict_new", QMIR_BI_DICT_NEW},
         {"$index_get", QMIR_BI_INDEX_GET},
@@ -1583,47 +2983,82 @@ MirLowerResult Lowerer::run(uint32_t root) {
         {"$is_number", QMIR_BI_IS_NUMBER},
         {"$iter_len", QMIR_BI_ITER_LEN},
         {"$for_keys", QMIR_BI_FOR_KEYS},
+        {"$env_new", QMIR_BI_ENV_NEW},
+        {"$env_get", QMIR_BI_ENV_GET},
+        {"$env_set", QMIR_BI_ENV_SET},
+        {"$env_up_get", QMIR_BI_ENV_UP_GET},
+        {"$env_up_set", QMIR_BI_ENV_UP_SET},
+        {"$closure_new", QMIR_BI_CLOSURE_NEW},
+        {"$dyn_call", QMIR_BI_DYN_CALL},
+        {"$obj_new", QMIR_BI_OBJ_NEW},
+        {"$obj_get", QMIR_BI_OBJ_GET},
+        {"$obj_set", QMIR_BI_OBJ_SET},
+        {"$method_call", QMIR_BI_METHOD_CALL},
+        {"$none_val", QMIR_BI_NONE_VAL},
+        {"$logic_op", QMIR_BI_LOGIC_OP},
     };
     try {
-        if (!isNode(ast_.nodeAt(root).f[0]) && !isList(ast_.nodeAt(root).f[0]))
-            fail(0, "根节点缺少语句列表");
-        Slot stmtsSlot = ast_.nodeAt(root).f[0];
-        if (!isList(stmtsSlot)) fail(0, "根节点缺少语句列表");
-        const std::vector<Slot>& stmts = listOf(stmtsSlot.idx);
+        const Node& rootNode = ast_.nodeAt(root);
+        if (!isList(rootNode.f[0])) fail(0, "根节点缺少语句列表");
+        const std::vector<Slot>& stmts = listOf(rootNode.f[0].idx);
+        // 注册全部内部/通用内建函数实体
         for (const auto& kv : builtins_) {
             FnSig sig;
             sig.ret = tys_.any();
             sig.variadic = true;
             sig.params.push_back(tys_.any());
-            mod_.add_builtin(kv.second, "builtin:" + kv.first, sig);
+            FuncId fid = mod_.add_builtin(kv.second, "builtin:" + kv.first, sig);
+            internalBuiltins_[kv.first] = fid;
         }
-        scanTopFuncs(stmts);
-        FnSig mainSig;
-        mainSig.ret = tys_.none();
-        FuncId mainId = mod_.add_user("<main>", mainSig);
-        mod_.set_entry(mainId);
+        // main scope
+        scopeStore_.emplace_back();
+        mainScope_ = &scopeStore_.back();
+        mainScope_->isMain = true;
+        mainScope_->retTy = tys_.none();
+        {
+            FnSig msig;
+            msig.ret = tys_.none();
+            msig.params.push_back(tys_.any());
+            msig.params.push_back(tys_.any());
+            FuncId mainId = mod_.add_user("<main>", msig);
+            mainScope_->func = mainId;
+            FuncDecl& mfd = mod_.func(mainId);
+            mfd.user_params = 0;
+            mod_.set_entry(mainId);
+        }
+        // 全局名收集 + 预扫描
+        collectGlobalsStmts(stmts);
+        mod_.global_count = static_cast<uint32_t>(globalNames_.size());
+        for (const Slot& st : stmts) {
+            if (!isNode(st)) continue;
+            scanTopLevelStmt(st.idx);
+        }
+        resolveCaptures();
+        // 降低 main
         {
             FnCtx ctx;
-            ctx.func = mainId;
-            ctx.body = &mod_.func(mainId).body;
+            ctx.scope = mainScope_;
+            ctx.func = mainScope_->func;
+            ctx.body = &mod_.func(mainScope_->func).body;
             ctx.retTy = tys_.none();
-            ctx.isMain = true;
+            ctx.genvLocal = LocalId(1);
+            ctx.cenvLocal = LocalId(2);
             ctx.cur = Body::entry();
             ctx.terminated = false;
             c_ = &ctx;
-            predeclareStmts(stmts);
-            emitPreinit();
+            curScope_ = mainScope_;
+            predeclareAndPreinit(mainScope_);
             lowerStmts(stmts);
             finishFunction(ctx);
             c_ = nullptr;
+            curScope_ = nullptr;
         }
-        for (const Slot& st : stmts) {
-            if (!isNode(st)) continue;
-            const Node& n = node(st.idx);
-            if (n.kind != NodeKind::FuncDeclaration && n.kind != NodeKind::TypedFuncDeclaration)
-                continue;
-            auto it = funcNodeToId_.find(st.idx);
-            if (it != funcNodeToId_.end()) lowerFunction(st.idx, it->second);
+        // 降低其余作用域（顶层函数 / 方法 / 构造器 / lambda）
+        for (Scope* sc : allScopes_) {
+            if (sc == mainScope_) continue;
+            if (sc->isCtor) lowerCtorScope(sc);
+            else if (sc->isLambda) lowerLambdaScope(sc);
+            else lowerScopeBody(sc);
         }
     } catch (const LowerError& e) {
         res.ok = false;

@@ -15,3 +15,4 @@ build/*
 !build/qotrt_788c4448e98c67f0.lib
 !build/qot_aot_runtime.h
 docs/*
+*.exe

@@ -26,9 +26,9 @@ ROW = re.compile(
 SPECIAL = {
     'output': ('qotrt_output', '  qotrt_output(a, argc); return qotrt_null_v();'),
 }
-# args_get 在 qotc.exe 直译器侧；vg_* GUI 内建需链 gui_*.o，QBE 生成 exe 不含，
-# MIR 子集暂不提供 GUI（明确拒绝，避免链入未定义符号）。
-SKIP = {'args_get'}
+# vg_* GUI 内建需链 gui_*.o，QBE 生成 exe 不含，MIR 子集暂不提供 GUI
+# （明确拒绝，避免链入未定义符号）。args_get 有 qotrt_args_get 可复用。
+SKIP = {}
 NATIVE_ONLY = [
     ('to_i32', 'to_i32'), ('to_u32', 'to_u32'), ('to_i64', 'to_i64'),
     ('to_u64', 'to_u64'), ('to_f32', 'to_f32'), ('to_f64', 'to_f64'),
@@ -143,15 +143,23 @@ def generate():
         out.append('    {"%s", &%s},\n' % (name, fn))
     out.append('};\n')
     out.append('static const size_t kMirBuiltinCount = sizeof(kMirBuiltins) / sizeof(kMirBuiltins[0]);\n\n')
-    out.append('static int mir_builtin_lower(const char* name) {\n'
+    out.append('static char g_mir_bi_last_name[64] = "";\n'
+               'static int g_mir_bi_last_idx = -1;\n'
+               'static int mir_builtin_lower(const char* name) {\n'
+               '    if (g_mir_bi_last_name[0] && std::strcmp(name, g_mir_bi_last_name) == 0)\n'
+               '        return g_mir_bi_last_idx;\n'
                '    size_t lo = 0, hi = kMirBuiltinCount;\n'
+               '    int found = -1;\n'
                '    while (lo < hi) {\n'
                '        size_t mid = lo + (hi - lo) / 2;\n'
                '        int c = std::strcmp(name, kMirBuiltins[mid].name);\n'
-               '        if (c == 0) return static_cast<int>(mid);\n'
+               '        if (c == 0) { found = static_cast<int>(mid); break; }\n'
                '        if (c < 0) hi = mid; else lo = mid + 1;\n'
                '    }\n'
-               '    return -1;\n'
+               '    std::strncpy(g_mir_bi_last_name, name, sizeof(g_mir_bi_last_name) - 1);\n'
+               '    g_mir_bi_last_name[sizeof(g_mir_bi_last_name) - 1] = 0;\n'
+               '    g_mir_bi_last_idx = found;\n'
+               '    return found;\n'
                '}\n')
     out.append('}  // namespace\n\n')
     out.append('extern "C" {\n')

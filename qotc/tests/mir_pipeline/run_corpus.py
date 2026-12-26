@@ -16,7 +16,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-QOTC = os.path.join(ROOT, "qotc", "qotc.exe")
+QOTC = os.path.join(ROOT, "qotc", "qotc.exe" if os.name == "nt" else "qotc")
+if not os.path.exists(QOTC):
+    QOTC = os.path.join(ROOT, "qotc", "qotc")
 BUILD = os.path.join(HERE, "build")
 CASES = os.path.join(ROOT, "testing", "cases")
 
@@ -58,10 +60,10 @@ def is_expected_ok(path):
 # 已知语义差异（旧管线宽松警告 vs 新管线显式编译错误 / 常量池 tag 细节），
 # 逐条登记而非静默忽略。
 KNOWN_DIFF = {
-    "testing\\cases\\sema\\bound_func_redefine.qot": "旧管线后定义覆盖先定义；新管线显式拒绝函数重复定义",
-    "testing\\cases\\sema\\bound_undefined_var.qot": "旧管线未定义变量返回 null；新管线显式拒绝未定义变量",
-    "testing\\cases\\native\\unbox_call_numeric.qot": "旧管线负数字面量常量池 tag 使 pick(0-7) 返回 VT_NUM；新管线返回 VT_INT",
-    "testing\\cases\\native\\feat_finally.qot": "旧管线常量池 tag 随前文状态使 for(0..4) 步进保 VT_INT；新管线统一 RangeExpr VT_NUM 口径（与独立用例一致）",
+    "testing/cases/sema/bound_func_redefine.qot": "旧管线后定义覆盖先定义；新管线显式拒绝函数重复定义",
+    "testing/cases/sema/bound_undefined_var.qot": "旧管线未定义变量返回 null；新管线显式拒绝未定义变量",
+    "testing/cases/native/unbox_call_numeric.qot": "旧管线负数字面量常量池 tag 使 pick(0-7) 返回 VT_NUM；新管线返回 VT_INT",
+    "testing/cases/native/feat_finally.qot": "旧管线常量池 tag 随前文状态使 for(0..4) 步进保 VT_INT；新管线统一 RangeExpr VT_NUM 口径（与独立用例一致）",
 }
 
 
@@ -78,7 +80,7 @@ def main():
         files = files[:limit]
     passed, skipped, failed, known = [], [], [], []
     for i, f in enumerate(files):
-        rel = os.path.relpath(f, ROOT)
+        rel = os.path.relpath(f, ROOT).replace("\\", "/")
         old = run([QOTC, "run", f])
         if old[0] != 0:
             continue  # 旧管线本身失败的用例不计入（不属于新管线对拍范围）

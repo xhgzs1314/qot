@@ -11,7 +11,7 @@
 namespace qotc {
 
 struct MirInterpOptions {
-    uint32_t max_depth = 1000;
+    uint32_t max_depth = 5000;  // 与运行时 QOT_DEFAULT_MAX_DEPTH 同口径
     uint64_t max_steps = 200000000ull;  // 死循环护栏（超限报运行时错误）
 };
 

@@ -11,6 +11,7 @@
 // 由旧 qotrt_* 内部临时构造且未经本堆的对象视为 immortal（不回收），见进度文档边界。
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus

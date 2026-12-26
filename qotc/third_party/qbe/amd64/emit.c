@@ -659,6 +659,31 @@ sysv_framesz(E *e)
 	e->fsz = 4*f + 8*o + 176*e->fn->vararg;
 }
 
+/* QOT sysv DWARF patch: map QBE GPR ids to x86-64 DWARF register numbers. */
+static int
+sysv_dwarf_reg(int r)
+{
+	switch (r) {
+	case RAX: return 0;
+	case RDX: return 1;
+	case RCX: return 2;
+	case RBX: return 3;
+	case RSI: return 4;
+	case RDI: return 5;
+	case RBP: return 6;
+	case RSP: return 7;
+	case R8:  return 8;
+	case R9:  return 9;
+	case R10: return 10;
+	case R11: return 11;
+	case R12: return 12;
+	case R13: return 13;
+	case R14: return 14;
+	case R15: return 15;
+	default: return -1;
+	}
+}
+
 void
 amd64_sysv_emitfn(Fn *fn, FILE *f)
 {
@@ -675,29 +700,50 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 	E *e;
 
 	e = &(E){.f = f, .fn = fn};
-	emitfnlnk(fn->name, &fn->lnk, f);
-	fputs("\tendbr64\n", f);
-	if (!fn->leaf || fn->vararg || fn->dynalloc) {
-		e->fp = RBP;
-		fputs("\tpushq %rbp\n\tmovq %rsp, %rbp\n", f);
-	} else
-		e->fp = RSP;
-	sysv_framesz(e);
-	if (e->fsz)
-		fprintf(f, "\tsubq $%"PRIu64", %%rsp\n", e->fsz);
-	if (fn->vararg) {
-		o = -176;
-		for (r=amd64_sysv_rsave; r<&amd64_sysv_rsave[6]; r++, o+=8)
-			fprintf(f, "\tmovq %%%s, %d(%%rbp)\n", rname[*r][0], o);
-		for (n=0; n<8; ++n, o+=16)
-			fprintf(f, "\tmovaps %%xmm%d, %d(%%rbp)\n", n, o);
-	}
-	for (r=amd64_sysv_rclob; r<&amd64_sysv_rclob[NCLR_SYSV]; r++)
-		if (fn->reg & BIT(*r)) {
-			itmp.arg[0] = TMP(*r);
-			emitf("pushq %L0", &itmp, e);
-			e->nclob++;
+	{
+		const int use_fp = !fn->leaf || fn->vararg || fn->dynalloc;
+		emitfnlnk(fn->name, &fn->lnk, f);
+		if (!T.apple)
+			fputs("\t.cfi_startproc\n", f);
+		fputs("\tendbr64\n", f);
+		if (use_fp) {
+			e->fp = RBP;
+			fputs("\tpushq %rbp\n\tmovq %rsp, %rbp\n", f);
+			if (!T.apple)
+				fputs("\t.cfi_def_cfa_offset 16\n"
+				      "\t.cfi_offset 6, -16\n"
+				      "\t.cfi_def_cfa_register 6\n", f);
+		} else
+			e->fp = RSP;
+		sysv_framesz(e);
+		if (e->fsz) {
+			fprintf(f, "\tsubq $%"PRIu64", %%rsp\n", e->fsz);
+			if (!T.apple && !use_fp)
+				fprintf(f, "\t.cfi_def_cfa_offset %"PRIu64"\n",
+				        8 + e->fsz);
 		}
+		if (fn->vararg) {
+			o = -176;
+			for (r=amd64_sysv_rsave; r<&amd64_sysv_rsave[6]; r++, o+=8)
+				fprintf(f, "\tmovq %%%s, %d(%%rbp)\n", rname[*r][0], o);
+			for (n=0; n<8; ++n, o+=16)
+				fprintf(f, "\tmovaps %%xmm%d, %d(%%rbp)\n", n, o);
+		}
+		for (r=amd64_sysv_rclob; r<&amd64_sysv_rclob[NCLR_SYSV]; r++)
+			if (fn->reg & BIT(*r)) {
+				itmp.arg[0] = TMP(*r);
+				emitf("pushq %L0", &itmp, e);
+				e->nclob++;
+				if (!T.apple) {
+					const int dr = sysv_dwarf_reg(*r);
+					if (dr >= 0)
+						fprintf(f, "\t.cfi_offset %d, -%"PRIu64"\n",
+						        dr,
+						        (uint64_t)(use_fp ? 16 : 8) +
+						            e->fsz + 8 * (uint64_t)e->nclob);
+				}
+			}
+	}
 
 	for (lbl=0, b=fn->start; b; b=b->link) {
 		if (lbl || b->npred > 1) {
@@ -715,25 +761,49 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 		case Jhlt:
 			fprintf(f, "\tud2\n");
 			break;
-		case Jret0:
+		case Jret0: {
+			const int use_fp = e->fp == RBP;
+			if (!T.apple)
+				fputs("\t.cfi_remember_state\n", f);
 			if (fn->dynalloc)
 				fprintf(f,
 					"\tmovq %%rbp, %%rsp\n"
 					"\tsubq $%"PRIu64", %%rsp\n",
 					e->fsz + e->nclob * 8);
-			for (r=&amd64_sysv_rclob[NCLR_SYSV]; r>amd64_sysv_rclob;)
-				if (fn->reg & BIT(*--r)) {
-					itmp.arg[0] = TMP(*r);
-					emitf("popq %L0", &itmp, e);
-				}
-			if (e->fp == RBP)
+			{
+				int npop = 0;
+				for (r=&amd64_sysv_rclob[NCLR_SYSV]; r>amd64_sysv_rclob;)
+					if (fn->reg & BIT(*--r)) {
+						itmp.arg[0] = TMP(*r);
+						emitf("popq %L0", &itmp, e);
+						++npop;
+						if (!T.apple) {
+							const int dr = sysv_dwarf_reg(*r);
+							if (dr >= 0)
+								fprintf(f, "\t.cfi_restore %d\n", dr);
+							if (!use_fp)
+								fprintf(f, "\t.cfi_def_cfa_offset %"PRIu64"\n",
+								        8 + e->fsz + 8 * (uint64_t)(e->nclob - npop));
+						}
+					}
+			}
+			if (e->fp == RBP) {
 				fputs("\tleave\n", f);
-			else if (e->fsz)
+				if (!T.apple)
+					fputs("\t.cfi_def_cfa 7, 8\n"
+					      "\t.cfi_restore 6\n", f);
+			} else if (e->fsz) {
 				fprintf(f,
 					"\taddq $%"PRIu64", %%rsp\n",
 					e->fsz);
+				if (!T.apple)
+					fputs("\t.cfi_def_cfa_offset 8\n", f);
+			}
 			fputs("\tret\n", f);
+			if (!T.apple)
+				fputs("\t.cfi_restore_state\n", f);
 			break;
+		}
 		case Jjmp:
 		Jmp:
 			if (b->s1 != b->link)
@@ -760,8 +830,10 @@ amd64_sysv_emitfn(Fn *fn, FILE *f)
 		}
 	}
 	id0 += fn->nblk;
-	if (!T.apple)
+	if (!T.apple) {
+		fputs("\t.cfi_endproc\n", f);
 		elf_emitfnfin(fn->name, f);
+	}
 }
 
 /*

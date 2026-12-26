@@ -19,7 +19,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RT_DIR = os.path.join(ROOT, 'qotc', 'runtime')
-LIB = os.path.join(RT_DIR, 'qotrt.lib')
+WIN = sys.platform == 'win32'
+LIB = os.path.join(RT_DIR, 'qotrt.lib' if WIN else 'libqotrt.a')
 OBJ = os.path.join(RT_DIR, 'qotrt_lib.o')
 STAMP = os.path.join(RT_DIR, 'qotrt_lib.stamp')
 CPP = os.path.join(ROOT, 'ot-asset', 'c', 'aot', 'qotrt_lib.cpp')
@@ -28,6 +29,9 @@ HDRS = [
     os.path.join(ROOT, 'ot-asset', 'c', 'aot', 'qot_tls.h'),
 ]
 FLAGS = ['-std=c++17', '-O2', '-finput-charset=utf-8', '-w']
+if not WIN:
+    # Linux 运行时链接系统 OpenSSL（见 qot_aot_runtime.h 的 POSIX TLS 分支）
+    FLAGS += ['-I/usr/include']
 
 
 def digest():

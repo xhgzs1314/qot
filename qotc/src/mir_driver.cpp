@@ -1,21 +1,30 @@
 #include "qot/mir_driver.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "qot/ast_lower.h"
 #include "qot/mir.h"
 #include "qot/mir_interp.h"
 #include "qot/mir_module.h"
+#include "qot/mir_rt.h"
 #include "qot/pass_core.h"
+#include "qot/pass_specialize.h"
 #include "qot/passes.h"
+#include "qot/qfunc_cache.h"
 #include "qot/qmod.h"
 #include "qot/qbe_lower.h"
 #include "qot/ty.h"
@@ -34,6 +43,11 @@
 #else
 #include <unistd.h>
 #endif
+
+namespace {
+// 后端目标三元组（平台唯一真相：调用约定与 unwind 元数据按它分派）。
+const char* nativeQbeTarget() { return qotc::qbeNativeTarget(); }
+}  // namespace
 
 namespace qotc {
 namespace {
@@ -67,9 +81,18 @@ bool fileExists(const std::string& p) {
 
 std::string findRuntimeFile(const std::string& name) {
     const std::string ed = exeDir();
-    std::vector<std::string> cands = {ed + "/runtime/" + name, ed + "/" + name,
-                                      ed + "/../qotc/runtime/" + name,
-                                      "qotc/runtime/" + name};
+    std::vector<std::string> names = {name};
+#ifndef _WIN32
+    // Linux 侧运行时库用 lib*.a 命名（与 Makefile/ensure_qotrt 一致）
+    if (name == "qotrt.lib") names.push_back("libqotrt.a");
+#endif
+    std::vector<std::string> cands;
+    for (const std::string& n : names) {
+        cands.push_back(ed + "/runtime/" + n);
+        cands.push_back(ed + "/" + n);
+        cands.push_back(ed + "/../qotc/runtime/" + n);
+        cands.push_back("qotc/runtime/" + n);
+    }
     for (const std::string& c : cands) {
         if (fileExists(c)) return c;
     }
@@ -101,8 +124,8 @@ struct Pipeline {
     int exit_code = 2;
 };
 
-// AST 前端 + AST→MIR + PassManager（每个 pass 后强制 verify）。
-bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipeline& pl) {
+// AST 前端 + AST→MIR + 模块级受控单态化（不做函数级 pass）。
+bool lowerMirProgram(const std::string& in, bool color, Pipeline& pl) {
     SourceFile src;
     Diag err;
     if (!src.load(in, &err)) {
@@ -157,6 +180,7 @@ bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipelin
             return false;
         }
         pl.module = std::move(lr.module);
+        pass_specialize_module(*pl.module, pl.tys, nullptr);
     } catch (const CompileError& e) {
         std::fprintf(stderr, "%s\n", e.diag.format(color).c_str());
         return false;
@@ -164,7 +188,23 @@ bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipelin
         std::fprintf(stderr, "[错误] [4000] %s\n", e.what());
         return false;
     }
+    return true;
+}
 
+// PassManager 分两阶段：front（ty_lattice→inline→specialize→opt，跨函数可读 Body）
+// 与 back（ownership_elaborate，单函数无跨函数依赖，可并发执行）。
+void buildPassManagers(PassManager& front, PassManager& back) {
+    register_core_passes(front);
+    PassInfo own;
+    own.name = "ownership_elaborate";
+    own.policy = PassPolicy::Required;
+    own.run = pass_ownership_elaborate;
+    back.add(own);
+}
+
+// 顺序管线（mirrun / --emit=mir|qbe|qasm 使用；直译器需保留全部 Body）。
+bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipeline& pl) {
+    if (!lowerMirProgram(in, color, pl)) return false;
     PassManager pm;
     try {
         register_core_passes(pm);
@@ -177,12 +217,10 @@ bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipelin
     ctx.diag = nullptr;
     ctx.module = pl.module.get();
     PassOptions popts;
-    // Round 3 起默认开启 ownership_elaborate（真实 RC 运行期已落地）。
     popts.enable("ownership_elaborate", ownership);
-
-    for (FuncDecl& fd : pl.module->funcs()) {
+    for (uint32_t fi = 0; fi < pl.module->count(); ++fi) {
+        FuncDecl& fd = pl.module->func(FuncId(fi));
         if (fd.is_builtin || fd.is_extern) continue;
-        // 先校验 lower 产出的 PreOwnership body
         VerifyOptions vo;
         vo.types = &pl.tys;
         VerifyResult vr = verify_body(fd.body, "lower", fd.body.phase, nullptr, vo);
@@ -204,22 +242,205 @@ bool buildMirPipeline(const std::string& in, bool ownership, bool color, Pipelin
     return true;
 }
 
-int emitAsmAndBuild(const Pipeline& pl, const std::string& out, const std::string& keepAsmPath,
-                    bool color) {
-    QbeLowerResult ilr = mirToQbeIl(*pl.module, pl.module->entry_id());
-    if (!ilr.ok) {
-        std::fprintf(stderr, "[错误] [4000] MIR→QBE 下降失败: %s\n", ilr.error.c_str());
-        return 2;
+struct AotStats {
+    uint32_t funcs = 0;
+    uint32_t hits = 0;
+    uint32_t compiled = 0;
+    uint32_t released = 0;
+    double parallel_ms = 0.0;
+    uint32_t workers = 0;
+};
+
+// QBE 每次库调用都从 .Lfp0/.LbbN（SysV）或 Lfp0/LbbN（Win64）重新编号；
+// 按 FuncId 给局部标签加前缀（含 "Lfp0" 浮点常量引用），使各函数独立编译的
+// 汇编片段可安全拼装进同一 gen.s（不碰撞、无需 N 次汇编进程）。
+void prefixLocalLabels(std::string& asmText, uint32_t fid) {
+    const std::string tag = "f" + std::to_string(fid) + "_";
+    for (size_t p = 0; p < asmText.size();) {
+        const size_t start = p;
+        if (asmText[p] == '.') ++p;
+        if (p < asmText.size() && asmText[p] == 'L') {
+            size_t q = p + 1;
+            while (q < asmText.size() && std::isalpha(static_cast<unsigned char>(asmText[q])))
+                ++q;
+            size_t r = q;
+            while (r < asmText.size() && std::isdigit(static_cast<unsigned char>(asmText[r])))
+                ++r;
+            const bool prevOk = start == 0 ||
+                                (!std::isalnum(static_cast<unsigned char>(asmText[start - 1])) &&
+                                 asmText[start - 1] != '_');
+            if (q > p + 1 && r > q && prevOk) {
+                asmText.insert(p + 1, tag);
+                p = p + 1 + tag.size();
+                continue;
+            }
+        }
+        ++p;
     }
-    QbeCompileResult cr = qbeCompileIl(ilr.il, "amd64_win");
-    if (!cr.ok) {
-        std::fprintf(stderr, "[错误] [4000] QBE 编译失败: %s\n", cr.error.c_str());
-        return 2;
+}
+
+// AOT 管线：qmodFuncKey 函数级磁盘缓存 + 函数级并发编译（编完立即释放 IR）。
+bool buildMirForAot(const std::string& in, bool ownership, bool color,
+                    Pipeline& pl, std::string& asmOut, AotStats& st) {
+    if (!lowerMirProgram(in, color, pl)) return false;
+    PassManager front, back;
+    try {
+        buildPassManagers(front, back);
+    } catch (const std::exception& e) {
+        pl.error = std::string("pass 注册失败: ") + e.what();
+        return false;
     }
+    PassContext ctx;
+    ctx.types = &pl.tys;
+    ctx.diag = nullptr;
+    ctx.module = pl.module.get();
+    PassOptions poptsFront;
+    poptsFront.enable("ownership_elaborate", false);
+
+    const std::string target = nativeQbeTarget();
+    const uint64_t depIface = qmodDepInterfaceHash();
+    const uint32_t flags = (ownership ? 1u : 0u) | (target == "amd64_win" ? 2u : 0u);
+    const uint32_t nFuncs = pl.module->count();
+    std::vector<uint64_t> keys(nFuncs, 0);
+    std::vector<std::string> fragments(nFuncs);
+    std::vector<uint8_t> isHit(nFuncs, 0);
+    std::vector<uint32_t> userFuncs;
+    for (uint32_t fi = 0; fi < nFuncs; ++fi) {
+        const FuncDecl& fd = pl.module->func(FuncId(fi));
+        if (fd.is_builtin || fd.is_extern) continue;
+        userFuncs.push_back(fi);
+        ++st.funcs;
+        keys[fi] = qfuncCacheKey(
+            qfuncMirHash(*pl.module, fd, fi, target, depIface, flags), depIface);
+        if (qfuncCacheLoad(keys[fi], fragments[fi])) {
+            isHit[fi] = 1;
+            ++st.hits;
+        }
+    }
+
+    // 阶段 A：仅对未命中函数顺序执行 front passes；此阶段所有 Body 保持存活供 inline 读取。
+    std::vector<uint32_t> misses;
+    auto nodeCount = [&](uint32_t fi) -> uint32_t {
+        const Body& b = pl.module->func(FuncId(fi)).body;
+        uint32_t n = 0;
+        for (uint32_t bi = 0; bi < b.blocks.len(); ++bi)
+            n += static_cast<uint32_t>(b.blocks[BlockId(bi)].statements.size()) + 1;
+        return n;
+    };
+    for (uint32_t fi : userFuncs) {
+        if (isHit[fi]) continue;
+        FuncDecl& fd = pl.module->func(FuncId(fi));
+        VerifyOptions vo;
+        vo.types = &pl.tys;
+        VerifyResult vr = verify_body(fd.body, "lower", fd.body.phase, nullptr, vo);
+        if (!vr.ok()) {
+            pl.error = "函数 " + fd.name + " 的 MIR 未通过 verify(lower): " + vr.errors.front().message;
+            return false;
+        }
+        try {
+            PassRunResult pr = front.run(ctx, fd.body, poptsFront);
+            if (!pr.ok()) {
+                pl.error = "函数 " + fd.name + " 的 pass '" + pr.failed_pass + "' 失败: " + pr.error;
+                return false;
+            }
+        } catch (const MirError& e) {
+            pl.error = "函数 " + fd.name + " 的 pass 失败: " + e.what();
+            return false;
+        }
+        misses.push_back(fi);
+    }
+
+    // 阶段 B：按节点数降序入队，worker = CPU 核数（上限 12）；
+    // 每个函数编完即写盘缓存并 swap 释放 MIR Body。
+    std::sort(misses.begin(), misses.end(),
+              [&](uint32_t a, uint32_t b) { return nodeCount(a) > nodeCount(b); });
+    const uint32_t hw = std::thread::hardware_concurrency();
+    const uint32_t workers = std::max(1u, std::min(hw ? hw : 1u, 12u));
+    st.workers = workers;
+    std::atomic<uint32_t> next(0);
+    std::atomic<bool> failed(false);
+    std::mutex errMu;
+    auto t0 = std::chrono::steady_clock::now();
+    auto worker = [&]() {
+        while (!failed.load()) {
+            const uint32_t idx = next.fetch_add(1);
+            if (idx >= misses.size()) break;
+            const uint32_t fi = misses[idx];
+            FuncDecl& fd = pl.module->func(FuncId(fi));
+            try {
+                if (ownership) {
+                    PassRunResult pr = back.run(ctx, fd.body, poptsFront);
+                    if (!pr.ok()) {
+                        std::lock_guard<std::mutex> lk(errMu);
+                        pl.error = "函数 " + fd.name + " 的 ownership_elaborate 失败: " + pr.error;
+                        failed.store(true);
+                        return;
+                    }
+                }
+                std::string il, err;
+                if (!qbeLowerFunctionFragment(*pl.module, fd, il, err)) {
+                    std::lock_guard<std::mutex> lk(errMu);
+                    pl.error = "函数 " + fd.name + " 的 MIR→QBE 下降失败: " + err;
+                    failed.store(true);
+                    return;
+                }
+                QbeCompileResult cr = qbeCompileIl(il, target);
+                if (!cr.ok) {
+                    std::lock_guard<std::mutex> lk(errMu);
+                    pl.error = "函数 " + fd.name + " 的 QBE 编译失败: " + cr.error;
+                    failed.store(true);
+                    return;
+                }
+                prefixLocalLabels(cr.asm_text, fi);
+                qfuncCacheStore(keys[fi], cr.asm_text);
+                fragments[fi] = std::move(cr.asm_text);
+                fd.body = Body{};  // 编完立即释放 IR
+                ++st.released;
+                ++st.compiled;
+            } catch (const MirError& e) {
+                std::lock_guard<std::mutex> lk(errMu);
+                pl.error = "函数 " + fd.name + " 的并发编译失败: " + e.what();
+                failed.store(true);
+                return;
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    pool.reserve(workers);
+    for (uint32_t w = 0; w < workers; ++w) pool.emplace_back(worker);
+    for (auto& th : pool) th.join();
+    st.parallel_ms = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0).count();
+    if (failed.load()) return false;
+
+    // 命中缓存的函数也立即释放其 IR（无需继续参与后端）。
+    for (uint32_t fi : userFuncs) {
+        if (!isHit[fi]) continue;
+        pl.module->func(FuncId(fi)).body = Body{};
+        ++st.released;
+    }
+
+    std::string globalsIl, err;
+    if (!qbeLowerGlobals(*pl.module, pl.module->entry_id(), globalsIl, err)) {
+        pl.error = "全局表/包装 QBE 下降失败: " + err;
+        return false;
+    }
+    QbeCompileResult gcr = qbeCompileIl(globalsIl, target);
+    if (!gcr.ok) {
+        pl.error = "全局表/包装 QBE 编译失败: " + gcr.error;
+        return false;
+    }
+    asmOut = gcr.asm_text;
+    for (uint32_t fi : userFuncs) asmOut += fragments[fi];
+    return true;
+}
+
+int emitAsmAndBuild(const Pipeline& pl, const std::string& asmText,
+                    const std::string& out, const std::string& keepAsmPath, bool color) {
     if (!keepAsmPath.empty()) {
         std::FILE* f = std::fopen(keepAsmPath.c_str(), "wb");
         if (f) {
-            std::fwrite(cr.asm_text.data(), 1, cr.asm_text.size(), f);
+            std::fwrite(asmText.data(), 1, asmText.size(), f);
             std::fclose(f);
         }
     }
@@ -250,7 +471,7 @@ int emitAsmAndBuild(const Pipeline& pl, const std::string& out, const std::strin
             std::fprintf(stderr, "无法写入临时汇编 %s\n", asmPath.c_str());
             return 1;
         }
-        std::fwrite(cr.asm_text.data(), 1, cr.asm_text.size(), f);
+        std::fwrite(asmText.data(), 1, asmText.size(), f);
         std::fclose(f);
     }
     const char* cxxEnv = std::getenv("QOT_CXX");
@@ -277,7 +498,11 @@ int emitAsmAndBuild(const Pipeline& pl, const std::string& out, const std::strin
     cmd.push_back("-lsecur32");
     cmd.push_back("-lcrypt32");
 #else
+    cmd.push_back("-lssl");
+    cmd.push_back("-lcrypto");
+    cmd.push_back("-lpthread");
     cmd.push_back("-lm");
+    cmd.push_back("-ldl");
 #endif
     if (spawnWait(cmd) != 0 || !fileExists(outAbs.string())) {
         std::fprintf(stderr, "链接失败（%s）\n", outAbs.string().c_str());
@@ -289,12 +514,40 @@ int emitAsmAndBuild(const Pipeline& pl, const std::string& out, const std::strin
 
 }  // namespace
 
+namespace {
+// 解释器模式的类元数据注册（AOT 由生成 main 包装在程序内注册）。
+void registerModuleClasses(const MirModule& mod) {
+    const int32_t nfids = static_cast<int32_t>(mod.field_names.size());
+    const int32_t nmids = static_cast<int32_t>(mod.method_names.size());
+    std::vector<int32_t> foff(static_cast<size_t>(nfids > 0 ? nfids : 0), -1);
+    std::vector<int32_t> mfns(static_cast<size_t>(nmids > 0 ? nmids : 0), -1);
+    for (uint32_t tid = 0; tid < static_cast<uint32_t>(mod.classes.size()); ++tid) {
+        const ClassMeta& cm = mod.classes[tid];
+        std::fill(foff.begin(), foff.end(), -1);
+        std::fill(mfns.begin(), mfns.end(), -1);
+        for (size_t j = 0; j < cm.fields.size(); ++j) {
+            const int32_t fid = mod.field_id(cm.fields[j]);
+            if (fid >= 0 && fid < nfids) foff[static_cast<size_t>(fid)] = static_cast<int32_t>(j);
+        }
+        for (const auto& mn : cm.methods) {
+            const int32_t mid = mod.method_id(mn.first);
+            if (mid >= 0 && mid < nmids) mfns[static_cast<size_t>(mid)] = static_cast<int32_t>(mn.second.value);
+        }
+        qotmir_register_class(static_cast<int32_t>(tid), cm.name.c_str(),
+                              static_cast<int32_t>(cm.fields.size()), nfids,
+                              nfids > 0 ? foff.data() : nullptr, nmids,
+                              nmids > 0 ? mfns.data() : nullptr);
+    }
+}
+}  // namespace
+
 int mirRunFile(const std::string& in, bool ownership, bool color) {
     Pipeline pl;
     if (!buildMirPipeline(in, ownership, color, pl)) {
         if (!pl.error.empty()) std::fprintf(stderr, "[错误] [4000] %s\n", pl.error.c_str());
         return 2;
     }
+    registerModuleClasses(*pl.module);
     MirInterpResult r = mirInterpRun(*pl.module, pl.module->entry_id());
     if (!r.ok) {
         std::fprintf(stderr, "[错误] [%d] %s\n", r.exit_code, r.error.c_str());
@@ -304,13 +557,21 @@ int mirRunFile(const std::string& in, bool ownership, bool color) {
 }
 
 int mirBuildFile(const std::string& in, const std::string& out, bool ownership, bool color,
-                 const std::string& keepAsmPath) {
+                 const std::string& keepAsmPath, bool stats) {
     Pipeline pl;
-    if (!buildMirPipeline(in, ownership, color, pl)) {
+    AotStats st;
+    std::string asmText;
+    if (!buildMirForAot(in, ownership, color, pl, asmText, st)) {
         if (!pl.error.empty()) std::fprintf(stderr, "[错误] [4000] %s\n", pl.error.c_str());
         return 2;
     }
-    return emitAsmAndBuild(pl, out, keepAsmPath, color);
+    if (stats) {
+        std::fprintf(stderr,
+                     "[mirbuild] funcs=%u cache_hit=%u compiled=%u released_ir=%u "
+                     "workers=%u parallel=%.1fms\n",
+                     st.funcs, st.hits, st.compiled, st.released, st.workers, st.parallel_ms);
+    }
+    return emitAsmAndBuild(pl, asmText, out, keepAsmPath, color);
 }
 
 int mirEmitFile(const std::string& in, const std::string& what, const std::string& out,
@@ -341,7 +602,7 @@ int mirEmitFile(const std::string& in, const std::string& what, const std::strin
             std::fprintf(stderr, "[错误] [4000] MIR→QBE 下降失败: %s\n", r.error.c_str());
             return 2;
         }
-        QbeCompileResult cr = qbeCompileIl(r.il, "amd64_win");
+        QbeCompileResult cr = qbeCompileIl(r.il, nativeQbeTarget());
         if (!cr.ok) {
             std::fprintf(stderr, "[错误] [4000] QBE 编译失败: %s\n", cr.error.c_str());
             return 2;
@@ -372,11 +633,13 @@ int runMirCli(int argc, char** argv) {
     std::string keepAsm;
     bool ownership = true;
     bool color = true;
+    bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ownership") ownership = true;
         else if (a == "--no-ownership") ownership = false;
         else if (a == "--no-color") color = false;
+        else if (a == "--mir-stats") stats = true;
         else if (a == "-o" && i + 1 < argc) out = argv[++i];
         else if (a.rfind("-o", 0) == 0 && a.size() > 2) out = a.substr(2);
         else if (a.rfind("--emit-asm=", 0) == 0) keepAsm = a.substr(11);
@@ -403,7 +666,7 @@ int runMirCli(int argc, char** argv) {
     if (cmd == "mirrun") return mirRunFile(in, ownership, color);
     if (cmd == "mirbuild") {
         if (out.empty()) out = std::filesystem::path(in).stem().string() + ".exe";
-        return mirBuildFile(in, out, ownership, color, keepAsm);
+        return mirBuildFile(in, out, ownership, color, keepAsm, stats);
     }
     std::fprintf(stderr, "未知子命令 %s\n", cmd.c_str());
     return 1;

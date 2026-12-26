@@ -11,6 +11,7 @@
 #include "qot/pass_core.h"
 #include "qot/pass_inline.h"
 #include "qot/pass_opt.h"
+#include "qot/pass_specialize.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -112,6 +113,61 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
     }
     auto isOwned = [&](uint32_t li) { return kinds[li] != OwnKind::None; };
 
+    // ---- 0.5 支配关系与 try 活跃区（try 体内资源须存活到 catch/finally 汇合）----
+    std::vector<std::vector<uint8_t>> dom(nblk, std::vector<uint8_t>(nblk, 1));
+    dom[Body::entry().index()].assign(nblk, 0);
+    dom[Body::entry().index()][Body::entry().index()] = 1;
+    bool domChanged = true;
+    while (domChanged) {
+        domChanged = false;
+        for (uint32_t bi = 1; bi < nblk; ++bi) {
+            std::vector<uint8_t> nd(nblk, 0);
+            bool first = true;
+            for (BlockId p : body.preds[bi]) {
+                if (!p.valid() || p.index() >= nblk) continue;
+                if (first) { nd = dom[p.index()]; first = false; }
+                else for (uint32_t k = 0; k < nblk; ++k) nd[k] &= dom[p.index()][k];
+            }
+            nd[bi] = 1;
+            if (nd != dom[bi]) { dom[bi] = nd; domChanged = true; }
+        }
+    }
+    struct TrySite { uint32_t blk; uint32_t slot; uint32_t leaveBlk; };
+    std::vector<TrySite> trySites;
+    std::vector<std::pair<uint32_t, uint32_t>> leaveSites;
+    for (uint32_t bi = 0; bi < nblk; ++bi) {
+        const BlockData& blk = body.blocks[BlockId(bi)];
+        for (uint32_t si = 0; si < blk.statements.size(); ++si) {
+            if (blk.statements[si].op == Op::TryEnter)
+                trySites.push_back({bi, blk.statements[si].disc, nblk});
+            else if (blk.statements[si].op == Op::TryLeave)
+                leaveSites.push_back({bi, si});
+        }
+    }
+    for (auto& ts : trySites) {
+        for (const auto& lv : leaveSites) {
+            const BlockData& b = body.blocks[BlockId(lv.first)];
+            if (b.statements[lv.second].disc != ts.slot) continue;
+            if (dom[lv.first][ts.blk] && (lv.first != ts.blk || lv.second > 0)) {
+                ts.leaveBlk = lv.first;
+                break;
+            }
+        }
+    }
+    std::vector<uint8_t> tryRegion(nblk, 0);
+    for (uint32_t bi = 0; bi < nblk; ++bi) {
+        for (const auto& ts : trySites) {
+            if (!dom[bi][ts.blk]) continue;
+            if (ts.leaveBlk < nblk && dom[bi][ts.leaveBlk] &&
+                (ts.leaveBlk != ts.blk || bi != ts.blk)) continue;
+            tryRegion[bi] = 1;
+            break;
+        }
+    }
+    // try 保护集：在 try 活跃区内保护「landing 侧（catch/finally 入口）确实
+    // 活跃使用的 Owned 形参」（含隐藏 Env 句柄），其余形参照常按活跃性归一。
+    // 放在 liveness 之后计算，避免未使用形参在部分路径被归一、部分被保护。
+
     // ---- 1. 活跃性分析（使用/定义 + 反向数据流）----
     std::vector<Bits> use(nblk, Bits(nloc)), def(nblk, Bits(nloc));
     for (uint32_t bi = 0; bi < nblk; ++bi) {
@@ -178,9 +234,41 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
         return true;
     };
 
+    std::vector<Bits> keep(nblk, Bits(nloc));
+    {
+        const uint32_t maxP = body.arg_count < nloc ? body.arg_count : nloc - 1;
+        for (const auto& ts : trySites) {
+            Bits mask(nloc);
+            const BlockData& tb = body.blocks[BlockId(ts.blk)];
+            BlockId disp;
+            if (tb.terminator.cases_n > 0 &&
+                tb.terminator.cases_off < body.switch_cases.size()) {
+                // TryEnter 紧跟 condBranch(hit, dispatch, tryBody)：首 case 为 landing 侧入口
+                const BlockId c0 = body.switch_cases[tb.terminator.cases_off].target;
+                if (c0.valid() && c0.index() < nblk) disp = c0;
+            }
+            if (!disp.valid() && ts.slot != kInvalidId) {
+                // 兜底：否则沿 otherwise / target
+                if (tb.terminator.otherwise.valid()) disp = tb.terminator.otherwise;
+                else if (tb.terminator.target.valid()) disp = tb.terminator.target;
+            }
+            if (disp.valid() && disp.index() < nblk) {
+                for (uint32_t li = 1; li <= maxP; ++li)
+                    if (isOwned(li) && liveIn[disp.index()].test(li)) mask.set(li);
+            }
+            for (uint32_t bi = 0; bi < nblk; ++bi) {
+                if (!dom[bi][ts.blk]) continue;
+                if (ts.leaveBlk < nblk && dom[bi][ts.leaveBlk] &&
+                    (ts.leaveBlk != ts.blk || bi != ts.blk))
+                    continue;
+                for (uint32_t li = 0; li < nloc; ++li)
+                    if (mask.test(li)) keep[bi].set(li);
+            }
+        }
+    }
+
     // ---- 2. 前向状态模拟（干跑）与最终计划 ----
     std::vector<State> stateIn(nblk, State(nloc, 0));
-    std::vector<Bits> keep;  // 活跃 landing 保护集，在干跑收敛后计算
     std::vector<uint8_t> reached(nblk, 0);
 
     // 模拟单个块；collect=true 时输出插入计划
@@ -453,8 +541,18 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
             if (kind != EdgeKind::Unwind) {
                 // 边归一化：非 live-in 的拥有资源在该边上释放（由 Goto/Switch/Call
                 // 后继 trampoline / 调用点后在最终阶段插入显式 Release/Drop）。
+                // keep 保护集只能在离开 try 之后释放。
                 for (uint32_t li = 0; li < nloc; ++li) {
                     if (!isOwned(li)) continue;
+                    // 形参（含隐藏 Env 句柄）在函数生命周期内始终持有：catch/finally
+                    // 经运行时 landing 使用时状态必须与 CFG 各路径一致；仅在
+                    // Return/Throw 清理时释放。
+                    if (li >= 1 && li <= body.arg_count) continue;
+                    // keep 保护：仅当后继仍在 try 活跃区（异常可随时跳 landing），
+                    // 或后继确实使用该资源；进入 finally/外层汇合时按活跃性归一。
+                    if (keep[bi].test(li) &&
+                        (tryRegion[succ.index()] || liveIn[succ.index()].test(li)))
+                        continue;
                     if (st[li] == 1 && !liveIn[succ.index()].test(li)) st[li] = 0;
                 }
             }
@@ -466,64 +564,17 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
                     queue.push_back(succ.index());
                 }
             } else if (!sameState(stateIn[succ.index()], st)) {
+                std::string det;
+                for (uint32_t li = 0; li < nloc; ++li)
+                    if (isOwned(li) && stateIn[succ.index()][li] != st[li])
+                        det += " l" + std::to_string(li) + ":" +
+                               std::to_string((int)stateIn[succ.index()][li]) + "->" +
+                               std::to_string((int)st[li]);
                 throw MirError("ownership_elaborate: 控制流汇合处所有权状态不一致（bb" +
-                               std::to_string(succ.index()) + "）");
+                               std::to_string(succ.index()) + " from bb" +
+                               std::to_string(bi) + ":" + det + "）");
             }
         });
-    }
-
-    // ---- 2.5 活跃 landing 保护集：try 之前已持有的资源在展开到 catch 时仍须存活 ----
-    // 计算支配关系 + 每个 TryEnter 的 landing 槽；unwind cleanup 只释放 landing
-    // 之后新获得的资源，避免 catch 块访问已释放的 pre-try 对象（设计 §5.1）。
-    std::vector<std::vector<uint8_t>> dom(nblk, std::vector<uint8_t>(nblk, 1));
-    dom[Body::entry().index()].assign(nblk, 0);
-    dom[Body::entry().index()][Body::entry().index()] = 1;
-    bool domChanged = true;
-    while (domChanged) {
-        domChanged = false;
-        for (uint32_t bi = 1; bi < nblk; ++bi) {
-            std::vector<uint8_t> nd(nblk, 0);
-            bool first = true;
-            for (BlockId p : body.preds[bi]) {
-                if (!p.valid() || p.index() >= nblk) continue;
-                if (first) { nd = dom[p.index()]; first = false; }
-                else for (uint32_t k = 0; k < nblk; ++k) nd[k] &= dom[p.index()][k];
-            }
-            nd[bi] = 1;
-            if (nd != dom[bi]) { dom[bi] = nd; domChanged = true; }
-        }
-    }
-    struct TrySite { uint32_t blk; uint32_t slot; uint32_t leaveBlk; };
-    std::vector<TrySite> trySites;
-    std::vector<std::pair<uint32_t, uint32_t>> leaveSites;
-    for (uint32_t bi = 0; bi < nblk; ++bi) {
-        const BlockData& blk = body.blocks[BlockId(bi)];
-        for (uint32_t si = 0; si < blk.statements.size(); ++si) {
-            if (blk.statements[si].op == Op::TryEnter)
-                trySites.push_back({bi, blk.statements[si].disc, nblk});
-            else if (blk.statements[si].op == Op::TryLeave)
-                leaveSites.push_back({bi, si});
-        }
-    }
-    for (auto& ts : trySites) {
-        for (const auto& lv : leaveSites) {
-            const BlockData& b = body.blocks[BlockId(lv.first)];
-            if (b.statements[lv.second].disc != ts.slot) continue;
-            if (dom[lv.first][ts.blk] && (lv.first != ts.blk || lv.second > 0)) {
-                ts.leaveBlk = lv.first;
-                break;
-            }
-        }
-    }
-    keep.assign(nblk, Bits(nloc));
-    for (uint32_t bi = 0; bi < nblk; ++bi) {
-        for (const auto& ts : trySites) {
-            if (!dom[bi][ts.blk]) continue;
-            if (ts.leaveBlk < nblk && dom[bi][ts.leaveBlk] &&
-                (ts.leaveBlk != ts.blk || bi != ts.blk)) continue;
-            for (uint32_t li = 0; li < nloc; ++li)
-                if (isOwned(li) && stateIn[ts.blk][li] == 1) keep[bi].set(li);
-        }
     }
 
     // ---- 3. 最终：按固定 in-state 生成计划并改写 CFG ----
@@ -544,7 +595,14 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
         if (!dest.valid() || dest.index() >= nblk) return rel;
         const State& st = planOut[bi];
         for (uint32_t li = 0; li < nloc; ++li) {
-            if (isOwned(li) && st[li] == 1 && !liveIn[dest.index()].test(li))
+            if (li >= 1 && li <= body.arg_count) continue;  // 形参活到 Return/Throw
+            // try 活跃区内：landing 保护集里的资源不得在正常边上提前释放
+            // （运行时异常可从任意点跳到 catch/finally 使用这些句柄）。
+            const bool protectedByTry =
+                keep[bi].test(li) &&
+                (tryRegion[dest.index()] || liveIn[dest.index()].test(li));
+            if (isOwned(li) && st[li] == 1 && !liveIn[dest.index()].test(li) &&
+                !protectedByTry)
                 rel.push_back(LocalId(li));
         }
         return rel;
@@ -665,6 +723,13 @@ void register_core_passes(PassManager& pm) {
     inl.after = {"ty_lattice"};
     inl.run = pass_inline;
     pm.add(inl);
+
+    PassInfo spec;
+    spec.name = "specialize";
+    spec.policy = PassPolicy::OptionalDefaultOn;
+    spec.after = {"inline"};
+    spec.run = pass_specialize;
+    pm.add(spec);
 
     register_opt_passes(pm);
 

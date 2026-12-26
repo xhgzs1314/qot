@@ -31,6 +31,8 @@ CXX = os.environ.get("CXX", "g++")
 def digest():
     h = hashlib.sha256()
     h.update(CXX.encode("utf-8"))
+    with open(GEN, "rb") as f:
+        h.update(f.read())
     for p in SRCS + HDRS:
         with open(p, "rb") as f:
             h.update(f.read())

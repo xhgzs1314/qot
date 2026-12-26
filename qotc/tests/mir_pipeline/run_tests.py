@@ -22,7 +22,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-QOTC = os.path.join(ROOT, "qotc", "qotc.exe")
+QOTC = os.path.join(ROOT, "qotc", "qotc.exe" if os.name == "nt" else "qotc")
+if not os.path.exists(QOTC):
+    QOTC = os.path.join(ROOT, "qotc", "qotc")
 CASES = os.path.join(HERE, "cases")
 BUILD = os.path.join(HERE, "build")
 CXX = os.environ.get("CXX", "g++")
@@ -31,7 +33,7 @@ UNIT_SOURCES = [
     "src/ops_gen.cpp", "src/ty.cpp", "src/mir.cpp", "src/verify.cpp",
     "src/diag.cpp", "src/pass_manager.cpp", "src/native_types.cpp",
     "src/mir_module.cpp", "src/pass_ty_lattice.cpp", "src/pass_mir_opt.cpp", "src/ownership.cpp",
-    "src/pass_inline.cpp",
+    "src/pass_inline.cpp", "src/pass_specialize.cpp",
     "tests/mir_pipeline/test_mir_pipeline.cpp",
 ]
 
