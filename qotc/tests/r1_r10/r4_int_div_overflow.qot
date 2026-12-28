@@ -1,0 +1,4 @@
+// R4 trap：typed i32 INT_MIN / -1 必须报可鉴符溢出（退出码 3）。
+i32 min32 = to_i32(-2147483647 - 1);
+i32 m1 = -1;
+output(int_div(min32, m1));

@@ -1,0 +1,7 @@
+var s = "Hello";
+var w = "MIR";
+output(s + ", " + w);
+output(glen(s + w));
+output(glen("abcd"));
+output("x=" + 5);
+output(5 + "y");

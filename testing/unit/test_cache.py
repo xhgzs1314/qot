@@ -124,7 +124,9 @@ class KeyCompletenessTest(unittest.TestCase):
         k1 = self._key()
         saved = qc.SEMANTIC_VERSION
         try:
-            qc.SEMANTIC_VERSION = 'qot-ci/2'
+            # 【P6】模拟值不能写死（'qot-ci/2' 已是真实版本号，写死会撞成
+            # 同值）—— 与当前版本恒异即可证明 semver 参与 key。
+            qc.SEMANTIC_VERSION = saved + '-test'
             k2 = self._key()
         finally:
             qc.SEMANTIC_VERSION = saved

@@ -1,0 +1,41 @@
+// 第 8 轮循环引用端到端：对象/数组/字典/闭包 Env 的 RC 环由分代 cycle GC 回收。
+class Node {
+    var tag = 0;
+    var next = null;
+    func init(t) { this->tag = t; }
+}
+
+number_t func make_clo_cycle(x) {
+    var t = null;
+    var f = func(v) -> is_null(t) ? v : v + 1;
+    t = f;
+    return f(x);
+}
+
+var i = 0;
+var sum = 0;
+loop (i < 4000) {
+    var a = Node(i);
+    var b = Node(i + 1);
+    a->next = b;
+    b->next = a;
+    sum = sum + a->tag + b->tag;
+
+    var arr = arr_new();
+    arr_push(arr, i);
+    arr_push(arr, arr);
+    sum = sum + arr_len(arr);
+
+    var d = dict_new();
+    dict_set(d, "self", d);
+    dict_set(d, "v", 1);
+    sum = sum + dict_len(d);
+    i = i + 1;
+}
+var j = 0;
+loop (j < 4000) {
+    sum = sum + make_clo_cycle(3);
+    j = j + 1;
+}
+output(sum);
+output("CYCLE-OK");

@@ -1,0 +1,18 @@
+{
+ "name": "bitops_ops",
+ "runs_on": "vm",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true
+ },
+ "tags": [
+  "bitops",
+  "precedence",
+  "s1"
+ ],
+ "note": "S1：位运算运算符（& | ^^ << >> ~）与 bit_* 内建的差分 + 优先级"
+}

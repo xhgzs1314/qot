@@ -1,0 +1,12 @@
+{
+ "name": "feat_typed_overflow_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 3,
+  "stdout": [],
+  "stderr_empty": false,
+  "stderr_contains": ["[错误] [2000] 可鉴符整数运算溢出：+"]
+ },
+ "tags": ["feat", "audited-native", "typed-overflow", "interp-only", "error-contract"],
+ "note": "V1.36 报告 §4 问题 C 的解释器侧钉子：typed 整数溢出在直译器也确定性中止（旧实现静默提升浮点）。与 native/feat_typed_overflow 逐字同文案同退出码。"
+}

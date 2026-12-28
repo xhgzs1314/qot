@@ -1,0 +1,8 @@
+// qotc-only: typed 整数除零的直译器侧契约（与 AOT 三档同果）
+//
+// V1.36 报告 §4 问题 C：旧实现直译器静默返回 -1，裸档确定性中止。
+// 现在 typed 整数走 qotrt_native_checked_divzero，动态域仍返回 -1。
+
+i64 a = 7;
+i64 b = 0;
+output("d=" + num_to_str_int(int_div(a, b)));

@@ -1,0 +1,24 @@
+// S4 直译器基准 · 异常深度曲线：D 层递归，最深处 throw，**最外层**接住。
+// 这是 O(D) vs O(1) 的判据：每轮成本若随 D 线性增长，就是逐层展开；
+// 若只有「建 D 层栈」的成本，展开就是常数。
+// 协议：倒数第二行 = 轮数（ns/轮），最后一行 = 耗时毫秒。
+// D 固定 200（一个数量级跨度的中点），避免基准自身太慢。
+var N = 500;  // @scale
+var D = 200;
+number_t func lvl(n){
+    if(n == 0){ throw "boom"; }
+    return lvl(n - 1);
+}
+var h = 0;
+var t0 = time_now_ms();
+for(i in N){
+    try {
+        lvl(D);
+    } catch (e) {
+        h = h + 1;
+    }
+}
+var t1 = time_now_ms();
+output(h);
+output(N);
+output(t1 - t0);

@@ -1,0 +1,28 @@
+// R6（旧 defects.md 类型传播依赖指令顺序）：汇聚点类型格固定点与语句顺序无关。
+number_t func pick(flag, x, y) {
+    if (flag) { return x; }
+    return y;
+}
+output(pick(true, 1, 2));
+output(pick(false, 1, 2));
+output(pick(true, "a", "b"));
+output(pick(false, "a", "b"));
+
+number_t func mixed(flag) {
+    var v = 0;
+    if (flag) { v = "s"; } else { v = 3; }
+    return v;
+}
+output(mixed(true));
+output(mixed(false));
+
+var k = 0;
+var out = "";
+loop (k < 6) {
+    var t = 0;
+    if (k % 2 == 0) { t = k; } else { t = "n" + str(k); }
+    out = out + str(t) + ",";
+    k = k + 1;
+}
+output(out);
+output("R6-OK");

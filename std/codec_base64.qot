@@ -1,0 +1,143 @@
+// ============================================================================
+// std.codec_base64 —— RFC 4648 Base64 / Base64URL
+// ============================================================================
+
+string_t func _b64_alpha() {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+}
+
+string_t func _b64url_alpha() {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+}
+
+// 单字符输出：用 str_slice 从字母表取 1 字节（不用 chr）
+string_t func _b64_ch(alpha, v) {
+    return str_slice(alpha, v, v + 1);
+}
+
+string_t func b64_encode(text) {
+    var alpha = _b64_alpha();
+    var n = str_len(text);
+    var parts = arr_new();
+    var i = 0;
+    loop (i < n) {
+        var b0 = str_byte_at(text, i);
+        var b1 = 0;
+        var b2 = 0;
+        var has1 = (i + 1) < n;
+        var has2 = (i + 2) < n;
+        if (has1) { b1 = str_byte_at(text, i + 1); }
+        if (has2) { b2 = str_byte_at(text, i + 2); }
+        var x = bit_or(bit_or(bit_shl(b0, 16), bit_shl(b1, 8)), b2);
+        arr_push(parts, _b64_ch(alpha, bit_and(bit_shr(x, 18), 63)));
+        arr_push(parts, _b64_ch(alpha, bit_and(bit_shr(x, 12), 63)));
+        if (has1) {
+            arr_push(parts, _b64_ch(alpha, bit_and(bit_shr(x, 6), 63)));
+        } else {
+            arr_push(parts, "=");
+        }
+        if (has2) {
+            arr_push(parts, _b64_ch(alpha, bit_and(x, 63)));
+        } else {
+            arr_push(parts, "=");
+        }
+        i = i + 3;
+    }
+    return arr_join(parts, "");
+}
+
+string_t func _b64url_encode(text) {
+    var s = b64_encode(text);
+    s = str_replace(s, "+", "-");
+    s = str_replace(s, "/", "_");
+    s = str_replace(s, "=", "");
+    return s;
+}
+
+// 字母表反查：ASCII 0..127 → 6 位值 / -1（非法）。表由字母表本身构造。
+array_t func _b64_rev(alpha) {
+    var rev = arr_new_n(128);
+    var i = 0;
+    loop (i < 128) {
+        arr_set(rev, i, -1);
+        i = i + 1;
+    }
+    var k = 0;
+    var m = str_len(alpha);
+    loop (k < m) {
+        arr_set(rev, str_byte_at(alpha, k), k);
+        k = k + 1;
+    }
+    return rev;
+}
+
+// 字节数组 → 文本
+string_t func _b64_bytes_to_text(bs) {
+    var hexchars = "0123456789abcdef";
+    var parts = arr_new();
+    var i = 0;
+    var n = arr_len(bs);
+    loop (i < n) {
+        var b = bs[i] + 0;
+        var hi = int_floor_div(b, 16);
+        var lo = int_mod(b, 16);
+        arr_push(parts, str_slice(hexchars, hi, hi + 1));
+        arr_push(parts, str_slice(hexchars, lo, lo + 1));
+        i = i + 1;
+    }
+    return utf8_decode(bytes_from_hex(arr_join(parts, "")));
+}
+
+// 解码为 UTF-8 文本；非法输入返回 ""
+string_t func b64_decode(s) {
+    var rev = _b64_rev(_b64_alpha());
+    var bytes = arr_new();
+    var acc = 0;
+    var bits = 0;
+    var n = str_len(s);
+    var i = 0;
+    var bad = false;
+    var done = false;
+    // QOT 没有 break：用 done 标志退出（'=' 填充即止）
+    loop (i < n && !done) {
+        var c = str_byte_at(s, i);
+        if (c == 61) {
+            done = true;
+        } else {
+            var ws = (c == 10) || (c == 13) || (c == 32) || (c == 9);
+            if (!ws) {
+                if (c >= 128) {
+                    bad = true;
+                } else {
+                    var v = rev[c] + 0;   //让语义器按数字处理（数组元素否则是 array_known）
+                    if (v < 0) {
+                        bad = true;
+                    } else {
+                        
+                        acc = bit_and(bit_or(bit_shl(acc, 6), v), 16777215);
+                        bits = bits + 6;
+                        if (bits >= 8) {
+                            bits = bits - 8;
+                            arr_push(bytes, bit_and(bit_shr(acc, bits), 255));
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+    if (bad) { return ""; }
+    return _b64_bytes_to_text(bytes);
+}
+
+string_t func _b64url_decode(s) {
+    var t = str_replace(s, "-", "+");
+    t = str_replace(t, "_", "/");
+    var pad = int_mod(4 - int_mod(str_len(t), 4), 4);
+    if (pad == 1) { return ""; }
+    if (pad == 2) { t = t + "=="; }
+    if (pad == 3) { t = t + "="; }
+    return b64_decode(t);
+}
+
+

@@ -1,0 +1,56 @@
+// ============================================================================
+// TLS 大响应完整性钉（P1）
+// 规格：docs/QOT-HTTPS端点能力-规格与验收.md §7.2（正路径能完成 HTTP GET）
+// ----------------------------------------------------------------------------
+// 128KB 载荷经 TLS 传输 → 与本地文件逐字节同一（sha256 对账）。
+// 钉的是记录层：一个接收缓冲里常有「一条已解记录 + 后续密文」，
+// EXTRA 前移绝不能覆盖已解明文（否则大响应会静默损坏）。
+// prerun 用 testing/tools/gen_tls_bulk.py 生成确定性载荷；setup 起 -WWW 服务。
+// ============================================================================
+
+require "../../../std/crypto_hash.qot";
+
+var BULK = "build/artifacts/tls_www/big.txt";
+
+var fh = file_open(BULK, "rb");
+var want = file_read_all(fh);
+file_close(fh);
+output(str_len(want) > 100000);                  // true（载荷确实够大）
+
+// setup 起的 s_server 可能还没 bind → 失败重试 ≤5s（上限后确定性失败）。
+var h = null;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    h = tls_connect("127.0.0.1", 47445, "localhost", true, 20000,
+                    "testing/fixtures/tls/ca.crt");
+    if (h != null) {
+        ready = true;
+    } else {
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(h != null);                               // true
+socket_send_all(h, "GET /" + BULK + " HTTP/1.0\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n");
+var raw = "";
+var reading = true;
+loop (reading) {
+    var chunk = socket_recv(h, 65536);
+    if (str_empty(chunk)) {
+        reading = false;
+    } else {
+        raw = raw + chunk;
+    }
+}
+socket_close(h);
+
+var sep = str_find(raw, "\r\n\r\n", 0);
+output(sep > 0);                                 // true（响应头存在）
+var body = str_slice(raw, sep + 4, str_len(raw));
+output(str_len(body) == str_len(want));          // true（长度一致）
+output(crypto_hash##sha256(body) == crypto_hash##sha256(want));  // true（逐字节一致）

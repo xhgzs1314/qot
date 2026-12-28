@@ -1,0 +1,21 @@
+// qotc-only: 可鉴符 typed 函数静态 ABI（qot_t_* 直接调用，不经 V16 args[]）
+// 覆盖：typed 形参、typed 返回、递归静态直连、typed 局部与 checked 算术。
+
+i64 func fib(i64 n) {
+    if (n < 2) {
+        return n;
+    }
+    i64 a = fib(n - 1);
+    i64 b = fib(n - 2);
+    i64 c = a + b;
+    return c;
+}
+
+output(fib(10));
+
+i64 func twice(i64 x) {
+    i64 y = x * 2;
+    return y;
+}
+
+output(twice(21));

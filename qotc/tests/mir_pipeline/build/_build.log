@@ -1,0 +1,2100 @@
+gen_qot_ops: generated files up to date (29 ops)
+qotrt.lib 已是最新（15da751a8a99）
+qotc\src\lexer.cpp:93:6: warning: trigraph ??= ignored, use -trigraphs to enable [-Wtrigraphs]
+   93 |     "??=", "&&=", "||=", "?.", "??",
+      |       
+qotc\src\parser.cpp:1025:49: warning: trigraph ??= ignored, use -trigraphs to enable [-Wtrigraphs]
+ 1025 |                             isOp("%=") || isOp("??=") || isOp("&&=") || isOp("||=");
+      |                                                  
+qotc\src\parser.cpp:1078:54: warning: trigraph ??= ignored, use -trigraphs to enable [-Wtrigraphs]
+ 1078 |             if (op == "&&=" || op == "||=" || op == "??=") {
+      |                                                       
+qotc\src\parser.cpp:1103:41: warning: trigraph ??= ignored, use -trigraphs to enable [-Wtrigraphs]
+ 1103 |             std::string binOp = (op == "??=" || op == "&&=" || op == "||=")
+      |                                          
+qotc\src\cgen.cpp: In lambda function:
+qotc\src\cgen.cpp:236:25: warning: enumerated and non-enumerated type in conditional expression [-Wextra]
+  236 |         return local(s) ? a[(size_t)s] : QVT_UNKNOWN;
+      |                ~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+qotc\src\cgen.cpp: In lambda function:
+qotc\src\cgen.cpp:252:56: warning: enumerated and non-enumerated type in conditional expression [-Wextra]
+  252 |             const uint8_t want = old == src[(size_t)s] ? old : QVT_UNKNOWN;
+      |                                  ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~
+qotc\src\cgen.cpp: In member function 'void qotc::Cgen::computeSlotTypes(const qotc::LirFunction&)':
+qotc\src\cgen.cpp:282:39: warning: enumerated and non-enumerated type in conditional expression [-Wextra]
+  281 |                 const uint8_t t = in.a >= 0 && in.a < (int)consts.size()
+      |                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  282 |                                       ? constVType(consts[(size_t)in.a])
+      |                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  283 |                                       : QVT_UNKNOWN;
+      |                                       ~~~~~~~~~~~~~
+qotc\src\cgen.cpp: In function 'std::vector<std::__cxx11::basic_string<char> > qotc::intArmImpl(int, const string&, const string&, const string&, const string&, const string&, const string&)':
+qotc\src\cgen.cpp:1434:63: warning: unused parameter 'sa' [-Wunused-parameter]
+ 1434 |                                            const std::string& sa, const std::string& sb,
+      |                                            ~~~~~~~~~~~~~~~~~~~^~
+qotc\src\cgen.cpp:1434:86: warning: unused parameter 'sb' [-Wunused-parameter]
+ 1434 |                                            const std::string& sa, const std::string& sb,
+      |                                                                   ~~~~~~~~~~~~~~~~~~~^~
+qotc\src\cgen.cpp:1435:63: warning: unused parameter 'sd' [-Wunused-parameter]
+ 1435 |                                            const std::string& sd) {
+      |                                            ~~~~~~~~~~~~~~~~~~~^~
+qotc\src\mir_driver.cpp: In function 'bool qotc::{anonymous}::buildMirPipeline(const string&, bool, bool, qotc::{anonymous}::Pipeline&)':
+qotc\src\mir_driver.cpp:113:84: warning: missing initializer for member 'qotc::Diag::sourceLine' [-Wmissing-field-initializers]
+  113 |         std::fprintf(stderr, "%s\n", Diag{4000, Level::Error, "鑴氭湰鍐呭涓虹┖", in, 0}.format(color).c_str());
+      |                                                                                    ^
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h: In function 'void qotrt_arena_pop()':
+./qot_aot_runtime.h:1078:19: warning: unused variable 'mark_id' [-Wunused-variable]
+ 1078 |             char *mark_id = qotrt_arena_stack[qotrt_arena_sp].id;
+      |                   ^~~~~~~
+./qot_aot_runtime.h:1079:19: warning: unused variable 'old_slab' [-Wunused-variable]
+ 1079 |             char *old_slab = qotrt_pool.slab;
+      |                   ^~~~~~~~
+./qot_aot_runtime.h: In function 'void qotrt_arr_push(QArr*, V16)':
+./qot_aot_runtime.h:1198:20: warning: 'void* memcpy(void*, const void*, size_t)' writing to an object of type 'struct V16' with no trivial copy-assignment; use copy-assignment or copy-initialization instead [-Wclass-memaccess]
+ 1198 |         std::memcpy(na, a->a, sizeof(V16) * static_cast<size_t>(a->len));
+      |         ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:103:8: note: 'struct V16' declared here
+  103 | struct V16
+      |        ^~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h: In function 'int qrt_fseek_off(FILE*, int64_t, int)':
+./qot_aot_runtime.h:3671:52: warning: unused parameter 'whence' [-Wunused-parameter]
+ 3671 | static int qrt_fseek_off(FILE *f, int64_t off, int whence)
+      |                                                ~~~~^~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h: In function 'V16 qotrt_socket_select(V16*, int)':
+./qot_aot_runtime.h:12090:9: warning: unused variable 'nfds' [-Wunused-variable]
+12090 |     int nfds = 0, count = 0;
+      |         ^~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h: At global scope:
+./qot_aot_runtime.h:12433:12: warning: 'V16 qotrt_tls_last_error(V16*, int)' defined but not used [-Wunused-function]
+12433 | static V16 qotrt_tls_last_error(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12422:12: warning: 'V16 qotrt_tls_alpn(V16*, int)' defined but not used [-Wunused-function]
+12422 | static V16 qotrt_tls_alpn(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:12364:12: warning: 'V16 qotrt_h2_huffman(V16*, int)' defined but not used [-Wunused-function]
+12364 | static V16 qotrt_h2_huffman(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12347:12: warning: 'V16 qotrt_tls_cipher(V16*, int)' defined but not used [-Wunused-function]
+12347 | static V16 qotrt_tls_cipher(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12335:12: warning: 'V16 qotrt_tls_peer_subject(V16*, int)' defined but not used [-Wunused-function]
+12335 | static V16 qotrt_tls_peer_subject(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12324:12: warning: 'V16 qotrt_tls_pending(V16*, int)' defined but not used [-Wunused-function]
+12324 | static V16 qotrt_tls_pending(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12257:12: warning: 'V16 qotrt_tls_upgrade(V16*, int)' defined but not used [-Wunused-function]
+12257 | static V16 qotrt_tls_upgrade(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12252:12: warning: 'V16 qotrt_tls_connect_h1(V16*, int)' defined but not used [-Wunused-function]
+12252 | static V16 qotrt_tls_connect_h1(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12244:12: warning: 'V16 qotrt_tls_connect(V16*, int)' defined but not used [-Wunused-function]
+12244 | static V16 qotrt_tls_connect(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12075:12: warning: 'V16 qotrt_socket_select(V16*, int)' defined but not used [-Wunused-function]
+12075 | static V16 qotrt_socket_select(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12030:12: warning: 'V16 qotrt_socket_udp_recv(V16*, int)' defined but not used [-Wunused-function]
+12030 | static V16 qotrt_socket_udp_recv(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12000:12: warning: 'V16 qotrt_socket_udp_send(V16*, int)' defined but not used [-Wunused-function]
+12000 | static V16 qotrt_socket_udp_send(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11982:12: warning: 'V16 qotrt_socket_udp_new(V16*, int)' defined but not used [-Wunused-function]
+11982 | static V16 qotrt_socket_udp_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11928:12: warning: 'V16 qotrt_socket_resolve(V16*, int)' defined but not used [-Wunused-function]
+11928 | static V16 qotrt_socket_resolve(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11920:12: warning: 'V16 qotrt_socket_remote_addr(V16*, int)' defined but not used [-Wunused-function]
+11920 | static V16 qotrt_socket_remote_addr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11912:12: warning: 'V16 qotrt_socket_local_addr(V16*, int)' defined but not used [-Wunused-function]
+11912 | static V16 qotrt_socket_local_addr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11875:12: warning: 'V16 qotrt_socket_set_nodelay(V16*, int)' defined but not used [-Wunused-function]
+11875 | static V16 qotrt_socket_set_nodelay(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11839:12: warning: 'V16 qotrt_socket_set_timeout(V16*, int)' defined but not used [-Wunused-function]
+11839 | static V16 qotrt_socket_set_timeout(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11811:12: warning: 'V16 qotrt_socket_close(V16*, int)' defined but not used [-Wunused-function]
+11811 | static V16 qotrt_socket_close(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11774:12: warning: 'V16 qotrt_socket_recv_line(V16*, int)' defined but not used [-Wunused-function]
+11774 | static V16 qotrt_socket_recv_line(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11728:12: warning: 'V16 qotrt_socket_recv(V16*, int)' defined but not used [-Wunused-function]
+11728 | static V16 qotrt_socket_recv(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11693:12: warning: 'V16 qotrt_socket_send_all(V16*, int)' defined but not used [-Wunused-function]
+11693 | static V16 qotrt_socket_send_all(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11671:12: warning: 'V16 qotrt_socket_send(V16*, int)' defined but not used [-Wunused-function]
+11671 | static V16 qotrt_socket_send(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11630:12: warning: 'V16 qotrt_socket_accept(V16*, int)' defined but not used [-Wunused-function]
+11630 | static V16 qotrt_socket_accept(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11616:12: warning: 'V16 qotrt_socket_listen(V16*, int)' defined but not used [-Wunused-function]
+11616 | static V16 qotrt_socket_listen(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11587:12: warning: 'V16 qotrt_socket_bind(V16*, int)' defined but not used [-Wunused-function]
+11587 | static V16 qotrt_socket_bind(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11562:12: warning: 'V16 qotrt_socket_connect(V16*, int)' defined but not used [-Wunused-function]
+11562 | static V16 qotrt_socket_connect(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11544:12: warning: 'V16 qotrt_socket_new(V16*, int)' defined but not used [-Wunused-function]
+11544 | static V16 qotrt_socket_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:11275:12: warning: 'V16 qotrt_plugin_names(V16*, int)' defined but not used [-Wunused-function]
+11275 | static V16 qotrt_plugin_names(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11251:12: warning: 'V16 qotrt_plugin_free(V16*, int)' defined but not used [-Wunused-function]
+11251 | static V16 qotrt_plugin_free(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11181:12: warning: 'V16 qotrt_plugin_call(V16*, int)' defined but not used [-Wunused-function]
+11181 | static V16 qotrt_plugin_call(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11081:12: warning: 'V16 qotrt_plugin_load(V16*, int)' defined but not used [-Wunused-function]
+11081 | static V16 qotrt_plugin_load(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:10534:12: warning: 'V16 qotrt_ffi_ptr(V16*, int)' defined but not used [-Wunused-function]
+10534 | static V16 qotrt_ffi_ptr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:10508:12: warning: 'V16 qotrt_ffi_str(V16*, int)' defined but not used [-Wunused-function]
+10508 | static V16 qotrt_ffi_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:10501:12: warning: 'V16 qotrt_ffi_last_error(V16*, int)' defined but not used [-Wunused-function]
+10501 | static V16 qotrt_ffi_last_error(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:10462:12: warning: 'V16 qotrt_ffi_free(V16*, int)' defined but not used [-Wunused-function]
+10462 | static V16 qotrt_ffi_free(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:10457:12: warning: 'V16 qotrt_ffi_call_v(V16*, int)' defined but not used [-Wunused-function]
+10457 | static V16 qotrt_ffi_call_v(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:10452:12: warning: 'V16 qotrt_ffi_call(V16*, int)' defined but not used [-Wunused-function]
+10452 | static V16 qotrt_ffi_call(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9975:12: warning: 'V16 qotrt_ffi_sym(V16*, int)' defined but not used [-Wunused-function]
+ 9975 | static V16 qotrt_ffi_sym(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9910:12: warning: 'V16 qotrt_ffi_load(V16*, int)' defined but not used [-Wunused-function]
+ 9910 | static V16 qotrt_ffi_load(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9903:12: warning: 'V16 qotrt_ffi_abi_version(V16*, int)' defined but not used [-Wunused-function]
+ 9903 | static V16 qotrt_ffi_abi_version(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9644:12: warning: 'V16 qotrt_to_array(V16*, int)' defined but not used [-Wunused-function]
+ 9644 | static V16 qotrt_to_array(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9636:12: warning: 'V16 qotrt_to_bool(V16*, int)' defined but not used [-Wunused-function]
+ 9636 | static V16 qotrt_to_bool(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9617:12: warning: 'V16 qotrt_to_num(V16*, int)' defined but not used [-Wunused-function]
+ 9617 | static V16 qotrt_to_num(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:9608:12: warning: 'V16 qotrt_is_handle(V16*, int)' defined but not used [-Wunused-function]
+ 9608 | static V16 qotrt_is_handle(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9601:12: warning: 'V16 qotrt_is_bool(V16*, int)' defined but not used [-Wunused-function]
+ 9601 | static V16 qotrt_is_bool(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9594:12: warning: 'V16 qotrt_is_string(V16*, int)' defined but not used [-Wunused-function]
+ 9594 | static V16 qotrt_is_string(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9587:12: warning: 'V16 qotrt_is_dict(V16*, int)' defined but not used [-Wunused-function]
+ 9587 | static V16 qotrt_is_dict(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9580:12: warning: 'V16 qotrt_is_array(V16*, int)' defined but not used [-Wunused-function]
+ 9580 | static V16 qotrt_is_array(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9573:12: warning: 'V16 qotrt_is_null(V16*, int)' defined but not used [-Wunused-function]
+ 9573 | static V16 qotrt_is_null(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9559:12: warning: 'V16 qotrt_type_is(V16*, int)' defined but not used [-Wunused-function]
+ 9559 | static V16 qotrt_type_is(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9551:12: warning: 'V16 qotrt_type_of(V16*, int)' defined but not used [-Wunused-function]
+ 9551 | static V16 qotrt_type_of(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9468:12: warning: 'V16 qotrt_stdin_read_line(V16*, int)' defined but not used [-Wunused-function]
+ 9468 | static V16 qotrt_stdin_read_line(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9456:12: warning: 'V16 qotrt_stderr_write(V16*, int)' defined but not used [-Wunused-function]
+ 9456 | static V16 qotrt_stderr_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9444:12: warning: 'V16 qotrt_stdout_write(V16*, int)' defined but not used [-Wunused-function]
+ 9444 | static V16 qotrt_stdout_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9393:12: warning: 'V16 qotrt_username(V16*, int)' defined but not used [-Wunused-function]
+ 9393 | static V16 qotrt_username(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9359:12: warning: 'V16 qotrt_hostname(V16*, int)' defined but not used [-Wunused-function]
+ 9359 | static V16 qotrt_hostname(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9341:12: warning: 'V16 qotrt_cwd_set(V16*, int)' defined but not used [-Wunused-function]
+ 9341 | static V16 qotrt_cwd_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9326:12: warning: 'V16 qotrt_cwd(V16*, int)' defined but not used [-Wunused-function]
+ 9326 | static V16 qotrt_cwd(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:9292:12: warning: 'V16 qotrt_proc_exit_code(V16*, int)' defined but not used [-Wunused-function]
+ 9292 | static V16 qotrt_proc_exit_code(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9258:12: warning: 'V16 qotrt_proc_is_running(V16*, int)' defined but not used [-Wunused-function]
+ 9258 | static V16 qotrt_proc_is_running(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9248:12: warning: 'V16 qotrt_proc_pid(V16*, int)' defined but not used [-Wunused-function]
+ 9248 | static V16 qotrt_proc_pid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9234:12: warning: 'V16 qotrt_proc_kill(V16*, int)' defined but not used [-Wunused-function]
+ 9234 | static V16 qotrt_proc_kill(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9215:12: warning: 'V16 qotrt_proc_wait(V16*, int)' defined but not used [-Wunused-function]
+ 9215 | static V16 qotrt_proc_wait(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9183:12: warning: 'V16 qotrt_proc_spawn(V16*, int)' defined but not used [-Wunused-function]
+ 9183 | static V16 qotrt_proc_spawn(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9145:12: warning: 'V16 qotrt_proc_shell(V16*, int)' defined but not used [-Wunused-function]
+ 9145 | static V16 qotrt_proc_shell(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9108:12: warning: 'V16 qotrt_proc_run(V16*, int)' defined but not used [-Wunused-function]
+ 9108 | static V16 qotrt_proc_run(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8668:13: warning: 'bool qotrt_proc_alive_h(int32_t)' defined but not used [-Wunused-function]
+ 8668 | static bool qotrt_proc_alive_h(int32_t h)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8547:12: warning: 'V16 qotrt_env_expand(V16*, int)' defined but not used [-Wunused-function]
+ 8547 | static V16 qotrt_env_expand(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8443:12: warning: 'V16 qotrt_env_list(V16*, int)' defined but not used [-Wunused-function]
+ 8443 | static V16 qotrt_env_list(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8424:12: warning: 'V16 qotrt_env_unset(V16*, int)' defined but not used [-Wunused-function]
+ 8424 | static V16 qotrt_env_unset(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8403:12: warning: 'V16 qotrt_env_set(V16*, int)' defined but not used [-Wunused-function]
+ 8403 | static V16 qotrt_env_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:8374:12: warning: 'V16 qotrt_env_get(V16*, int)' defined but not used [-Wunused-function]
+ 8374 | static V16 qotrt_env_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:8320:12: warning: 'V16 qotrt_args_get(V16*, int)' defined but not used [-Wunused-function]
+ 8320 | static V16 qotrt_args_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8255:12: warning: 'V16 qotrt_time_zone_offset(V16*, int)' defined but not used [-Wunused-function]
+ 8255 | static V16 qotrt_time_zone_offset(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8225:12: warning: 'V16 qotrt_time_sleep_ms(V16*, int)' defined but not used [-Wunused-function]
+ 8225 | static V16 qotrt_time_sleep_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8130:12: warning: 'V16 qotrt_time_parse(V16*, int)' defined but not used [-Wunused-function]
+ 8130 | static V16 qotrt_time_parse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8105:12: warning: 'V16 qotrt_time_strftime(V16*, int)' defined but not used [-Wunused-function]
+ 8105 | static V16 qotrt_time_strftime(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8085:12: warning: 'V16 qotrt_time_make(V16*, int)' defined but not used [-Wunused-function]
+ 8085 | static V16 qotrt_time_make(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8072:12: warning: 'V16 qotrt_time_utc_parts(V16*, int)' defined but not used [-Wunused-function]
+ 8072 | static V16 qotrt_time_utc_parts(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8059:12: warning: 'V16 qotrt_time_date_parts(V16*, int)' defined but not used [-Wunused-function]
+ 8059 | static V16 qotrt_time_date_parts(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8028:12: warning: 'V16 qotrt_time_monotonic_us(V16*, int)' defined but not used [-Wunused-function]
+ 8028 | static V16 qotrt_time_monotonic_us(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8019:12: warning: 'V16 qotrt_time_now_us(V16*, int)' defined but not used [-Wunused-function]
+ 8019 | static V16 qotrt_time_now_us(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8007:12: warning: 'V16 qotrt_time_monotonic_ms(V16*, int)' defined but not used [-Wunused-function]
+ 8007 | static V16 qotrt_time_monotonic_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7998:12: warning: 'V16 qotrt_time_now_ms(V16*, int)' defined but not used [-Wunused-function]
+ 7998 | static V16 qotrt_time_now_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7990:12: warning: 'V16 qotrt_time_monotonic(V16*, int)' defined but not used [-Wunused-function]
+ 7990 | static V16 qotrt_time_monotonic(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7983:12: warning: 'V16 qotrt_time_now(V16*, int)' defined but not used [-Wunused-function]
+ 7983 | static V16 qotrt_time_now(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:7948:12: warning: 'V16 qotrt_url_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7948 | static V16 qotrt_url_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7923:12: warning: 'V16 qotrt_url_encode(V16*, int)' defined but not used [-Wunused-function]
+ 7923 | static V16 qotrt_url_encode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7843:12: warning: 'V16 qotrt_bytes_from_base64(V16*, int)' defined but not used [-Wunused-function]
+ 7843 | static V16 qotrt_bytes_from_base64(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7777:12: warning: 'V16 qotrt_bytes_to_base64(V16*, int)' defined but not used [-Wunused-function]
+ 7777 | static V16 qotrt_bytes_to_base64(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7741:12: warning: 'V16 qotrt_bytes_from_hex(V16*, int)' defined but not used [-Wunused-function]
+ 7741 | static V16 qotrt_bytes_from_hex(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7724:12: warning: 'V16 qotrt_bytes_to_hex(V16*, int)' defined but not used [-Wunused-function]
+ 7724 | static V16 qotrt_bytes_to_hex(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7698:12: warning: 'V16 qotrt_bytes_eq(V16*, int)' defined but not used [-Wunused-function]
+ 7698 | static V16 qotrt_bytes_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:7682:12: warning: 'V16 qotrt_bytes_concat(V16*, int)' defined but not used [-Wunused-function]
+ 7682 | static V16 qotrt_bytes_concat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7640:12: warning: 'V16 qotrt_bytes_find(V16*, int)' defined but not used [-Wunused-function]
+ 7640 | static V16 qotrt_bytes_find(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7625:12: warning: 'V16 qotrt_bytes_byte_at(V16*, int)' defined but not used [-Wunused-function]
+ 7625 | static V16 qotrt_bytes_byte_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7601:12: warning: 'V16 qotrt_bytes_slice(V16*, int)' defined but not used [-Wunused-function]
+ 7601 | static V16 qotrt_bytes_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7590:12: warning: 'V16 qotrt_bytes_len(V16*, int)' defined but not used [-Wunused-function]
+ 7590 | static V16 qotrt_bytes_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7576:12: warning: 'V16 qotrt_utf8_encode(V16*, int)' defined but not used [-Wunused-function]
+ 7576 | static V16 qotrt_utf8_encode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7553:12: warning: 'V16 qotrt_utf8_char_count(V16*, int)' defined but not used [-Wunused-function]
+ 7553 | static V16 qotrt_utf8_char_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7499:12: warning: 'V16 qotrt_utf8_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7499 | static V16 qotrt_utf8_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:7366:12: warning: 'V16 qotrt_dict_set_path(V16*, int)' defined but not used [-Wunused-function]
+ 7366 | static V16 qotrt_dict_set_path(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7355:12: warning: 'V16 qotrt_json_valid(V16*, int)' defined but not used [-Wunused-function]
+ 7355 | static V16 qotrt_json_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7343:12: warning: 'V16 qotrt_json_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7343 | static V16 qotrt_json_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7112:12: warning: 'V16 qotrt_json_pretty(V16*, int)' defined but not used [-Wunused-function]
+ 7112 | static V16 qotrt_json_pretty(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6876:12: warning: 'V16 qotrt_dict_get_path(V16*, int)' defined but not used [-Wunused-function]
+ 6876 | static V16 qotrt_dict_get_path(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6827:12: warning: 'V16 qotrt_dict_invert(V16*, int)' defined but not used [-Wunused-function]
+ 6827 | static V16 qotrt_dict_invert(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6807:12: warning: 'V16 qotrt_dict_update(V16*, int)' defined but not used [-Wunused-function]
+ 6807 | static V16 qotrt_dict_update(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6781:12: warning: 'V16 qotrt_dict_merge(V16*, int)' defined but not used [-Wunused-function]
+ 6781 | static V16 qotrt_dict_merge(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6760:12: warning: 'V16 qotrt_dict_copy(V16*, int)' defined but not used [-Wunused-function]
+ 6760 | static V16 qotrt_dict_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6747:12: warning: 'V16 qotrt_dict_clear(V16*, int)' defined but not used [-Wunused-function]
+ 6747 | static V16 qotrt_dict_clear(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6717:12: warning: 'V16 qotrt_dict_items(V16*, int)' defined but not used [-Wunused-function]
+ 6717 | static V16 qotrt_dict_items(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6698:12: warning: 'V16 qotrt_dict_values(V16*, int)' defined but not used [-Wunused-function]
+ 6698 | static V16 qotrt_dict_values(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6673:12: warning: 'V16 qotrt_dict_del(V16*, int)' defined but not used [-Wunused-function]
+ 6673 | static V16 qotrt_dict_del(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6657:12: warning: 'V16 qotrt_dict_has(V16*, int)' defined but not used [-Wunused-function]
+ 6657 | static V16 qotrt_dict_has(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6640:12: warning: 'V16 qotrt_dict_get_or(V16*, int)' defined but not used [-Wunused-function]
+ 6640 | static V16 qotrt_dict_get_or(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6634:12: warning: 'V16 qotrt_dict_len(V16*, int)' defined but not used [-Wunused-function]
+ 6634 | static V16 qotrt_dict_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6606:12: warning: 'V16 qotrt_dict_from(V16*, int)' defined but not used [-Wunused-function]
+ 6606 | static V16 qotrt_dict_from(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6599:12: warning: 'V16 qotrt_bi_dict_new(V16*, int)' defined but not used [-Wunused-function]
+ 6599 | static V16 qotrt_bi_dict_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6564:12: warning: 'V16 qotrt_arr_eq(V16*, int)' defined but not used [-Wunused-function]
+ 6564 | static V16 qotrt_arr_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:6559:12: warning: 'V16 qotrt_arr_copy(V16*, int)' defined but not used [-Wunused-function]
+ 6559 | static V16 qotrt_arr_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6554:12: warning: 'V16 qotrt_arr_join(V16*, int)' defined but not used [-Wunused-function]
+ 6554 | static V16 qotrt_arr_join(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6549:12: warning: 'V16 qotrt_arr_max(V16*, int)' defined but not used [-Wunused-function]
+ 6549 | static V16 qotrt_arr_max(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6544:12: warning: 'V16 qotrt_arr_min(V16*, int)' defined but not used [-Wunused-function]
+ 6544 | static V16 qotrt_arr_min(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6539:12: warning: 'V16 qotrt_arr_sum(V16*, int)' defined but not used [-Wunused-function]
+ 6539 | static V16 qotrt_arr_sum(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6501:12: warning: 'V16 qotrt_arr_reduce(V16*, int)' defined but not used [-Wunused-function]
+ 6501 | static V16 qotrt_arr_reduce(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6483:12: warning: 'V16 qotrt_arr_filter(V16*, int)' defined but not used [-Wunused-function]
+ 6483 | static V16 qotrt_arr_filter(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6449:12: warning: 'V16 qotrt_arr_map(V16*, int)' defined but not used [-Wunused-function]
+ 6449 | static V16 qotrt_arr_map(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6424:12: warning: 'V16 qotrt_arr_flatten(V16*, int)' defined but not used [-Wunused-function]
+ 6424 | static V16 qotrt_arr_flatten(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6404:12: warning: 'V16 qotrt_arr_unique(V16*, int)' defined but not used [-Wunused-function]
+ 6404 | static V16 qotrt_arr_unique(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6374:12: warning: 'V16 qotrt_arr_sort_by(V16*, int)' defined but not used [-Wunused-function]
+ 6374 | static V16 qotrt_arr_sort_by(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6329:12: warning: 'V16 qotrt_arr_sort(V16*, int)' defined but not used [-Wunused-function]
+ 6329 | static V16 qotrt_arr_sort(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6254:12: warning: 'V16 qotrt_arr_reverse(V16*, int)' defined but not used [-Wunused-function]
+ 6254 | static V16 qotrt_arr_reverse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6237:12: warning: 'V16 qotrt_arr_concat(V16*, int)' defined but not used [-Wunused-function]
+ 6237 | static V16 qotrt_arr_concat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6212:12: warning: 'V16 qotrt_arr_slice(V16*, int)' defined but not used [-Wunused-function]
+ 6212 | static V16 qotrt_arr_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6198:12: warning: 'V16 qotrt_arr_count(V16*, int)' defined but not used [-Wunused-function]
+ 6198 | static V16 qotrt_arr_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6185:12: warning: 'V16 qotrt_arr_contains(V16*, int)' defined but not used [-Wunused-function]
+ 6185 | static V16 qotrt_arr_contains(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6172:12: warning: 'V16 qotrt_arr_index_of(V16*, int)' defined but not used [-Wunused-function]
+ 6172 | static V16 qotrt_arr_index_of(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6163:12: warning: 'V16 qotrt_arr_clear(V16*, int)' defined but not used [-Wunused-function]
+ 6163 | static V16 qotrt_arr_clear(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6143:12: warning: 'V16 qotrt_arr_remove(V16*, int)' defined but not used [-Wunused-function]
+ 6143 | static V16 qotrt_arr_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6125:12: warning: 'V16 qotrt_arr_remove_at(V16*, int)' defined but not used [-Wunused-function]
+ 6125 | static V16 qotrt_arr_remove_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6107:12: warning: 'V16 qotrt_arr_insert(V16*, int)' defined but not used [-Wunused-function]
+ 6107 | static V16 qotrt_arr_insert(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6097:12: warning: 'V16 qotrt_arr_pop(V16*, int)' defined but not used [-Wunused-function]
+ 6097 | static V16 qotrt_arr_pop(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6086:12: warning: 'V16 qotrt_bi_arr_push(V16*, int)' defined but not used [-Wunused-function]
+ 6086 | static V16 qotrt_bi_arr_push(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6069:12: warning: 'V16 qotrt_arr_set(V16*, int)' defined but not used [-Wunused-function]
+ 6069 | static V16 qotrt_arr_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6055:12: warning: 'V16 qotrt_arr_get(V16*, int)' defined but not used [-Wunused-function]
+ 6055 | static V16 qotrt_arr_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6049:12: warning: 'V16 qotrt_arr_len(V16*, int)' defined but not used [-Wunused-function]
+ 6049 | static V16 qotrt_arr_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6022:12: warning: 'V16 qotrt_arr_new_n(V16*, int)' defined but not used [-Wunused-function]
+ 6022 | static V16 qotrt_arr_new_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6015:12: warning: 'V16 qotrt_bi_arr_new(V16*, int)' defined but not used [-Wunused-function]
+ 6015 | static V16 qotrt_bi_arr_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5999:12: warning: 'V16 qotrt_num_e(V16*, int)' defined but not used [-Wunused-function]
+ 5999 | static V16 qotrt_num_e(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5992:12: warning: 'V16 qotrt_num_pi(V16*, int)' defined but not used [-Wunused-function]
+ 5992 | static V16 qotrt_num_pi(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5980:12: warning: 'V16 qotrt_rand_range(V16*, int)' defined but not used [-Wunused-function]
+ 5980 | static V16 qotrt_rand_range(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5966:12: warning: 'V16 qotrt_rand_int(V16*, int)' defined but not used [-Wunused-function]
+ 5966 | static V16 qotrt_rand_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5954:12: warning: 'V16 qotrt_rand_seed(V16*, int)' defined but not used [-Wunused-function]
+ 5954 | static V16 qotrt_rand_seed(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5932:12: warning: 'V16 qotrt_hypot(V16*, int)' defined but not used [-Wunused-function]
+ 5932 | static V16 qotrt_hypot(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5925:12: warning: 'V16 qotrt_atan2(V16*, int)' defined but not used [-Wunused-function]
+ 5925 | static V16 qotrt_atan2(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5918:12: warning: 'V16 qotrt_atan(V16*, int)' defined but not used [-Wunused-function]
+ 5918 | static V16 qotrt_atan(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5911:12: warning: 'V16 qotrt_acos(V16*, int)' defined but not used [-Wunused-function]
+ 5911 | static V16 qotrt_acos(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5904:12: warning: 'V16 qotrt_asin(V16*, int)' defined but not used [-Wunused-function]
+ 5904 | static V16 qotrt_asin(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5897:12: warning: 'V16 qotrt_tan(V16*, int)' defined but not used [-Wunused-function]
+ 5897 | static V16 qotrt_tan(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5890:12: warning: 'V16 qotrt_cos(V16*, int)' defined but not used [-Wunused-function]
+ 5890 | static V16 qotrt_cos(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5883:12: warning: 'V16 qotrt_sin(V16*, int)' defined but not used [-Wunused-function]
+ 5883 | static V16 qotrt_sin(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5876:12: warning: 'V16 qotrt_log10(V16*, int)' defined but not used [-Wunused-function]
+ 5876 | static V16 qotrt_log10(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5869:12: warning: 'V16 qotrt_log2(V16*, int)' defined but not used [-Wunused-function]
+ 5869 | static V16 qotrt_log2(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5862:12: warning: 'V16 qotrt_log(V16*, int)' defined but not used [-Wunused-function]
+ 5862 | static V16 qotrt_log(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5855:12: warning: 'V16 qotrt_exp(V16*, int)' defined but not used [-Wunused-function]
+ 5855 | static V16 qotrt_exp(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5846:12: warning: 'V16 qotrt_num_eq(V16*, int)' defined but not used [-Wunused-function]
+ 5846 | static V16 qotrt_num_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5839:12: warning: 'V16 qotrt_num_is_inf(V16*, int)' defined but not used [-Wunused-function]
+ 5839 | static V16 qotrt_num_is_inf(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5832:12: warning: 'V16 qotrt_num_is_nan(V16*, int)' defined but not used [-Wunused-function]
+ 5832 | static V16 qotrt_num_is_nan(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5825:12: warning: 'V16 qotrt_num_trunc(V16*, int)' defined but not used [-Wunused-function]
+ 5825 | static V16 qotrt_num_trunc(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5813:12: warning: 'V16 qotrt_num_round(V16*, int)' defined but not used [-Wunused-function]
+ 5813 | static V16 qotrt_num_round(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5806:12: warning: 'V16 qotrt_num_ceil(V16*, int)' defined but not used [-Wunused-function]
+ 5806 | static V16 qotrt_num_ceil(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5799:12: warning: 'V16 qotrt_num_floor(V16*, int)' defined but not used [-Wunused-function]
+ 5799 | static V16 qotrt_num_floor(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5783:12: warning: 'V16 qotrt_num_clamp(V16*, int)' defined but not used [-Wunused-function]
+ 5783 | static V16 qotrt_num_clamp(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5774:12: warning: 'V16 qotrt_num_max(V16*, int)' defined but not used [-Wunused-function]
+ 5774 | static V16 qotrt_num_max(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5765:12: warning: 'V16 qotrt_num_min(V16*, int)' defined but not used [-Wunused-function]
+ 5765 | static V16 qotrt_num_min(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5755:12: warning: 'V16 qotrt_num_sign(V16*, int)' defined but not used [-Wunused-function]
+ 5755 | static V16 qotrt_num_sign(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5748:12: warning: 'V16 qotrt_num_abs(V16*, int)' defined but not used [-Wunused-function]
+ 5748 | static V16 qotrt_num_abs(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5732:12: warning: 'V16 qotrt_int_floor_div(V16*, int)' defined but not used [-Wunused-function]
+ 5732 | static V16 qotrt_int_floor_div(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5720:12: warning: 'V16 qotrt_int_mod(V16*, int)' defined but not used [-Wunused-function]
+ 5720 | static V16 qotrt_int_mod(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5708:12: warning: 'V16 qotrt_bit_shr(V16*, int)' defined but not used [-Wunused-function]
+ 5708 | static V16 qotrt_bit_shr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5695:12: warning: 'V16 qotrt_bit_shl(V16*, int)' defined but not used [-Wunused-function]
+ 5695 | static V16 qotrt_bit_shl(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5684:12: warning: 'V16 qotrt_bit_not(V16*, int)' defined but not used [-Wunused-function]
+ 5684 | static V16 qotrt_bit_not(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5672:12: warning: 'V16 qotrt_bit_xor(V16*, int)' defined but not used [-Wunused-function]
+ 5672 | static V16 qotrt_bit_xor(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5660:12: warning: 'V16 qotrt_bit_or(V16*, int)' defined but not used [-Wunused-function]
+ 5660 | static V16 qotrt_bit_or(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5648:12: warning: 'V16 qotrt_bit_and(V16*, int)' defined but not used [-Wunused-function]
+ 5648 | static V16 qotrt_bit_and(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5629:12: warning: 'V16 qotrt_int_div(V16*, int)' defined but not used [-Wunused-function]
+ 5629 | static V16 qotrt_int_div(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5590:12: warning: 'V16 qotrt_str_to_int(V16*, int)' defined but not used [-Wunused-function]
+ 5590 | static V16 qotrt_str_to_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5577:12: warning: 'V16 qotrt_int_to_str(V16*, int)' defined but not used [-Wunused-function]
+ 5577 | static V16 qotrt_int_to_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5565:12: warning: 'V16 qotrt_num_is_valid(V16*, int)' defined but not used [-Wunused-function]
+ 5565 | static V16 qotrt_num_is_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5542:12: warning: 'V16 qotrt_str_to_num(V16*, int)' defined but not used [-Wunused-function]
+ 5542 | static V16 qotrt_str_to_num(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5474:12: warning: 'V16 qotrt_num_to_str_int(V16*, int)' defined but not used [-Wunused-function]
+ 5474 | static V16 qotrt_num_to_str_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5446:12: warning: 'V16 qotrt_num_to_str(V16*, int)' defined but not used [-Wunused-function]
+ 5446 | static V16 qotrt_num_to_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5429:12: warning: 'V16 qotrt_str_hash(V16*, int)' defined but not used [-Wunused-function]
+ 5429 | static V16 qotrt_str_hash(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5418:12: warning: 'V16 qotrt_str_utf8_valid(V16*, int)' defined but not used [-Wunused-function]
+ 5418 | static V16 qotrt_str_utf8_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5405:12: warning: 'V16 qotrt_char_lower(V16*, int)' defined but not used [-Wunused-function]
+ 5405 | static V16 qotrt_char_lower(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5392:12: warning: 'V16 qotrt_char_upper(V16*, int)' defined but not used [-Wunused-function]
+ 5392 | static V16 qotrt_char_upper(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5373:12: warning: 'V16 qotrt_char_index_byte(V16*, int)' defined but not used [-Wunused-function]
+ 5373 | static V16 qotrt_char_index_byte(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5342:12: warning: 'V16 qotrt_char_at(V16*, int)' defined but not used [-Wunused-function]
+ 5342 | static V16 qotrt_char_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5311:12: warning: 'V16 qotrt_char_slice(V16*, int)' defined but not used [-Wunused-function]
+ 5311 | static V16 qotrt_char_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5300:12: warning: 'V16 qotrt_char_len(V16*, int)' defined but not used [-Wunused-function]
+ 5300 | static V16 qotrt_char_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5214:12: warning: 'V16 qotrt_str_format(V16*, int)' defined but not used [-Wunused-function]
+ 5214 | static V16 qotrt_str_format(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5196:12: warning: 'V16 qotrt_str_starts_with_any(V16*, int)' defined but not used [-Wunused-function]
+ 5196 | static V16 qotrt_str_starts_with_any(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5172:12: warning: 'V16 qotrt_str_index_of_any(V16*, int)' defined but not used [-Wunused-function]
+ 5172 | static V16 qotrt_str_index_of_any(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5142:12: warning: 'V16 qotrt_str_eq_ignore_case(V16*, int)' defined but not used [-Wunused-function]
+ 5142 | static V16 qotrt_str_eq_ignore_case(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5125:12: warning: 'V16 qotrt_str_cmp(V16*, int)' defined but not used [-Wunused-function]
+ 5125 | static V16 qotrt_str_cmp(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5108:12: warning: 'V16 qotrt_str_reverse(V16*, int)' defined but not used [-Wunused-function]
+ 5108 | static V16 qotrt_str_reverse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5074:12: warning: 'V16 qotrt_str_repeat(V16*, int)' defined but not used [-Wunused-function]
+ 5074 | static V16 qotrt_str_repeat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5069:12: warning: 'V16 qotrt_str_pad_right(V16*, int)' defined but not used [-Wunused-function]
+ 5069 | static V16 qotrt_str_pad_right(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5064:12: warning: 'V16 qotrt_str_pad_left(V16*, int)' defined but not used [-Wunused-function]
+ 5064 | static V16 qotrt_str_pad_left(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5006:12: warning: 'V16 qotrt_str_rtrim(V16*, int)' defined but not used [-Wunused-function]
+ 5006 | static V16 qotrt_str_rtrim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4992:12: warning: 'V16 qotrt_str_ltrim(V16*, int)' defined but not used [-Wunused-function]
+ 4992 | static V16 qotrt_str_ltrim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4976:12: warning: 'V16 qotrt_str_trim(V16*, int)' defined but not used [-Wunused-function]
+ 4976 | static V16 qotrt_str_trim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4966:12: warning: 'V16 qotrt_str_lower(V16*, int)' defined but not used [-Wunused-function]
+ 4966 | static V16 qotrt_str_lower(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4961:12: warning: 'V16 qotrt_str_upper(V16*, int)' defined but not used [-Wunused-function]
+ 4961 | static V16 qotrt_str_upper(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4931:12: warning: 'V16 qotrt_str_replace_n(V16*, int)' defined but not used [-Wunused-function]
+ 4931 | static V16 qotrt_str_replace_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4924:12: warning: 'V16 qotrt_str_replace(V16*, int)' defined but not used [-Wunused-function]
+ 4924 | static V16 qotrt_str_replace(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4824:12: warning: 'V16 qotrt_str_split_n(V16*, int)' defined but not used [-Wunused-function]
+ 4824 | static V16 qotrt_str_split_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4798:12: warning: 'V16 qotrt_str_split_lines(V16*, int)' defined but not used [-Wunused-function]
+ 4798 | static V16 qotrt_str_split_lines(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4763:12: warning: 'V16 qotrt_str_split(V16*, int)' defined but not used [-Wunused-function]
+ 4763 | static V16 qotrt_str_split(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4734:12: warning: 'V16 qotrt_str_count(V16*, int)' defined but not used [-Wunused-function]
+ 4734 | static V16 qotrt_str_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4720:12: warning: 'V16 qotrt_str_ends_with(V16*, int)' defined but not used [-Wunused-function]
+ 4720 | static V16 qotrt_str_ends_with(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4706:12: warning: 'V16 qotrt_str_starts_with(V16*, int)' defined but not used [-Wunused-function]
+ 4706 | static V16 qotrt_str_starts_with(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4691:12: warning: 'V16 qotrt_str_contains(V16*, int)' defined but not used [-Wunused-function]
+ 4691 | static V16 qotrt_str_contains(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4663:12: warning: 'V16 qotrt_str_rfind(V16*, int)' defined but not used [-Wunused-function]
+ 4663 | static V16 qotrt_str_rfind(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4640:12: warning: 'V16 qotrt_str_find(V16*, int)' defined but not used [-Wunused-function]
+ 4640 | static V16 qotrt_str_find(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4611:12: warning: 'V16 qotrt_str_byte_at(V16*, int)' defined but not used [-Wunused-function]
+ 4611 | static V16 qotrt_str_byte_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4583:12: warning: 'V16 qotrt_str_slice(V16*, int)' defined but not used [-Wunused-function]
+ 4583 | static V16 qotrt_str_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4572:12: warning: 'V16 qotrt_str_empty(V16*, int)' defined but not used [-Wunused-function]
+ 4572 | static V16 qotrt_str_empty(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4561:12: warning: 'V16 qotrt_str_len(V16*, int)' defined but not used [-Wunused-function]
+ 4561 | static V16 qotrt_str_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:4536:12: warning: 'V16 qotrt_dir_size(V16*, int)' defined but not used [-Wunused-function]
+ 4536 | static V16 qotrt_dir_size(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4418:12: warning: 'V16 qotrt_dir_remove(V16*, int)' defined but not used [-Wunused-function]
+ 4418 | static V16 qotrt_dir_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4378:12: warning: 'V16 qotrt_dir_mkdirs(V16*, int)' defined but not used [-Wunused-function]
+ 4378 | static V16 qotrt_dir_mkdirs(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4367:12: warning: 'V16 qotrt_dir_mkdir(V16*, int)' defined but not used [-Wunused-function]
+ 4367 | static V16 qotrt_dir_mkdir(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4221:12: warning: 'V16 qotrt_dir_list(V16*, int)' defined but not used [-Wunused-function]
+ 4221 | static V16 qotrt_dir_list(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4198:12: warning: 'V16 qotrt_path_is_file(V16*, int)' defined but not used [-Wunused-function]
+ 4198 | static V16 qotrt_path_is_file(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4186:12: warning: 'V16 qotrt_path_is_dir(V16*, int)' defined but not used [-Wunused-function]
+ 4186 | static V16 qotrt_path_is_dir(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4170:12: warning: 'V16 qotrt_path_is_absolute(V16*, int)' defined but not used [-Wunused-function]
+ 4170 | static V16 qotrt_path_is_absolute(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4159:12: warning: 'V16 qotrt_path_normalize(V16*, int)' defined but not used [-Wunused-function]
+ 4159 | static V16 qotrt_path_normalize(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4133:12: warning: 'V16 qotrt_path_stem(V16*, int)' defined but not used [-Wunused-function]
+ 4133 | static V16 qotrt_path_stem(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4106:12: warning: 'V16 qotrt_path_ext(V16*, int)' defined but not used [-Wunused-function]
+ 4106 | static V16 qotrt_path_ext(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4072:12: warning: 'V16 qotrt_path_dirname(V16*, int)' defined but not used [-Wunused-function]
+ 4072 | static V16 qotrt_path_dirname(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4045:12: warning: 'V16 qotrt_path_basename(V16*, int)' defined but not used [-Wunused-function]
+ 4045 | static V16 qotrt_path_basename(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3999:12: warning: 'V16 qotrt_path_join(V16*, int)' defined but not used [-Wunused-function]
+ 3999 | static V16 qotrt_path_join(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3875:12: warning: 'V16 qotrt_file_sync(V16*, int)' defined but not used [-Wunused-function]
+ 3875 | static V16 qotrt_file_sync(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3861:12: warning: 'V16 qotrt_file_lock(V16*, int)' defined but not used [-Wunused-function]
+ 3861 | static V16 qotrt_file_lock(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3847:12: warning: 'V16 qotrt_file_mtime(V16*, int)' defined but not used [-Wunused-function]
+ 3847 | static V16 qotrt_file_mtime(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3833:12: warning: 'V16 qotrt_file_copy(V16*, int)' defined but not used [-Wunused-function]
+ 3833 | static V16 qotrt_file_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3819:12: warning: 'V16 qotrt_file_rename(V16*, int)' defined but not used [-Wunused-function]
+ 3819 | static V16 qotrt_file_rename(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3808:12: warning: 'V16 qotrt_file_remove(V16*, int)' defined but not used [-Wunused-function]
+ 3808 | static V16 qotrt_file_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3797:12: warning: 'V16 qotrt_file_exists(V16*, int)' defined but not used [-Wunused-function]
+ 3797 | static V16 qotrt_file_exists(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3767:12: warning: 'V16 qotrt_file_stat(V16*, int)' defined but not used [-Wunused-function]
+ 3767 | static V16 qotrt_file_stat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3753:12: warning: 'V16 qotrt_file_truncate(V16*, int)' defined but not used [-Wunused-function]
+ 3753 | static V16 qotrt_file_truncate(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3743:12: warning: 'V16 qotrt_file_flush(V16*, int)' defined but not used [-Wunused-function]
+ 3743 | static V16 qotrt_file_flush(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3727:12: warning: 'V16 qotrt_file_size(V16*, int)' defined but not used [-Wunused-function]
+ 3727 | static V16 qotrt_file_size(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3714:12: warning: 'V16 qotrt_file_tell(V16*, int)' defined but not used [-Wunused-function]
+ 3714 | static V16 qotrt_file_tell(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3689:12: warning: 'V16 qotrt_file_seek(V16*, int)' defined but not used [-Wunused-function]
+ 3689 | static V16 qotrt_file_seek(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3651:12: warning: 'V16 qotrt_file_write_at(V16*, int)' defined but not used [-Wunused-function]
+ 3651 | static V16 qotrt_file_write_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3634:12: warning: 'V16 qotrt_file_write(V16*, int)' defined but not used [-Wunused-function]
+ 3634 | static V16 qotrt_file_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3616:12: warning: 'V16 qotrt_file_read_all(V16*, int)' defined but not used [-Wunused-function]
+ 3616 | static V16 qotrt_file_read_all(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3585:12: warning: 'V16 qotrt_file_read(V16*, int)' defined but not used [-Wunused-function]
+ 3585 | static V16 qotrt_file_read(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3578:12: warning: 'V16 qotrt_handle_valid(V16*, int)' defined but not used [-Wunused-function]
+ 3578 | static V16 qotrt_handle_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3568:12: warning: 'V16 qotrt_file_close(V16*, int)' defined but not used [-Wunused-function]
+ 3568 | static V16 qotrt_file_close(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3551:12: warning: 'V16 qotrt_file_open(V16*, int)' defined but not used [-Wunused-function]
+ 3551 | static V16 qotrt_file_open(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp.cpp:1:
+./qot_aot_runtime.h:2869:13: warning: 'void qotrt_tick()' defined but not used [-Wunused-function]
+ 2869 | static void qotrt_tick()
+      |             ^~~~~~~~~~
+./qot_aot_runtime.h:2682:12: warning: 'V16 qotrt_const(int)' defined but not used [-Wunused-function]
+ 2682 | static V16 qotrt_const(int idx)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2643:13: warning: 'void qotrt_output1(V16*)' defined but not used [-Wunused-function]
+ 2643 | static void qotrt_output1(V16 *a)
+      |             ^~~~~~~~~~~~~
+./qot_aot_runtime.h:2634:12: warning: 'V16 qotrt_push2(V16*, V16*)' defined but not used [-Wunused-function]
+ 2634 | static V16 qotrt_push2(V16 *arr, V16 *v)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2632:12: warning: 'V16 qotrt_numbers1(V16*)' defined but not used [-Wunused-function]
+ 2632 | static V16 qotrt_numbers1(V16 *a) { return qotrt_numbers(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2631:12: warning: 'V16 qotrt_strings1(V16*)' defined but not used [-Wunused-function]
+ 2631 | static V16 qotrt_strings1(V16 *a) { return qotrt_strings(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2630:12: warning: 'V16 qotrt_gtypes1(V16*)' defined but not used [-Wunused-function]
+ 2630 | static V16 qotrt_gtypes1(V16 *a) { return qotrt_gtypes(a, 1); }
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:2629:12: warning: 'V16 qotrt_type1(V16*)' defined but not used [-Wunused-function]
+ 2629 | static V16 qotrt_type1(V16 *a) { return qotrt_type(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2628:12: warning: 'V16 qotrt_glen1(V16*)' defined but not used [-Wunused-function]
+ 2628 | static V16 qotrt_glen1(V16 *a) { return qotrt_glen(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2627:12: warning: 'V16 qotrt_is_number1(V16*)' defined but not used [-Wunused-function]
+ 2627 | static V16 qotrt_is_number1(V16 *a) { return qotrt_is_number(a, 1); }
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2626:12: warning: 'V16 qotrt_iter_len1(V16*)' defined but not used [-Wunused-function]
+ 2626 | static V16 qotrt_iter_len1(V16 *a) { return qotrt_iter_len(a, 1); }
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2612:12: warning: 'V16 qotrt_for_keys(V16*, int)' defined but not used [-Wunused-function]
+ 2612 | static V16 qotrt_for_keys(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2407:12: warning: 'V16 qotrt_dict_get(V16*, int)' defined but not used [-Wunused-function]
+ 2407 | static V16 qotrt_dict_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2393:12: warning: 'V16 qotrt_dict_set(V16*, int)' defined but not used [-Wunused-function]
+ 2393 | static V16 qotrt_dict_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2368:12: warning: 'V16 qotrt_push(V16*, int)' defined but not used [-Wunused-function]
+ 2368 | static V16 qotrt_push(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:2336:12: warning: 'V16 qotrt_input(V16*, int)' defined but not used [-Wunused-function]
+ 2336 | static V16 qotrt_input(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:1908:12: warning: 'V16 qotrt_err_val(V16*, int)' defined but not used [-Wunused-function]
+ 1908 | static V16 qotrt_err_val(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:1901:12: warning: 'V16 qotrt_bi_is_err(V16*, int)' defined but not used [-Wunused-function]
+ 1901 | static V16 qotrt_bi_is_err(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1894:12: warning: 'V16 qotrt_err(V16*, int)' defined but not used [-Wunused-function]
+ 1894 | static V16 qotrt_err(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:1875:13: warning: 'void qotrt_throw(V16)' defined but not used [-Wunused-function]
+ 1875 | static void qotrt_throw(V16 v)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:1566:13: warning: 'void qotrt_str_ipappend(V16*, V16*)' defined but not used [-Wunused-function]
+ 1566 | static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1166:12: warning: 'V16 qotrt_str_shared(const char*, int32_t, uint64_t)' defined but not used [-Wunused-function]
+ 1166 | static V16 qotrt_str_shared(const char *s, int32_t len, uint64_t hash_hint)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1069:13: warning: 'void qotrt_arena_pop()' defined but not used [-Wunused-function]
+ 1069 | static void qotrt_arena_pop(void)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1058:13: warning: 'void qotrt_arena_push()' defined but not used [-Wunused-function]
+ 1058 | static void qotrt_arena_push(void)
+      |             ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:970:69: warning: 'int qot_sjmp(QrtJmpBuf*)' defined but not used [-Wunused-function]
+  970 | static __attribute__((returns_twice, noinline, optimize("O2"))) int qot_sjmp(QrtJmpBuf *j)
+      |                                                                     ^~~~~~~~
+./qot_aot_runtime.h:928:13: warning: 'void qotrt_obj_set(V16, int, V16)' defined but not used [-Wunused-function]
+  928 | static void qotrt_obj_set(V16 obj, int fid, V16 value)
+      |             ^~~~~~~~~~~~~
+./qot_aot_runtime.h:917:12: warning: 'V16 qotrt_obj_get(V16, int)' defined but not used [-Wunused-function]
+  917 | static V16 qotrt_obj_get(V16 obj, int fid)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:894:12: warning: 'V16 qotrt_obj_new(V16*, int)' defined but not used [-Wunused-function]
+  894 | static V16 qotrt_obj_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:778:14: warning: 'QEnv* qotrt_env_up(QEnv*, int32_t)' defined but not used [-Wunused-function]
+  778 | static QEnv *qotrt_env_up(QEnv *e, int32_t k)
+      |              ^~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h: In function 'void qotrt_arena_pop()':
+./qot_aot_runtime.h:1078:19: warning: unused variable 'mark_id' [-Wunused-variable]
+ 1078 |             char *mark_id = qotrt_arena_stack[qotrt_arena_sp].id;
+      |                   ^~~~~~~
+./qot_aot_runtime.h:1079:19: warning: unused variable 'old_slab' [-Wunused-variable]
+ 1079 |             char *old_slab = qotrt_pool.slab;
+      |                   ^~~~~~~~
+./qot_aot_runtime.h: In function 'void qotrt_arr_push(QArr*, V16)':
+./qot_aot_runtime.h:1198:20: warning: 'void* memcpy(void*, const void*, size_t)' writing to an object of type 'struct V16' with no trivial copy-assignment; use copy-assignment or copy-initialization instead [-Wclass-memaccess]
+ 1198 |         std::memcpy(na, a->a, sizeof(V16) * static_cast<size_t>(a->len));
+      |         ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h:103:8: note: 'struct V16' declared here
+  103 | struct V16
+      |        ^~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h: In function 'int qrt_fseek_off(FILE*, int64_t, int)':
+./qot_aot_runtime.h:3671:52: warning: unused parameter 'whence' [-Wunused-parameter]
+ 3671 | static int qrt_fseek_off(FILE *f, int64_t off, int whence)
+      |                                                ~~~~^~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h: In function 'V16 qotrt_socket_select(V16*, int)':
+./qot_aot_runtime.h:12090:9: warning: unused variable 'nfds' [-Wunused-variable]
+12090 |     int nfds = 0, count = 0;
+      |         ^~~~
+qotc\src\interp_dispatch_gen.cpp: In function 'V16 qotc::bi_args_get(V16*, int)':
+qotc\src\interp_dispatch_gen.cpp:277:29: warning: unused parameter 'a' [-Wunused-parameter]
+  277 | static V16 bi_args_get(V16 *a, int argc) {
+      |                        ~~~~~^
+qotc\src\interp_dispatch_gen.cpp:277:36: warning: unused parameter 'argc' [-Wunused-parameter]
+  277 | static V16 bi_args_get(V16 *a, int argc) {
+      |                                ~~~~^~~~
+qotc\src\interp_dispatch_gen.cpp: In function 'V16 qotc::bi_output(V16*, int)':
+qotc\src\interp_dispatch_gen.cpp:281:34: warning: unused parameter 'argc' [-Wunused-parameter]
+  281 | static V16 bi_output(V16 *a, int argc) {
+      |                              ~~~~^~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h: At global scope:
+./qot_aot_runtime.h:8668:13: warning: 'bool qotrt_proc_alive_h(int32_t)' defined but not used [-Wunused-function]
+ 8668 | static bool qotrt_proc_alive_h(int32_t h)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8320:12: warning: 'V16 qotrt_args_get(V16*, int)' defined but not used [-Wunused-function]
+ 8320 | static V16 qotrt_args_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8307:13: warning: 'void qotrt_init_args(int, char**)' defined but not used [-Wunused-function]
+ 8307 | static void qotrt_init_args(int argc, char **argv)
+      |             ^~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h:2869:13: warning: 'void qotrt_tick()' defined but not used [-Wunused-function]
+ 2869 | static void qotrt_tick()
+      |             ^~~~~~~~~~
+./qot_aot_runtime.h:2845:13: warning: 'void qotrt_init_limits()' defined but not used [-Wunused-function]
+ 2845 | static void qotrt_init_limits()
+      |             ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2799:13: warning: 'void qotrt_native_checked_divzero(V16*, V16*, const char*)' defined but not used [-Wunused-function]
+ 2799 | static void qotrt_native_checked_divzero(V16 *a, V16 *b, const char *op)
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2746:13: warning: 'void qotrt_native_checked_arith(int, int, V16*, V16*)' defined but not used [-Wunused-function]
+ 2746 | static void qotrt_native_checked_arith(int nt, int pred, V16 *a, V16 *b)
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2682:12: warning: 'V16 qotrt_const(int)' defined but not used [-Wunused-function]
+ 2682 | static V16 qotrt_const(int idx)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2634:12: warning: 'V16 qotrt_push2(V16*, V16*)' defined but not used [-Wunused-function]
+ 2634 | static V16 qotrt_push2(V16 *arr, V16 *v)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2632:12: warning: 'V16 qotrt_numbers1(V16*)' defined but not used [-Wunused-function]
+ 2632 | static V16 qotrt_numbers1(V16 *a) { return qotrt_numbers(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2631:12: warning: 'V16 qotrt_strings1(V16*)' defined but not used [-Wunused-function]
+ 2631 | static V16 qotrt_strings1(V16 *a) { return qotrt_strings(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2630:12: warning: 'V16 qotrt_gtypes1(V16*)' defined but not used [-Wunused-function]
+ 2630 | static V16 qotrt_gtypes1(V16 *a) { return qotrt_gtypes(a, 1); }
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:2629:12: warning: 'V16 qotrt_type1(V16*)' defined but not used [-Wunused-function]
+ 2629 | static V16 qotrt_type1(V16 *a) { return qotrt_type(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2628:12: warning: 'V16 qotrt_glen1(V16*)' defined but not used [-Wunused-function]
+ 2628 | static V16 qotrt_glen1(V16 *a) { return qotrt_glen(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2627:12: warning: 'V16 qotrt_is_number1(V16*)' defined but not used [-Wunused-function]
+ 2627 | static V16 qotrt_is_number1(V16 *a) { return qotrt_is_number(a, 1); }
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2626:12: warning: 'V16 qotrt_iter_len1(V16*)' defined but not used [-Wunused-function]
+ 2626 | static V16 qotrt_iter_len1(V16 *a) { return qotrt_iter_len(a, 1); }
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2298:13: warning: 'void qotrt_index_set(V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2298 | static void qotrt_index_set(V16 *c, V16 *idx, V16 *val)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2265:13: warning: 'void qotrt_index_get(V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2265 | static void qotrt_index_get(V16 *c, V16 *idx, V16 *out)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2232:13: warning: 'void qotrt_unary(int, V16*, V16*)' defined but not used [-Wunused-function]
+ 2232 | static void qotrt_unary(int op, V16 *a, V16 *out)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:2014:13: warning: 'void qotrt_arith(int, V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2014 | static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:1875:13: warning: 'void qotrt_throw(V16)' defined but not used [-Wunused-function]
+ 1875 | static void qotrt_throw(V16 v)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:1566:13: warning: 'void qotrt_str_ipappend(V16*, V16*)' defined but not used [-Wunused-function]
+ 1566 | static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1166:12: warning: 'V16 qotrt_str_shared(const char*, int32_t, uint64_t)' defined but not used [-Wunused-function]
+ 1166 | static V16 qotrt_str_shared(const char *s, int32_t len, uint64_t hash_hint)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1069:13: warning: 'void qotrt_arena_pop()' defined but not used [-Wunused-function]
+ 1069 | static void qotrt_arena_pop(void)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1058:13: warning: 'void qotrt_arena_push()' defined but not used [-Wunused-function]
+ 1058 | static void qotrt_arena_push(void)
+      |             ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:970:69: warning: 'int qot_sjmp(QrtJmpBuf*)' defined but not used [-Wunused-function]
+  970 | static __attribute__((returns_twice, noinline, optimize("O2"))) int qot_sjmp(QrtJmpBuf *j)
+      |                                                                     ^~~~~~~~
+./qot_aot_runtime.h:928:13: warning: 'void qotrt_obj_set(V16, int, V16)' defined but not used [-Wunused-function]
+  928 | static void qotrt_obj_set(V16 obj, int fid, V16 value)
+      |             ^~~~~~~~~~~~~
+./qot_aot_runtime.h:917:12: warning: 'V16 qotrt_obj_get(V16, int)' defined but not used [-Wunused-function]
+  917 | static V16 qotrt_obj_get(V16 obj, int fid)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:825:12: warning: 'V16 qotrt_closure_new(int32_t, QEnv*)' defined but not used [-Wunused-function]
+  825 | static V16 qotrt_closure_new(int32_t fn, QEnv *env)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:808:12: warning: 'V16 qotrt_env_v(QEnv*)' defined but not used [-Wunused-function]
+  808 | static V16 qotrt_env_v(QEnv *e)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:803:14: warning: 'QEnv* qotrt_env_of(V16)' defined but not used [-Wunused-function]
+  803 | static QEnv *qotrt_env_of(V16 v)
+      |              ^~~~~~~~~~~~
+./qot_aot_runtime.h:778:14: warning: 'QEnv* qotrt_env_up(QEnv*, int32_t)' defined but not used [-Wunused-function]
+  778 | static QEnv *qotrt_env_up(QEnv *e, int32_t k)
+      |              ^~~~~~~~~~~~
+./qot_aot_runtime.h:748:14: warning: 'QEnv* qotrt_env_link0(QEnv*)' defined but not used [-Wunused-function]
+  748 | static QEnv *qotrt_env_link0(QEnv *parent)
+      |              ^~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+./qot_aot_runtime.h:249:12: warning: 'V16 qotrt_none_v()' defined but not used [-Wunused-function]
+  249 | static V16 qotrt_none_v()
+      |            ^~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_dispatch_gen.cpp:3:
+In function 'void qbuf_append(QBuf*, const char*, size_t)',
+    inlined from 'int64_t qrt_dir_size_walk(const char*, int32_t)' at ./qot_aot_runtime.h:4439:16:
+./qot_aot_runtime.h:1689:16: warning: 'void* memcpy(void*, const void*, size_t)' specified bound 18446744073709551615 exceeds maximum object size 9223372036854775807 [-Wstringop-overflow=]
+ 1689 |     std::memcpy(b->p + b->len, s, n);
+      |     ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~
+In function 'void qbuf_append(QBuf*, const char*, size_t)',
+    inlined from 'V16 qotrt_dir_list(V16*, int)' at ./qot_aot_runtime.h:4232:20:
+./qot_aot_runtime.h:1689:16: warning: 'void* memcpy(void*, const void*, size_t)' specified bound 18446744073709551615 exceeds maximum object size 9223372036854775807 [-Wstringop-overflow=]
+ 1689 |     std::memcpy(b->p + b->len, s, n);
+      |     ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h: In function 'void qotrt_arena_pop()':
+./qot_aot_runtime.h:1078:19: warning: unused variable 'mark_id' [-Wunused-variable]
+ 1078 |             char *mark_id = qotrt_arena_stack[qotrt_arena_sp].id;
+      |                   ^~~~~~~
+./qot_aot_runtime.h:1079:19: warning: unused variable 'old_slab' [-Wunused-variable]
+ 1079 |             char *old_slab = qotrt_pool.slab;
+      |                   ^~~~~~~~
+./qot_aot_runtime.h: In function 'void qotrt_arr_push(QArr*, V16)':
+./qot_aot_runtime.h:1198:20: warning: 'void* memcpy(void*, const void*, size_t)' writing to an object of type 'struct V16' with no trivial copy-assignment; use copy-assignment or copy-initialization instead [-Wclass-memaccess]
+ 1198 |         std::memcpy(na, a->a, sizeof(V16) * static_cast<size_t>(a->len));
+      |         ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:103:8: note: 'struct V16' declared here
+  103 | struct V16
+      |        ^~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h: In function 'int qrt_fseek_off(FILE*, int64_t, int)':
+./qot_aot_runtime.h:3671:52: warning: unused parameter 'whence' [-Wunused-parameter]
+ 3671 | static int qrt_fseek_off(FILE *f, int64_t off, int whence)
+      |                                                ~~~~^~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h: In function 'V16 qotrt_socket_select(V16*, int)':
+./qot_aot_runtime.h:12090:9: warning: unused variable 'nfds' [-Wunused-variable]
+12090 |     int nfds = 0, count = 0;
+      |         ^~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h: At global scope:
+./qot_aot_runtime.h:12433:12: warning: 'V16 qotrt_tls_last_error(V16*, int)' defined but not used [-Wunused-function]
+12433 | static V16 qotrt_tls_last_error(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12422:12: warning: 'V16 qotrt_tls_alpn(V16*, int)' defined but not used [-Wunused-function]
+12422 | static V16 qotrt_tls_alpn(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:12364:12: warning: 'V16 qotrt_h2_huffman(V16*, int)' defined but not used [-Wunused-function]
+12364 | static V16 qotrt_h2_huffman(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12347:12: warning: 'V16 qotrt_tls_cipher(V16*, int)' defined but not used [-Wunused-function]
+12347 | static V16 qotrt_tls_cipher(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12335:12: warning: 'V16 qotrt_tls_peer_subject(V16*, int)' defined but not used [-Wunused-function]
+12335 | static V16 qotrt_tls_peer_subject(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12324:12: warning: 'V16 qotrt_tls_pending(V16*, int)' defined but not used [-Wunused-function]
+12324 | static V16 qotrt_tls_pending(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12257:12: warning: 'V16 qotrt_tls_upgrade(V16*, int)' defined but not used [-Wunused-function]
+12257 | static V16 qotrt_tls_upgrade(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12252:12: warning: 'V16 qotrt_tls_connect_h1(V16*, int)' defined but not used [-Wunused-function]
+12252 | static V16 qotrt_tls_connect_h1(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12244:12: warning: 'V16 qotrt_tls_connect(V16*, int)' defined but not used [-Wunused-function]
+12244 | static V16 qotrt_tls_connect(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12075:12: warning: 'V16 qotrt_socket_select(V16*, int)' defined but not used [-Wunused-function]
+12075 | static V16 qotrt_socket_select(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12030:12: warning: 'V16 qotrt_socket_udp_recv(V16*, int)' defined but not used [-Wunused-function]
+12030 | static V16 qotrt_socket_udp_recv(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:12000:12: warning: 'V16 qotrt_socket_udp_send(V16*, int)' defined but not used [-Wunused-function]
+12000 | static V16 qotrt_socket_udp_send(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11982:12: warning: 'V16 qotrt_socket_udp_new(V16*, int)' defined but not used [-Wunused-function]
+11982 | static V16 qotrt_socket_udp_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11928:12: warning: 'V16 qotrt_socket_resolve(V16*, int)' defined but not used [-Wunused-function]
+11928 | static V16 qotrt_socket_resolve(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11920:12: warning: 'V16 qotrt_socket_remote_addr(V16*, int)' defined but not used [-Wunused-function]
+11920 | static V16 qotrt_socket_remote_addr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11912:12: warning: 'V16 qotrt_socket_local_addr(V16*, int)' defined but not used [-Wunused-function]
+11912 | static V16 qotrt_socket_local_addr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11875:12: warning: 'V16 qotrt_socket_set_nodelay(V16*, int)' defined but not used [-Wunused-function]
+11875 | static V16 qotrt_socket_set_nodelay(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11839:12: warning: 'V16 qotrt_socket_set_timeout(V16*, int)' defined but not used [-Wunused-function]
+11839 | static V16 qotrt_socket_set_timeout(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11811:12: warning: 'V16 qotrt_socket_close(V16*, int)' defined but not used [-Wunused-function]
+11811 | static V16 qotrt_socket_close(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11774:12: warning: 'V16 qotrt_socket_recv_line(V16*, int)' defined but not used [-Wunused-function]
+11774 | static V16 qotrt_socket_recv_line(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11728:12: warning: 'V16 qotrt_socket_recv(V16*, int)' defined but not used [-Wunused-function]
+11728 | static V16 qotrt_socket_recv(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11693:12: warning: 'V16 qotrt_socket_send_all(V16*, int)' defined but not used [-Wunused-function]
+11693 | static V16 qotrt_socket_send_all(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11671:12: warning: 'V16 qotrt_socket_send(V16*, int)' defined but not used [-Wunused-function]
+11671 | static V16 qotrt_socket_send(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11630:12: warning: 'V16 qotrt_socket_accept(V16*, int)' defined but not used [-Wunused-function]
+11630 | static V16 qotrt_socket_accept(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11616:12: warning: 'V16 qotrt_socket_listen(V16*, int)' defined but not used [-Wunused-function]
+11616 | static V16 qotrt_socket_listen(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11587:12: warning: 'V16 qotrt_socket_bind(V16*, int)' defined but not used [-Wunused-function]
+11587 | static V16 qotrt_socket_bind(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11562:12: warning: 'V16 qotrt_socket_connect(V16*, int)' defined but not used [-Wunused-function]
+11562 | static V16 qotrt_socket_connect(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11544:12: warning: 'V16 qotrt_socket_new(V16*, int)' defined but not used [-Wunused-function]
+11544 | static V16 qotrt_socket_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:11275:12: warning: 'V16 qotrt_plugin_names(V16*, int)' defined but not used [-Wunused-function]
+11275 | static V16 qotrt_plugin_names(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11251:12: warning: 'V16 qotrt_plugin_free(V16*, int)' defined but not used [-Wunused-function]
+11251 | static V16 qotrt_plugin_free(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11181:12: warning: 'V16 qotrt_plugin_call(V16*, int)' defined but not used [-Wunused-function]
+11181 | static V16 qotrt_plugin_call(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:11081:12: warning: 'V16 qotrt_plugin_load(V16*, int)' defined but not used [-Wunused-function]
+11081 | static V16 qotrt_plugin_load(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:10534:12: warning: 'V16 qotrt_ffi_ptr(V16*, int)' defined but not used [-Wunused-function]
+10534 | static V16 qotrt_ffi_ptr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:10508:12: warning: 'V16 qotrt_ffi_str(V16*, int)' defined but not used [-Wunused-function]
+10508 | static V16 qotrt_ffi_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:10501:12: warning: 'V16 qotrt_ffi_last_error(V16*, int)' defined but not used [-Wunused-function]
+10501 | static V16 qotrt_ffi_last_error(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:10462:12: warning: 'V16 qotrt_ffi_free(V16*, int)' defined but not used [-Wunused-function]
+10462 | static V16 qotrt_ffi_free(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:10457:12: warning: 'V16 qotrt_ffi_call_v(V16*, int)' defined but not used [-Wunused-function]
+10457 | static V16 qotrt_ffi_call_v(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:10452:12: warning: 'V16 qotrt_ffi_call(V16*, int)' defined but not used [-Wunused-function]
+10452 | static V16 qotrt_ffi_call(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9975:12: warning: 'V16 qotrt_ffi_sym(V16*, int)' defined but not used [-Wunused-function]
+ 9975 | static V16 qotrt_ffi_sym(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9910:12: warning: 'V16 qotrt_ffi_load(V16*, int)' defined but not used [-Wunused-function]
+ 9910 | static V16 qotrt_ffi_load(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9903:12: warning: 'V16 qotrt_ffi_abi_version(V16*, int)' defined but not used [-Wunused-function]
+ 9903 | static V16 qotrt_ffi_abi_version(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9644:12: warning: 'V16 qotrt_to_array(V16*, int)' defined but not used [-Wunused-function]
+ 9644 | static V16 qotrt_to_array(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9636:12: warning: 'V16 qotrt_to_bool(V16*, int)' defined but not used [-Wunused-function]
+ 9636 | static V16 qotrt_to_bool(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9617:12: warning: 'V16 qotrt_to_num(V16*, int)' defined but not used [-Wunused-function]
+ 9617 | static V16 qotrt_to_num(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:9608:12: warning: 'V16 qotrt_is_handle(V16*, int)' defined but not used [-Wunused-function]
+ 9608 | static V16 qotrt_is_handle(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9601:12: warning: 'V16 qotrt_is_bool(V16*, int)' defined but not used [-Wunused-function]
+ 9601 | static V16 qotrt_is_bool(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9594:12: warning: 'V16 qotrt_is_string(V16*, int)' defined but not used [-Wunused-function]
+ 9594 | static V16 qotrt_is_string(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9587:12: warning: 'V16 qotrt_is_dict(V16*, int)' defined but not used [-Wunused-function]
+ 9587 | static V16 qotrt_is_dict(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9580:12: warning: 'V16 qotrt_is_array(V16*, int)' defined but not used [-Wunused-function]
+ 9580 | static V16 qotrt_is_array(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9573:12: warning: 'V16 qotrt_is_null(V16*, int)' defined but not used [-Wunused-function]
+ 9573 | static V16 qotrt_is_null(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9559:12: warning: 'V16 qotrt_type_is(V16*, int)' defined but not used [-Wunused-function]
+ 9559 | static V16 qotrt_type_is(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9551:12: warning: 'V16 qotrt_type_of(V16*, int)' defined but not used [-Wunused-function]
+ 9551 | static V16 qotrt_type_of(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9468:12: warning: 'V16 qotrt_stdin_read_line(V16*, int)' defined but not used [-Wunused-function]
+ 9468 | static V16 qotrt_stdin_read_line(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9456:12: warning: 'V16 qotrt_stderr_write(V16*, int)' defined but not used [-Wunused-function]
+ 9456 | static V16 qotrt_stderr_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9444:12: warning: 'V16 qotrt_stdout_write(V16*, int)' defined but not used [-Wunused-function]
+ 9444 | static V16 qotrt_stdout_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9393:12: warning: 'V16 qotrt_username(V16*, int)' defined but not used [-Wunused-function]
+ 9393 | static V16 qotrt_username(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9359:12: warning: 'V16 qotrt_hostname(V16*, int)' defined but not used [-Wunused-function]
+ 9359 | static V16 qotrt_hostname(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9341:12: warning: 'V16 qotrt_cwd_set(V16*, int)' defined but not used [-Wunused-function]
+ 9341 | static V16 qotrt_cwd_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:9326:12: warning: 'V16 qotrt_cwd(V16*, int)' defined but not used [-Wunused-function]
+ 9326 | static V16 qotrt_cwd(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:9292:12: warning: 'V16 qotrt_proc_exit_code(V16*, int)' defined but not used [-Wunused-function]
+ 9292 | static V16 qotrt_proc_exit_code(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9258:12: warning: 'V16 qotrt_proc_is_running(V16*, int)' defined but not used [-Wunused-function]
+ 9258 | static V16 qotrt_proc_is_running(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9248:12: warning: 'V16 qotrt_proc_pid(V16*, int)' defined but not used [-Wunused-function]
+ 9248 | static V16 qotrt_proc_pid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:9234:12: warning: 'V16 qotrt_proc_kill(V16*, int)' defined but not used [-Wunused-function]
+ 9234 | static V16 qotrt_proc_kill(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9215:12: warning: 'V16 qotrt_proc_wait(V16*, int)' defined but not used [-Wunused-function]
+ 9215 | static V16 qotrt_proc_wait(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9183:12: warning: 'V16 qotrt_proc_spawn(V16*, int)' defined but not used [-Wunused-function]
+ 9183 | static V16 qotrt_proc_spawn(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9145:12: warning: 'V16 qotrt_proc_shell(V16*, int)' defined but not used [-Wunused-function]
+ 9145 | static V16 qotrt_proc_shell(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:9108:12: warning: 'V16 qotrt_proc_run(V16*, int)' defined but not used [-Wunused-function]
+ 9108 | static V16 qotrt_proc_run(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8668:13: warning: 'bool qotrt_proc_alive_h(int32_t)' defined but not used [-Wunused-function]
+ 8668 | static bool qotrt_proc_alive_h(int32_t h)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8547:12: warning: 'V16 qotrt_env_expand(V16*, int)' defined but not used [-Wunused-function]
+ 8547 | static V16 qotrt_env_expand(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8443:12: warning: 'V16 qotrt_env_list(V16*, int)' defined but not used [-Wunused-function]
+ 8443 | static V16 qotrt_env_list(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8424:12: warning: 'V16 qotrt_env_unset(V16*, int)' defined but not used [-Wunused-function]
+ 8424 | static V16 qotrt_env_unset(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8403:12: warning: 'V16 qotrt_env_set(V16*, int)' defined but not used [-Wunused-function]
+ 8403 | static V16 qotrt_env_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:8374:12: warning: 'V16 qotrt_env_get(V16*, int)' defined but not used [-Wunused-function]
+ 8374 | static V16 qotrt_env_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:8320:12: warning: 'V16 qotrt_args_get(V16*, int)' defined but not used [-Wunused-function]
+ 8320 | static V16 qotrt_args_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:8307:13: warning: 'void qotrt_init_args(int, char**)' defined but not used [-Wunused-function]
+ 8307 | static void qotrt_init_args(int argc, char **argv)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8255:12: warning: 'V16 qotrt_time_zone_offset(V16*, int)' defined but not used [-Wunused-function]
+ 8255 | static V16 qotrt_time_zone_offset(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8225:12: warning: 'V16 qotrt_time_sleep_ms(V16*, int)' defined but not used [-Wunused-function]
+ 8225 | static V16 qotrt_time_sleep_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8130:12: warning: 'V16 qotrt_time_parse(V16*, int)' defined but not used [-Wunused-function]
+ 8130 | static V16 qotrt_time_parse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8105:12: warning: 'V16 qotrt_time_strftime(V16*, int)' defined but not used [-Wunused-function]
+ 8105 | static V16 qotrt_time_strftime(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8085:12: warning: 'V16 qotrt_time_make(V16*, int)' defined but not used [-Wunused-function]
+ 8085 | static V16 qotrt_time_make(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8072:12: warning: 'V16 qotrt_time_utc_parts(V16*, int)' defined but not used [-Wunused-function]
+ 8072 | static V16 qotrt_time_utc_parts(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8059:12: warning: 'V16 qotrt_time_date_parts(V16*, int)' defined but not used [-Wunused-function]
+ 8059 | static V16 qotrt_time_date_parts(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8028:12: warning: 'V16 qotrt_time_monotonic_us(V16*, int)' defined but not used [-Wunused-function]
+ 8028 | static V16 qotrt_time_monotonic_us(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8019:12: warning: 'V16 qotrt_time_now_us(V16*, int)' defined but not used [-Wunused-function]
+ 8019 | static V16 qotrt_time_now_us(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:8007:12: warning: 'V16 qotrt_time_monotonic_ms(V16*, int)' defined but not used [-Wunused-function]
+ 8007 | static V16 qotrt_time_monotonic_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7998:12: warning: 'V16 qotrt_time_now_ms(V16*, int)' defined but not used [-Wunused-function]
+ 7998 | static V16 qotrt_time_now_ms(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7990:12: warning: 'V16 qotrt_time_monotonic(V16*, int)' defined but not used [-Wunused-function]
+ 7990 | static V16 qotrt_time_monotonic(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7983:12: warning: 'V16 qotrt_time_now(V16*, int)' defined but not used [-Wunused-function]
+ 7983 | static V16 qotrt_time_now(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:7948:12: warning: 'V16 qotrt_url_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7948 | static V16 qotrt_url_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7923:12: warning: 'V16 qotrt_url_encode(V16*, int)' defined but not used [-Wunused-function]
+ 7923 | static V16 qotrt_url_encode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7843:12: warning: 'V16 qotrt_bytes_from_base64(V16*, int)' defined but not used [-Wunused-function]
+ 7843 | static V16 qotrt_bytes_from_base64(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7777:12: warning: 'V16 qotrt_bytes_to_base64(V16*, int)' defined but not used [-Wunused-function]
+ 7777 | static V16 qotrt_bytes_to_base64(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7741:12: warning: 'V16 qotrt_bytes_from_hex(V16*, int)' defined but not used [-Wunused-function]
+ 7741 | static V16 qotrt_bytes_from_hex(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7724:12: warning: 'V16 qotrt_bytes_to_hex(V16*, int)' defined but not used [-Wunused-function]
+ 7724 | static V16 qotrt_bytes_to_hex(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7698:12: warning: 'V16 qotrt_bytes_eq(V16*, int)' defined but not used [-Wunused-function]
+ 7698 | static V16 qotrt_bytes_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:7682:12: warning: 'V16 qotrt_bytes_concat(V16*, int)' defined but not used [-Wunused-function]
+ 7682 | static V16 qotrt_bytes_concat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7640:12: warning: 'V16 qotrt_bytes_find(V16*, int)' defined but not used [-Wunused-function]
+ 7640 | static V16 qotrt_bytes_find(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7625:12: warning: 'V16 qotrt_bytes_byte_at(V16*, int)' defined but not used [-Wunused-function]
+ 7625 | static V16 qotrt_bytes_byte_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7601:12: warning: 'V16 qotrt_bytes_slice(V16*, int)' defined but not used [-Wunused-function]
+ 7601 | static V16 qotrt_bytes_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7590:12: warning: 'V16 qotrt_bytes_len(V16*, int)' defined but not used [-Wunused-function]
+ 7590 | static V16 qotrt_bytes_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7576:12: warning: 'V16 qotrt_utf8_encode(V16*, int)' defined but not used [-Wunused-function]
+ 7576 | static V16 qotrt_utf8_encode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7553:12: warning: 'V16 qotrt_utf8_char_count(V16*, int)' defined but not used [-Wunused-function]
+ 7553 | static V16 qotrt_utf8_char_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7499:12: warning: 'V16 qotrt_utf8_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7499 | static V16 qotrt_utf8_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:7366:12: warning: 'V16 qotrt_dict_set_path(V16*, int)' defined but not used [-Wunused-function]
+ 7366 | static V16 qotrt_dict_set_path(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7355:12: warning: 'V16 qotrt_json_valid(V16*, int)' defined but not used [-Wunused-function]
+ 7355 | static V16 qotrt_json_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7343:12: warning: 'V16 qotrt_json_decode(V16*, int)' defined but not used [-Wunused-function]
+ 7343 | static V16 qotrt_json_decode(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:7112:12: warning: 'V16 qotrt_json_pretty(V16*, int)' defined but not used [-Wunused-function]
+ 7112 | static V16 qotrt_json_pretty(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6876:12: warning: 'V16 qotrt_dict_get_path(V16*, int)' defined but not used [-Wunused-function]
+ 6876 | static V16 qotrt_dict_get_path(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6827:12: warning: 'V16 qotrt_dict_invert(V16*, int)' defined but not used [-Wunused-function]
+ 6827 | static V16 qotrt_dict_invert(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6807:12: warning: 'V16 qotrt_dict_update(V16*, int)' defined but not used [-Wunused-function]
+ 6807 | static V16 qotrt_dict_update(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6781:12: warning: 'V16 qotrt_dict_merge(V16*, int)' defined but not used [-Wunused-function]
+ 6781 | static V16 qotrt_dict_merge(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6760:12: warning: 'V16 qotrt_dict_copy(V16*, int)' defined but not used [-Wunused-function]
+ 6760 | static V16 qotrt_dict_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6747:12: warning: 'V16 qotrt_dict_clear(V16*, int)' defined but not used [-Wunused-function]
+ 6747 | static V16 qotrt_dict_clear(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6717:12: warning: 'V16 qotrt_dict_items(V16*, int)' defined but not used [-Wunused-function]
+ 6717 | static V16 qotrt_dict_items(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6698:12: warning: 'V16 qotrt_dict_values(V16*, int)' defined but not used [-Wunused-function]
+ 6698 | static V16 qotrt_dict_values(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6673:12: warning: 'V16 qotrt_dict_del(V16*, int)' defined but not used [-Wunused-function]
+ 6673 | static V16 qotrt_dict_del(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6657:12: warning: 'V16 qotrt_dict_has(V16*, int)' defined but not used [-Wunused-function]
+ 6657 | static V16 qotrt_dict_has(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6640:12: warning: 'V16 qotrt_dict_get_or(V16*, int)' defined but not used [-Wunused-function]
+ 6640 | static V16 qotrt_dict_get_or(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6634:12: warning: 'V16 qotrt_dict_len(V16*, int)' defined but not used [-Wunused-function]
+ 6634 | static V16 qotrt_dict_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6606:12: warning: 'V16 qotrt_dict_from(V16*, int)' defined but not used [-Wunused-function]
+ 6606 | static V16 qotrt_dict_from(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6599:12: warning: 'V16 qotrt_bi_dict_new(V16*, int)' defined but not used [-Wunused-function]
+ 6599 | static V16 qotrt_bi_dict_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6564:12: warning: 'V16 qotrt_arr_eq(V16*, int)' defined but not used [-Wunused-function]
+ 6564 | static V16 qotrt_arr_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:6559:12: warning: 'V16 qotrt_arr_copy(V16*, int)' defined but not used [-Wunused-function]
+ 6559 | static V16 qotrt_arr_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6554:12: warning: 'V16 qotrt_arr_join(V16*, int)' defined but not used [-Wunused-function]
+ 6554 | static V16 qotrt_arr_join(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6549:12: warning: 'V16 qotrt_arr_max(V16*, int)' defined but not used [-Wunused-function]
+ 6549 | static V16 qotrt_arr_max(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6544:12: warning: 'V16 qotrt_arr_min(V16*, int)' defined but not used [-Wunused-function]
+ 6544 | static V16 qotrt_arr_min(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6539:12: warning: 'V16 qotrt_arr_sum(V16*, int)' defined but not used [-Wunused-function]
+ 6539 | static V16 qotrt_arr_sum(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6501:12: warning: 'V16 qotrt_arr_reduce(V16*, int)' defined but not used [-Wunused-function]
+ 6501 | static V16 qotrt_arr_reduce(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6483:12: warning: 'V16 qotrt_arr_filter(V16*, int)' defined but not used [-Wunused-function]
+ 6483 | static V16 qotrt_arr_filter(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6449:12: warning: 'V16 qotrt_arr_map(V16*, int)' defined but not used [-Wunused-function]
+ 6449 | static V16 qotrt_arr_map(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6424:12: warning: 'V16 qotrt_arr_flatten(V16*, int)' defined but not used [-Wunused-function]
+ 6424 | static V16 qotrt_arr_flatten(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6404:12: warning: 'V16 qotrt_arr_unique(V16*, int)' defined but not used [-Wunused-function]
+ 6404 | static V16 qotrt_arr_unique(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6374:12: warning: 'V16 qotrt_arr_sort_by(V16*, int)' defined but not used [-Wunused-function]
+ 6374 | static V16 qotrt_arr_sort_by(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6329:12: warning: 'V16 qotrt_arr_sort(V16*, int)' defined but not used [-Wunused-function]
+ 6329 | static V16 qotrt_arr_sort(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:6254:12: warning: 'V16 qotrt_arr_reverse(V16*, int)' defined but not used [-Wunused-function]
+ 6254 | static V16 qotrt_arr_reverse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6237:12: warning: 'V16 qotrt_arr_concat(V16*, int)' defined but not used [-Wunused-function]
+ 6237 | static V16 qotrt_arr_concat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6212:12: warning: 'V16 qotrt_arr_slice(V16*, int)' defined but not used [-Wunused-function]
+ 6212 | static V16 qotrt_arr_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6198:12: warning: 'V16 qotrt_arr_count(V16*, int)' defined but not used [-Wunused-function]
+ 6198 | static V16 qotrt_arr_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6185:12: warning: 'V16 qotrt_arr_contains(V16*, int)' defined but not used [-Wunused-function]
+ 6185 | static V16 qotrt_arr_contains(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6172:12: warning: 'V16 qotrt_arr_index_of(V16*, int)' defined but not used [-Wunused-function]
+ 6172 | static V16 qotrt_arr_index_of(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6163:12: warning: 'V16 qotrt_arr_clear(V16*, int)' defined but not used [-Wunused-function]
+ 6163 | static V16 qotrt_arr_clear(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6143:12: warning: 'V16 qotrt_arr_remove(V16*, int)' defined but not used [-Wunused-function]
+ 6143 | static V16 qotrt_arr_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6125:12: warning: 'V16 qotrt_arr_remove_at(V16*, int)' defined but not used [-Wunused-function]
+ 6125 | static V16 qotrt_arr_remove_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6107:12: warning: 'V16 qotrt_arr_insert(V16*, int)' defined but not used [-Wunused-function]
+ 6107 | static V16 qotrt_arr_insert(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6097:12: warning: 'V16 qotrt_arr_pop(V16*, int)' defined but not used [-Wunused-function]
+ 6097 | static V16 qotrt_arr_pop(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6086:12: warning: 'V16 qotrt_bi_arr_push(V16*, int)' defined but not used [-Wunused-function]
+ 6086 | static V16 qotrt_bi_arr_push(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6069:12: warning: 'V16 qotrt_arr_set(V16*, int)' defined but not used [-Wunused-function]
+ 6069 | static V16 qotrt_arr_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6055:12: warning: 'V16 qotrt_arr_get(V16*, int)' defined but not used [-Wunused-function]
+ 6055 | static V16 qotrt_arr_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6049:12: warning: 'V16 qotrt_arr_len(V16*, int)' defined but not used [-Wunused-function]
+ 6049 | static V16 qotrt_arr_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:6022:12: warning: 'V16 qotrt_arr_new_n(V16*, int)' defined but not used [-Wunused-function]
+ 6022 | static V16 qotrt_arr_new_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:6015:12: warning: 'V16 qotrt_bi_arr_new(V16*, int)' defined but not used [-Wunused-function]
+ 6015 | static V16 qotrt_bi_arr_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5999:12: warning: 'V16 qotrt_num_e(V16*, int)' defined but not used [-Wunused-function]
+ 5999 | static V16 qotrt_num_e(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5992:12: warning: 'V16 qotrt_num_pi(V16*, int)' defined but not used [-Wunused-function]
+ 5992 | static V16 qotrt_num_pi(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5980:12: warning: 'V16 qotrt_rand_range(V16*, int)' defined but not used [-Wunused-function]
+ 5980 | static V16 qotrt_rand_range(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5966:12: warning: 'V16 qotrt_rand_int(V16*, int)' defined but not used [-Wunused-function]
+ 5966 | static V16 qotrt_rand_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5954:12: warning: 'V16 qotrt_rand_seed(V16*, int)' defined but not used [-Wunused-function]
+ 5954 | static V16 qotrt_rand_seed(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5932:12: warning: 'V16 qotrt_hypot(V16*, int)' defined but not used [-Wunused-function]
+ 5932 | static V16 qotrt_hypot(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5925:12: warning: 'V16 qotrt_atan2(V16*, int)' defined but not used [-Wunused-function]
+ 5925 | static V16 qotrt_atan2(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5918:12: warning: 'V16 qotrt_atan(V16*, int)' defined but not used [-Wunused-function]
+ 5918 | static V16 qotrt_atan(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5911:12: warning: 'V16 qotrt_acos(V16*, int)' defined but not used [-Wunused-function]
+ 5911 | static V16 qotrt_acos(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5904:12: warning: 'V16 qotrt_asin(V16*, int)' defined but not used [-Wunused-function]
+ 5904 | static V16 qotrt_asin(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5897:12: warning: 'V16 qotrt_tan(V16*, int)' defined but not used [-Wunused-function]
+ 5897 | static V16 qotrt_tan(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5890:12: warning: 'V16 qotrt_cos(V16*, int)' defined but not used [-Wunused-function]
+ 5890 | static V16 qotrt_cos(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5883:12: warning: 'V16 qotrt_sin(V16*, int)' defined but not used [-Wunused-function]
+ 5883 | static V16 qotrt_sin(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5876:12: warning: 'V16 qotrt_log10(V16*, int)' defined but not used [-Wunused-function]
+ 5876 | static V16 qotrt_log10(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:5869:12: warning: 'V16 qotrt_log2(V16*, int)' defined but not used [-Wunused-function]
+ 5869 | static V16 qotrt_log2(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:5862:12: warning: 'V16 qotrt_log(V16*, int)' defined but not used [-Wunused-function]
+ 5862 | static V16 qotrt_log(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5855:12: warning: 'V16 qotrt_exp(V16*, int)' defined but not used [-Wunused-function]
+ 5855 | static V16 qotrt_exp(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:5846:12: warning: 'V16 qotrt_num_eq(V16*, int)' defined but not used [-Wunused-function]
+ 5846 | static V16 qotrt_num_eq(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5839:12: warning: 'V16 qotrt_num_is_inf(V16*, int)' defined but not used [-Wunused-function]
+ 5839 | static V16 qotrt_num_is_inf(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5832:12: warning: 'V16 qotrt_num_is_nan(V16*, int)' defined but not used [-Wunused-function]
+ 5832 | static V16 qotrt_num_is_nan(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5825:12: warning: 'V16 qotrt_num_trunc(V16*, int)' defined but not used [-Wunused-function]
+ 5825 | static V16 qotrt_num_trunc(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5813:12: warning: 'V16 qotrt_num_round(V16*, int)' defined but not used [-Wunused-function]
+ 5813 | static V16 qotrt_num_round(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5806:12: warning: 'V16 qotrt_num_ceil(V16*, int)' defined but not used [-Wunused-function]
+ 5806 | static V16 qotrt_num_ceil(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5799:12: warning: 'V16 qotrt_num_floor(V16*, int)' defined but not used [-Wunused-function]
+ 5799 | static V16 qotrt_num_floor(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5783:12: warning: 'V16 qotrt_num_clamp(V16*, int)' defined but not used [-Wunused-function]
+ 5783 | static V16 qotrt_num_clamp(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5774:12: warning: 'V16 qotrt_num_max(V16*, int)' defined but not used [-Wunused-function]
+ 5774 | static V16 qotrt_num_max(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5765:12: warning: 'V16 qotrt_num_min(V16*, int)' defined but not used [-Wunused-function]
+ 5765 | static V16 qotrt_num_min(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5755:12: warning: 'V16 qotrt_num_sign(V16*, int)' defined but not used [-Wunused-function]
+ 5755 | static V16 qotrt_num_sign(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5748:12: warning: 'V16 qotrt_num_abs(V16*, int)' defined but not used [-Wunused-function]
+ 5748 | static V16 qotrt_num_abs(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5732:12: warning: 'V16 qotrt_int_floor_div(V16*, int)' defined but not used [-Wunused-function]
+ 5732 | static V16 qotrt_int_floor_div(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5720:12: warning: 'V16 qotrt_int_mod(V16*, int)' defined but not used [-Wunused-function]
+ 5720 | static V16 qotrt_int_mod(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5708:12: warning: 'V16 qotrt_bit_shr(V16*, int)' defined but not used [-Wunused-function]
+ 5708 | static V16 qotrt_bit_shr(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5695:12: warning: 'V16 qotrt_bit_shl(V16*, int)' defined but not used [-Wunused-function]
+ 5695 | static V16 qotrt_bit_shl(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5684:12: warning: 'V16 qotrt_bit_not(V16*, int)' defined but not used [-Wunused-function]
+ 5684 | static V16 qotrt_bit_not(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5672:12: warning: 'V16 qotrt_bit_xor(V16*, int)' defined but not used [-Wunused-function]
+ 5672 | static V16 qotrt_bit_xor(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5660:12: warning: 'V16 qotrt_bit_or(V16*, int)' defined but not used [-Wunused-function]
+ 5660 | static V16 qotrt_bit_or(V16 *args, int argc)
+      |            ^~~~~~~~~~~~
+./qot_aot_runtime.h:5648:12: warning: 'V16 qotrt_bit_and(V16*, int)' defined but not used [-Wunused-function]
+ 5648 | static V16 qotrt_bit_and(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5629:12: warning: 'V16 qotrt_int_div(V16*, int)' defined but not used [-Wunused-function]
+ 5629 | static V16 qotrt_int_div(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5590:12: warning: 'V16 qotrt_str_to_int(V16*, int)' defined but not used [-Wunused-function]
+ 5590 | static V16 qotrt_str_to_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5577:12: warning: 'V16 qotrt_int_to_str(V16*, int)' defined but not used [-Wunused-function]
+ 5577 | static V16 qotrt_int_to_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5565:12: warning: 'V16 qotrt_num_is_valid(V16*, int)' defined but not used [-Wunused-function]
+ 5565 | static V16 qotrt_num_is_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5542:12: warning: 'V16 qotrt_str_to_num(V16*, int)' defined but not used [-Wunused-function]
+ 5542 | static V16 qotrt_str_to_num(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5474:12: warning: 'V16 qotrt_num_to_str_int(V16*, int)' defined but not used [-Wunused-function]
+ 5474 | static V16 qotrt_num_to_str_int(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5446:12: warning: 'V16 qotrt_num_to_str(V16*, int)' defined but not used [-Wunused-function]
+ 5446 | static V16 qotrt_num_to_str(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5429:12: warning: 'V16 qotrt_str_hash(V16*, int)' defined but not used [-Wunused-function]
+ 5429 | static V16 qotrt_str_hash(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5418:12: warning: 'V16 qotrt_str_utf8_valid(V16*, int)' defined but not used [-Wunused-function]
+ 5418 | static V16 qotrt_str_utf8_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5405:12: warning: 'V16 qotrt_char_lower(V16*, int)' defined but not used [-Wunused-function]
+ 5405 | static V16 qotrt_char_lower(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5392:12: warning: 'V16 qotrt_char_upper(V16*, int)' defined but not used [-Wunused-function]
+ 5392 | static V16 qotrt_char_upper(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5373:12: warning: 'V16 qotrt_char_index_byte(V16*, int)' defined but not used [-Wunused-function]
+ 5373 | static V16 qotrt_char_index_byte(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5342:12: warning: 'V16 qotrt_char_at(V16*, int)' defined but not used [-Wunused-function]
+ 5342 | static V16 qotrt_char_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5311:12: warning: 'V16 qotrt_char_slice(V16*, int)' defined but not used [-Wunused-function]
+ 5311 | static V16 qotrt_char_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5300:12: warning: 'V16 qotrt_char_len(V16*, int)' defined but not used [-Wunused-function]
+ 5300 | static V16 qotrt_char_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:5214:12: warning: 'V16 qotrt_str_format(V16*, int)' defined but not used [-Wunused-function]
+ 5214 | static V16 qotrt_str_format(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5196:12: warning: 'V16 qotrt_str_starts_with_any(V16*, int)' defined but not used [-Wunused-function]
+ 5196 | static V16 qotrt_str_starts_with_any(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5172:12: warning: 'V16 qotrt_str_index_of_any(V16*, int)' defined but not used [-Wunused-function]
+ 5172 | static V16 qotrt_str_index_of_any(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5142:12: warning: 'V16 qotrt_str_eq_ignore_case(V16*, int)' defined but not used [-Wunused-function]
+ 5142 | static V16 qotrt_str_eq_ignore_case(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5125:12: warning: 'V16 qotrt_str_cmp(V16*, int)' defined but not used [-Wunused-function]
+ 5125 | static V16 qotrt_str_cmp(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:5108:12: warning: 'V16 qotrt_str_reverse(V16*, int)' defined but not used [-Wunused-function]
+ 5108 | static V16 qotrt_str_reverse(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5074:12: warning: 'V16 qotrt_str_repeat(V16*, int)' defined but not used [-Wunused-function]
+ 5074 | static V16 qotrt_str_repeat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5069:12: warning: 'V16 qotrt_str_pad_right(V16*, int)' defined but not used [-Wunused-function]
+ 5069 | static V16 qotrt_str_pad_right(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5064:12: warning: 'V16 qotrt_str_pad_left(V16*, int)' defined but not used [-Wunused-function]
+ 5064 | static V16 qotrt_str_pad_left(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:5006:12: warning: 'V16 qotrt_str_rtrim(V16*, int)' defined but not used [-Wunused-function]
+ 5006 | static V16 qotrt_str_rtrim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4992:12: warning: 'V16 qotrt_str_ltrim(V16*, int)' defined but not used [-Wunused-function]
+ 4992 | static V16 qotrt_str_ltrim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4976:12: warning: 'V16 qotrt_str_trim(V16*, int)' defined but not used [-Wunused-function]
+ 4976 | static V16 qotrt_str_trim(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4966:12: warning: 'V16 qotrt_str_lower(V16*, int)' defined but not used [-Wunused-function]
+ 4966 | static V16 qotrt_str_lower(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4961:12: warning: 'V16 qotrt_str_upper(V16*, int)' defined but not used [-Wunused-function]
+ 4961 | static V16 qotrt_str_upper(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4931:12: warning: 'V16 qotrt_str_replace_n(V16*, int)' defined but not used [-Wunused-function]
+ 4931 | static V16 qotrt_str_replace_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4924:12: warning: 'V16 qotrt_str_replace(V16*, int)' defined but not used [-Wunused-function]
+ 4924 | static V16 qotrt_str_replace(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4824:12: warning: 'V16 qotrt_str_split_n(V16*, int)' defined but not used [-Wunused-function]
+ 4824 | static V16 qotrt_str_split_n(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4798:12: warning: 'V16 qotrt_str_split_lines(V16*, int)' defined but not used [-Wunused-function]
+ 4798 | static V16 qotrt_str_split_lines(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4763:12: warning: 'V16 qotrt_str_split(V16*, int)' defined but not used [-Wunused-function]
+ 4763 | static V16 qotrt_str_split(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4734:12: warning: 'V16 qotrt_str_count(V16*, int)' defined but not used [-Wunused-function]
+ 4734 | static V16 qotrt_str_count(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4720:12: warning: 'V16 qotrt_str_ends_with(V16*, int)' defined but not used [-Wunused-function]
+ 4720 | static V16 qotrt_str_ends_with(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4706:12: warning: 'V16 qotrt_str_starts_with(V16*, int)' defined but not used [-Wunused-function]
+ 4706 | static V16 qotrt_str_starts_with(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4691:12: warning: 'V16 qotrt_str_contains(V16*, int)' defined but not used [-Wunused-function]
+ 4691 | static V16 qotrt_str_contains(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4663:12: warning: 'V16 qotrt_str_rfind(V16*, int)' defined but not used [-Wunused-function]
+ 4663 | static V16 qotrt_str_rfind(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4640:12: warning: 'V16 qotrt_str_find(V16*, int)' defined but not used [-Wunused-function]
+ 4640 | static V16 qotrt_str_find(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4611:12: warning: 'V16 qotrt_str_byte_at(V16*, int)' defined but not used [-Wunused-function]
+ 4611 | static V16 qotrt_str_byte_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4583:12: warning: 'V16 qotrt_str_slice(V16*, int)' defined but not used [-Wunused-function]
+ 4583 | static V16 qotrt_str_slice(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4572:12: warning: 'V16 qotrt_str_empty(V16*, int)' defined but not used [-Wunused-function]
+ 4572 | static V16 qotrt_str_empty(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4561:12: warning: 'V16 qotrt_str_len(V16*, int)' defined but not used [-Wunused-function]
+ 4561 | static V16 qotrt_str_len(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:4536:12: warning: 'V16 qotrt_dir_size(V16*, int)' defined but not used [-Wunused-function]
+ 4536 | static V16 qotrt_dir_size(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4418:12: warning: 'V16 qotrt_dir_remove(V16*, int)' defined but not used [-Wunused-function]
+ 4418 | static V16 qotrt_dir_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4378:12: warning: 'V16 qotrt_dir_mkdirs(V16*, int)' defined but not used [-Wunused-function]
+ 4378 | static V16 qotrt_dir_mkdirs(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4367:12: warning: 'V16 qotrt_dir_mkdir(V16*, int)' defined but not used [-Wunused-function]
+ 4367 | static V16 qotrt_dir_mkdir(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4221:12: warning: 'V16 qotrt_dir_list(V16*, int)' defined but not used [-Wunused-function]
+ 4221 | static V16 qotrt_dir_list(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4198:12: warning: 'V16 qotrt_path_is_file(V16*, int)' defined but not used [-Wunused-function]
+ 4198 | static V16 qotrt_path_is_file(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4186:12: warning: 'V16 qotrt_path_is_dir(V16*, int)' defined but not used [-Wunused-function]
+ 4186 | static V16 qotrt_path_is_dir(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4170:12: warning: 'V16 qotrt_path_is_absolute(V16*, int)' defined but not used [-Wunused-function]
+ 4170 | static V16 qotrt_path_is_absolute(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4159:12: warning: 'V16 qotrt_path_normalize(V16*, int)' defined but not used [-Wunused-function]
+ 4159 | static V16 qotrt_path_normalize(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4133:12: warning: 'V16 qotrt_path_stem(V16*, int)' defined but not used [-Wunused-function]
+ 4133 | static V16 qotrt_path_stem(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4106:12: warning: 'V16 qotrt_path_ext(V16*, int)' defined but not used [-Wunused-function]
+ 4106 | static V16 qotrt_path_ext(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:4072:12: warning: 'V16 qotrt_path_dirname(V16*, int)' defined but not used [-Wunused-function]
+ 4072 | static V16 qotrt_path_dirname(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:4045:12: warning: 'V16 qotrt_path_basename(V16*, int)' defined but not used [-Wunused-function]
+ 4045 | static V16 qotrt_path_basename(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3999:12: warning: 'V16 qotrt_path_join(V16*, int)' defined but not used [-Wunused-function]
+ 3999 | static V16 qotrt_path_join(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3875:12: warning: 'V16 qotrt_file_sync(V16*, int)' defined but not used [-Wunused-function]
+ 3875 | static V16 qotrt_file_sync(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3861:12: warning: 'V16 qotrt_file_lock(V16*, int)' defined but not used [-Wunused-function]
+ 3861 | static V16 qotrt_file_lock(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3847:12: warning: 'V16 qotrt_file_mtime(V16*, int)' defined but not used [-Wunused-function]
+ 3847 | static V16 qotrt_file_mtime(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3833:12: warning: 'V16 qotrt_file_copy(V16*, int)' defined but not used [-Wunused-function]
+ 3833 | static V16 qotrt_file_copy(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3819:12: warning: 'V16 qotrt_file_rename(V16*, int)' defined but not used [-Wunused-function]
+ 3819 | static V16 qotrt_file_rename(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3808:12: warning: 'V16 qotrt_file_remove(V16*, int)' defined but not used [-Wunused-function]
+ 3808 | static V16 qotrt_file_remove(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3797:12: warning: 'V16 qotrt_file_exists(V16*, int)' defined but not used [-Wunused-function]
+ 3797 | static V16 qotrt_file_exists(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3767:12: warning: 'V16 qotrt_file_stat(V16*, int)' defined but not used [-Wunused-function]
+ 3767 | static V16 qotrt_file_stat(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3753:12: warning: 'V16 qotrt_file_truncate(V16*, int)' defined but not used [-Wunused-function]
+ 3753 | static V16 qotrt_file_truncate(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3743:12: warning: 'V16 qotrt_file_flush(V16*, int)' defined but not used [-Wunused-function]
+ 3743 | static V16 qotrt_file_flush(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3727:12: warning: 'V16 qotrt_file_size(V16*, int)' defined but not used [-Wunused-function]
+ 3727 | static V16 qotrt_file_size(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3714:12: warning: 'V16 qotrt_file_tell(V16*, int)' defined but not used [-Wunused-function]
+ 3714 | static V16 qotrt_file_tell(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3689:12: warning: 'V16 qotrt_file_seek(V16*, int)' defined but not used [-Wunused-function]
+ 3689 | static V16 qotrt_file_seek(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3651:12: warning: 'V16 qotrt_file_write_at(V16*, int)' defined but not used [-Wunused-function]
+ 3651 | static V16 qotrt_file_write_at(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3634:12: warning: 'V16 qotrt_file_write(V16*, int)' defined but not used [-Wunused-function]
+ 3634 | static V16 qotrt_file_write(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3616:12: warning: 'V16 qotrt_file_read_all(V16*, int)' defined but not used [-Wunused-function]
+ 3616 | static V16 qotrt_file_read_all(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3585:12: warning: 'V16 qotrt_file_read(V16*, int)' defined but not used [-Wunused-function]
+ 3585 | static V16 qotrt_file_read(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3578:12: warning: 'V16 qotrt_handle_valid(V16*, int)' defined but not used [-Wunused-function]
+ 3578 | static V16 qotrt_handle_valid(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3568:12: warning: 'V16 qotrt_file_close(V16*, int)' defined but not used [-Wunused-function]
+ 3568 | static V16 qotrt_file_close(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:3551:12: warning: 'V16 qotrt_file_open(V16*, int)' defined but not used [-Wunused-function]
+ 3551 | static V16 qotrt_file_open(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:2869:13: warning: 'void qotrt_tick()' defined but not used [-Wunused-function]
+ 2869 | static void qotrt_tick()
+      |             ^~~~~~~~~~
+./qot_aot_runtime.h:2845:13: warning: 'void qotrt_init_limits()' defined but not used [-Wunused-function]
+ 2845 | static void qotrt_init_limits()
+      |             ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2799:13: warning: 'void qotrt_native_checked_divzero(V16*, V16*, const char*)' defined but not used [-Wunused-function]
+ 2799 | static void qotrt_native_checked_divzero(V16 *a, V16 *b, const char *op)
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2746:13: warning: 'void qotrt_native_checked_arith(int, int, V16*, V16*)' defined but not used [-Wunused-function]
+ 2746 | static void qotrt_native_checked_arith(int nt, int pred, V16 *a, V16 *b)
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2682:12: warning: 'V16 qotrt_const(int)' defined but not used [-Wunused-function]
+ 2682 | static V16 qotrt_const(int idx)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2643:13: warning: 'void qotrt_output1(V16*)' defined but not used [-Wunused-function]
+ 2643 | static void qotrt_output1(V16 *a)
+      |             ^~~~~~~~~~~~~
+./qot_aot_runtime.h:2634:12: warning: 'V16 qotrt_push2(V16*, V16*)' defined but not used [-Wunused-function]
+ 2634 | static V16 qotrt_push2(V16 *arr, V16 *v)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2632:12: warning: 'V16 qotrt_numbers1(V16*)' defined but not used [-Wunused-function]
+ 2632 | static V16 qotrt_numbers1(V16 *a) { return qotrt_numbers(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2631:12: warning: 'V16 qotrt_strings1(V16*)' defined but not used [-Wunused-function]
+ 2631 | static V16 qotrt_strings1(V16 *a) { return qotrt_strings(a, 1); }
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2630:12: warning: 'V16 qotrt_gtypes1(V16*)' defined but not used [-Wunused-function]
+ 2630 | static V16 qotrt_gtypes1(V16 *a) { return qotrt_gtypes(a, 1); }
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:2629:12: warning: 'V16 qotrt_type1(V16*)' defined but not used [-Wunused-function]
+ 2629 | static V16 qotrt_type1(V16 *a) { return qotrt_type(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2628:12: warning: 'V16 qotrt_glen1(V16*)' defined but not used [-Wunused-function]
+ 2628 | static V16 qotrt_glen1(V16 *a) { return qotrt_glen(a, 1); }
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2627:12: warning: 'V16 qotrt_is_number1(V16*)' defined but not used [-Wunused-function]
+ 2627 | static V16 qotrt_is_number1(V16 *a) { return qotrt_is_number(a, 1); }
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2626:12: warning: 'V16 qotrt_iter_len1(V16*)' defined but not used [-Wunused-function]
+ 2626 | static V16 qotrt_iter_len1(V16 *a) { return qotrt_iter_len(a, 1); }
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2612:12: warning: 'V16 qotrt_for_keys(V16*, int)' defined but not used [-Wunused-function]
+ 2612 | static V16 qotrt_for_keys(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2407:12: warning: 'V16 qotrt_dict_get(V16*, int)' defined but not used [-Wunused-function]
+ 2407 | static V16 qotrt_dict_get(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2393:12: warning: 'V16 qotrt_dict_set(V16*, int)' defined but not used [-Wunused-function]
+ 2393 | static V16 qotrt_dict_set(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~
+./qot_aot_runtime.h:2368:12: warning: 'V16 qotrt_push(V16*, int)' defined but not used [-Wunused-function]
+ 2368 | static V16 qotrt_push(V16 *args, int argc)
+      |            ^~~~~~~~~~
+./qot_aot_runtime.h:2336:12: warning: 'V16 qotrt_input(V16*, int)' defined but not used [-Wunused-function]
+ 2336 | static V16 qotrt_input(V16 *args, int argc)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:2298:13: warning: 'void qotrt_index_set(V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2298 | static void qotrt_index_set(V16 *c, V16 *idx, V16 *val)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2265:13: warning: 'void qotrt_index_get(V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2265 | static void qotrt_index_get(V16 *c, V16 *idx, V16 *out)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:2232:13: warning: 'void qotrt_unary(int, V16*, V16*)' defined but not used [-Wunused-function]
+ 2232 | static void qotrt_unary(int op, V16 *a, V16 *out)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:2014:13: warning: 'void qotrt_arith(int, V16*, V16*, V16*)' defined but not used [-Wunused-function]
+ 2014 | static void qotrt_arith(int op, V16 *l, V16 *r, V16 *out)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:1908:12: warning: 'V16 qotrt_err_val(V16*, int)' defined but not used [-Wunused-function]
+ 1908 | static V16 qotrt_err_val(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:1901:12: warning: 'V16 qotrt_bi_is_err(V16*, int)' defined but not used [-Wunused-function]
+ 1901 | static V16 qotrt_bi_is_err(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1894:12: warning: 'V16 qotrt_err(V16*, int)' defined but not used [-Wunused-function]
+ 1894 | static V16 qotrt_err(V16 *args, int argc)
+      |            ^~~~~~~~~
+./qot_aot_runtime.h:1875:13: warning: 'void qotrt_throw(V16)' defined but not used [-Wunused-function]
+ 1875 | static void qotrt_throw(V16 v)
+      |             ^~~~~~~~~~~
+./qot_aot_runtime.h:1566:13: warning: 'void qotrt_str_ipappend(V16*, V16*)' defined but not used [-Wunused-function]
+ 1566 | static void qotrt_str_ipappend(V16 *acc, V16 *rhs)
+      |             ^~~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1166:12: warning: 'V16 qotrt_str_shared(const char*, int32_t, uint64_t)' defined but not used [-Wunused-function]
+ 1166 | static V16 qotrt_str_shared(const char *s, int32_t len, uint64_t hash_hint)
+      |            ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1069:13: warning: 'void qotrt_arena_pop()' defined but not used [-Wunused-function]
+ 1069 | static void qotrt_arena_pop(void)
+      |             ^~~~~~~~~~~~~~~
+./qot_aot_runtime.h:1058:13: warning: 'void qotrt_arena_push()' defined but not used [-Wunused-function]
+ 1058 | static void qotrt_arena_push(void)
+      |             ^~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:970:69: warning: 'int qot_sjmp(QrtJmpBuf*)' defined but not used [-Wunused-function]
+  970 | static __attribute__((returns_twice, noinline, optimize("O2"))) int qot_sjmp(QrtJmpBuf *j)
+      |                                                                     ^~~~~~~~
+./qot_aot_runtime.h:928:13: warning: 'void qotrt_obj_set(V16, int, V16)' defined but not used [-Wunused-function]
+  928 | static void qotrt_obj_set(V16 obj, int fid, V16 value)
+      |             ^~~~~~~~~~~~~
+./qot_aot_runtime.h:917:12: warning: 'V16 qotrt_obj_get(V16, int)' defined but not used [-Wunused-function]
+  917 | static V16 qotrt_obj_get(V16 obj, int fid)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:894:12: warning: 'V16 qotrt_obj_new(V16*, int)' defined but not used [-Wunused-function]
+  894 | static V16 qotrt_obj_new(V16 *args, int argc)
+      |            ^~~~~~~~~~~~~
+./qot_aot_runtime.h:825:12: warning: 'V16 qotrt_closure_new(int32_t, QEnv*)' defined but not used [-Wunused-function]
+  825 | static V16 qotrt_closure_new(int32_t fn, QEnv *env)
+      |            ^~~~~~~~~~~~~~~~~
+./qot_aot_runtime.h:808:12: warning: 'V16 qotrt_env_v(QEnv*)' defined but not used [-Wunused-function]
+  808 | static V16 qotrt_env_v(QEnv *e)
+      |            ^~~~~~~~~~~
+./qot_aot_runtime.h:803:14: warning: 'QEnv* qotrt_env_of(V16)' defined but not used [-Wunused-function]
+  803 | static QEnv *qotrt_env_of(V16 v)
+      |              ^~~~~~~~~~~~
+./qot_aot_runtime.h:778:14: warning: 'QEnv* qotrt_env_up(QEnv*, int32_t)' defined but not used [-Wunused-function]
+  778 | static QEnv *qotrt_env_up(QEnv *e, int32_t k)
+      |              ^~~~~~~~~~~~
+./qot_aot_runtime.h:748:14: warning: 'QEnv* qotrt_env_link0(QEnv*)' defined but not used [-Wunused-function]
+  748 | static QEnv *qotrt_env_link0(QEnv *parent)
+      |              ^~~~~~~~~~~~~~~
+In file included from qotc\include/qotc/interp.h:15,
+                 from qotc\src\interp_cli.cpp:6:
+./qot_aot_runtime.h:249:12: warning: 'V16 qotrt_none_v()' defined but not used [-Wunused-function]
+  249 | static V16 qotrt_none_v()
+      |            ^~~~~~~~~~~~
+generated e:\QGuoat-jsq\QGuoat\qotc\runtime\qot_aot_runtime_decl.h
+[OK] qotc\qotc.exe
+[OK] qotc\runtime\libqotrt_cpp.a

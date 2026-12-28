@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>可鉴符（静态原生域） · QOT</title>
+    <link rel="stylesheet" href="assets/qdoc.css">
+    <script src="assets/qdoc.js" defer></script>
+</head>
+
+<body>
+    <div class="doc">
+        <div class="doc-head">
+            <span class="eyebrow">QOT 语言手册</span>
+            <h1>可鉴符（静态原生域）</h1>
+            <p>
+                可鉴符是显式启用的静态类型声明，与 <code>var</code> 的动态语义并存。它面向需要确定数值行为与固定类型边界的程序，
+                不要求改写现有的动态代码。
+            </p>
+        </div>
+
+        <div class="doc-body">
+            <h2>1. 声明与类型集合</h2>
+            <pre><code>i32 a = 1;
+u32 b = 2;
+i64 n = 0;
+u64 m = 3;
+f32 x = 1.0;
+f64 y = 2.5;
+bool ok = true;</code></pre>
+            <p>封闭类型集合为 <code>i32</code>、<code>u32</code>、<code>i64</code>、<code>u64</code>、<code>f32</code>、<code>f64</code>、<code>bool</code>、<code>ptr</code>、<code>str</code>、<code>arr</code>、<code>dict</code>、<code>any</code>。其中 <code>any</code> 是动态逃生口，<code>ptr</code> 初值只允许 <code>null</code>。</p>
+            <p><code>str</code>、<code>arr</code>、<code>dict</code>、<code>bool</code>、<code>ptr</code>、<code>any</code> 在旧语料里也可能是合法标识符或内建名，因此只在类型声明位识别为类型；表达式位的 <code>str(x)</code>、<code>var arr = [...]</code> 等写法保持不变。</p>
+
+            <h2>2. 静态原生域语义</h2>
+            <ul>
+                <li>整数不含 <code>null</code>；<code>+ - *</code> 使用溢出检查，溢出触发确定性运行时错误，不执行动态域的「溢出提升浮点」；</li>
+                <li><code>/</code> 仍按 QOT 语义返回 <code>f64</code>；整数除法使用 <code>int_div(a, b)</code>（向零截断），<code>int_div</code> 与 <code>int_mod</code> 除零触发确定性错误；</li>
+                <li>位运算内建与 <code>&amp;</code>、<code>|</code>、<code>^^</code>、<code>~</code>、<code>&lt;&lt;</code>、<code>&gt;&gt;</code> 语法糖均可直接使用；</li>
+                <li>数组越界不会静默变成 <code>null</code>，除非显式走动态兼容路径；</li>
+                <li><code>f64</code> 使用 IEEE 双精度，与动态域一致。</li>
+            </ul>
+
+            <h2>3. 转换边界</h2>
+            <p>动态值与静态原生域之间不允许静默穿透：</p>
+            <pre><code>i64 n = to_i64(x);      // any -> i64，带运行时检查
+f64 f = to_f64(x);
+i32 w = to_i32(x);
+any v = to_any(n);      // i64 -> any</code></pre>
+            <p><code>any -&gt; typed</code> 推荐显式 <code>to_*</code>；直接用于可鉴符初值、赋值、形参或返回时，编译器会生成带运行时检查的转换。<code>typed -&gt; any</code> 需显式装箱，或由 <code>any</code> 形参隐式装箱一次。</p>
+            <p>安全扩宽可隐式，其余一律显式；宽度与符号都按类型判，不只看「都是数值」：</p>
+            <table>
+                <thead>
+                    <tr><th>源 → 目标</th><th>可隐式</th><th>说明</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>同类型</td><td>是</td><td></td></tr>
+                    <tr><td><code>i32 → i64</code>、<code>u32 → u64</code>、<code>u32 → i64</code>、<code>f32 → f64</code></td><td>是</td><td>安全扩宽</td></tr>
+                    <tr><td><code>i32 → u32</code>、<code>i64 → u64</code>、<code>u64 → i64</code></td><td>否</td><td>符号位语义会变</td></tr>
+                    <tr><td><code>i64 → i32</code>、<code>u64 → u32</code>、<code>f64 → f32</code></td><td>否</td><td>窄化</td></tr>
+                    <tr><td>任意 <code>f* → i*</code>、任意 <code>i* → f*</code></td><td>否</td><td>建议一律走显式 <code>to_*</code></td></tr>
+                </tbody>
+            </table>
+            <p>同一张表用于四条边界：变量初值、函数实参、函数返回与赋值。初值或返回类型不符时报编译错误，例如 <code>str s = 42;</code> 或 <code>i64 func f() { return "x"; }</code>。</p>
+            <p>字面量按目标类型定型并做范围检查：<code>i32 a = 5000000000;</code> 报常量超出范围，<code>i32 b = 1.5;</code> 报常量不是整数。</p>
+
+            <h2>4. 函数签名</h2>
+            <pre><code>i64 func fast_add(i64 a, i64 b) {
+    return a + b;
+}
+
+number_t func old_add(a, b) {
+    return a + b;
+}</code></pre>
+            <p>带类型的函数与老函数可以并存。老函数的参数不写类型，返回类型仅用于静态检查。</p>
+            <p>静态原生域的溢出与除零错误在 <code>qotc run</code> 与 <code>qotc build</code> 下一致，与动态域的哨兵/提升语义分开。</p>
+        </div>
+
+        <div class="doc-foot">
+            <span>QOT 文档中心</span>
+            <span>
+                <a href="index.html">返回目录</a> ·
+                <a href="doc.html">语言总述</a> ·
+                <a href="function_inside.html">内置函数参考</a>
+            </span>
+        </div>
+    </div>
+</body>
+
+</html>

@@ -1,0 +1,18 @@
+// R4（旧 defects.md 位宽/除零 UB）：typed 整数移位与 int_div 边界确定行为。
+i32 a = 1;
+i32 s31 = a << 31;
+i32 s32 = a << 32;
+i32 r1 = a >> 1;
+i64 b = 1;
+i64 l63 = b << 63;
+output(s31);
+output(s32);
+output(r1);
+output(l63);
+i32 min32 = to_i32(-2147483647 - 1);
+i32 two = 2;
+output(int_div(min32, two));
+output(int_mod(min32, two));
+output(int_div(-7, two));
+output(int_mod(-7, two));
+output("R4-OK");

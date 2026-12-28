@@ -537,6 +537,14 @@ def _native_sample(jobs, count, on_result):
         return
     step = max(1, len(jobs) // count)
     picked = [jobs[i] for i in range(0, len(jobs), step)][:count]
+    if not os.path.exists(os.path.join(ROOT, 'qotrun.dll')):
+        # 差分期望源是 VM（_vm_batch.py + qotrun.dll，Windows 构建产物）。
+        # 没有 VM 就没有裁判 —— 如实 SKIP，不能拿空 stdout 当"分歧"。
+        for seed, _opts in picked:
+            on_result({'seed': seed, 'kind': 'native', 'status': 'NATIVE_SKIP',
+                       'detail': 'VM 不可用（无 qotrun.dll）：native 差分的期望源缺失',
+                       'info': {}})
+        return
     os.makedirs(ARTIFACTS, exist_ok=True)
     for seed, opts_dict in picked:
         src, info = generate_program(seed, GenOptions(**opts_dict))

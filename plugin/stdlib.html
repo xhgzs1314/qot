@@ -33,10 +33,10 @@ var rows2 = text##csv_parse(text);  // 显式限定（模块名 = 文件名去�
 
             <h3>命名空间纪律</h3>
             <ul>
-                <li>模块是<strong>平坦命名空间</strong>：引入后模块内的顶层名直接进入主程序名字空间。</li>
-                <li>主程序若定义同名顶层名，编译期<strong>显式失败</strong>（不静默遮蔽）。</li>
-                <li>模块内部私有名一律带模块前缀（<code>_sfs_</code> / <code>_stx_</code> / <code>_sdt_</code> /
-                    <code>_scl_</code> / <code>_net_</code>），避免与主程序撞名。</li>
+                <li>模块导出名与其模块绑定，推荐用 <code>模块名##函数名</code> 显式限定，避免与主程序同名产生歧义。</li>
+                <li>模块内部私有名带模块前缀（<code>_sfs_</code> / <code>_stx_</code> / <code>_sdt_</code> /
+                    <code>_scl_</code> / <code>_net_</code> 等），不作为对外接口。</li>
+                <li>模块可以继续 <code>require</code> 其它模块；循环依赖会在编译期报错。</li>
             </ul>
 
             <h3>失败约定</h3>
@@ -217,7 +217,11 @@ for (a in parsed["args"]) {
                     </tr>
                     <tr>
                         <td><code>download(url, path)</code></td>
-                        <td>下载到本地文件；失败 → <code>null</code></td>
+                        <td>把解码后的正文按二进制覆写落盘，成功 → <code>true</code>，失败 → <code>false</code></td>
+                    </tr>
+                    <tr>
+                        <td><code>http_server(host, port, handler, duration_ms)</code></td>
+                        <td>本地开发用 HTTP 服务，在指定时长内处理请求</td>
                     </tr>
                 </tbody>
             </table>
@@ -227,8 +231,38 @@ var resp = http_get("https://example.com/api");
 if (resp != null) {
     output(resp["status"]);
 }</code></pre>
+            <p><code>https</code> 默认校验证书链与主机名，使用系统信任库，超时 10s；失败返回 <code>null</code>，不回退明文。响应按 <code>chunked</code> / <code>Content-Length</code> 分帧读取，<code>gzip</code> 正文自动解压；有帧界的连接在空闲 30s 内可复用。只讲 HTTP/1.1 时请勿把 <code>h2</code> 写入 TLS 的 ALPN 列表。Linux 构建需要 OpenSSL 开发包，生成的程序依赖系统 OpenSSL。</p>
 
-            <h2>7. 自己写模块</h2>
+            <h2>7. std/gzip —— gzip 解压</h2>
+            <p>纯 QOT 实现，零外部依赖；<code>gunzip</code> 校验 CRC32 与 ISIZE，失败返回 <code>null</code>。</p>
+            <pre><code>require "std/gzip.qot";
+var data = gzip##gunzip(compressed);</code></pre>
+
+            <h2>8. std/http2_client 与 std/http2 —— HTTP/2</h2>
+            <p><code>std/http2_client</code> 提供 <code>http2_get(url)</code>，HTTPS 必须经 ALPN 协商出 <code>h2</code>（失败返回 <code>null</code>，不降级到 HTTP/1.1），明文 URL 走 h2c；响应 gzip 自动解压。当前面向同步请求模型，单流、不做多路复用与服务端推送。</p>
+            <pre><code>require "std/http2_client.qot";
+var r = http2_client##http2_get("https://example.com/");</code></pre>
+            <p><code>std/http2</code> 提供帧层与 HPACK 的底层函数 <code>request(h, hosthdr, scheme, path)</code>，按需单独引入；<code>std/http2_static</code> 为 HPACK 静态表，由 <code>std/http2</code> 引入。</p>
+
+            <h2>9. std/qrcode —— 二维码生成</h2>
+            <p>纯 QOT 实现（字节模式，版本 1–10，纠错档位 <code>L</code> / <code>M</code> / <code>Q</code> / <code>H</code>）：<code>version</code>、<code>matrix</code>、<code>ascii</code>、<code>text</code>、<code>svg</code>、<code>png</code>、<code>png_scaled</code>。<code>svg</code> 与 <code>png</code> 自带 6 模块静默区，失败返回 <code>false</code>。</p>
+            <pre><code>require "std/qrcode.qot";
+qrcode##png("link.png", "https://example.com", "M");</code></pre>
+
+            <h2>10. std/crypto_hash —— 哈希与校验</h2>
+            <p><code>sha256(data)</code> 返回十六进制串，<code>sha256_bytes(data)</code> 返回 32 字节数组；另有 <code>crc32(data)</code> 与 <code>adler32(data)</code>。</p>
+
+            <h2>11. std/crypto_aes —— AES 加解密</h2>
+            <p>提供 <code>aes128_ecb_encrypt_hex</code>、<code>aes128_ecb_decrypt_hex</code>、<code>aes128_cbc_encrypt_hex</code>、<code>aes128_cbc_decrypt_hex</code>，以及 <code>aes_hex_to_bytes</code>、<code>aes_bytes_to_hex</code>。</p>
+
+            <h2>12. std/codec_base64 与 std/codec_zip —— 编解码与压缩归档</h2>
+            <p><code>std/codec_base64</code>：<code>b64_encode(text)</code>、<code>b64_decode(s)</code>。</p>
+            <p><code>std/codec_zip</code>：<code>create(files)</code>、<code>write(path, files)</code>、<code>parse_bytes(a)</code>、<code>parse(data)</code>、<code>read(path)</code>（STORED + 存储型 deflate）。</p>
+
+            <h2>13. std/algo —— 常用算法</h2>
+            <p><code>sort(arr)</code>、<code>sort_str(arr)</code>、<code>sort_by(arr, keyFn)</code>、<code>binary_search(arr, x)</code>、<code>unique(arr)</code>、<code>group_by(arr, keyFn)</code>、<code>reverse(arr)</code>。</p>
+
+            <h2>14. 自己写模块</h2>
             <p>模块就是一个 <code>.qot</code> 文件。把它放进项目目录并 <code>require</code> 即可：</p>
             <pre><code>// mylib.qot
 any_t func clamp(v, lo, hi) {
@@ -240,10 +274,10 @@ any_t func clamp(v, lo, hi) {
 output(clamp(12, 0, 10));      // 10</code></pre>
             <p>约定：模块内的私有函数带前缀（如 <code>_mylib_</code>），避免与主程序撞名。</p>
 
-            <h2>8. 内置函数与标准库的关系</h2>
-            <p>内置函数是<strong>机制层</strong>（<code>file_open</code>、<code>str_find</code>、<code>socket_*</code> 等），
-                标准库是<strong>任务层</strong>（按行读文件、解析 CSV、统计分组）。标准库全部由内置原语拼装而成，
-                因此它们的行为在解释器与原生可执行文件两侧完全一致。完整内置函数清单见
+            <h2>15. 内置函数与标准库的关系</h2>
+            <p>内置函数提供基础能力（<code>file_open</code>、<code>str_find</code>、<code>socket_*</code> 等），
+                标准库在其上组织常见任务（按行读文件、解析 CSV、统计分组等）。标准库全部由 <code>.qot</code> 源码写成，
+                在 <code>qotc run</code> 与 <code>qotc build</code> 下行为一致。完整内置函数清单见
                 <a href="function_inside.html">内置函数参考</a>。</p>
         </div>
 

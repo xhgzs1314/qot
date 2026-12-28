@@ -1,0 +1,58 @@
+// ============================================================================
+// qotweb.engine.errors —— 结构化错误与状态码映射
+// ----------------------------------------------------------------------------
+// 所有错误响应的形状固定为 JSON：
+//   {"status": 404, "code": "not_found", "message": "..."}
+// 这样未来服务器层可以用同一套规则做日志/监控/网关改写，不必解析文本。
+// 每个构造器都返回完整 Response dict，可直接被中间件返回链透传。
+// ============================================================================
+
+// ---- 通用构造 ----
+any_t func payload(status, code, message) {
+    return error(status, code, message);
+}
+
+// ---- 400 ----
+any_t func bad_request(message) {
+    return payload(400, "bad_request", message);
+}
+
+// ---- 401 ----
+any_t func unauthorized(message) {
+    return payload(401, "unauthorized", message);
+}
+
+// ---- 403 ----
+any_t func forbidden(message) {
+    return payload(403, "forbidden", message);
+}
+
+// ---- 404 ----
+any_t func not_found(message) {
+    return payload(404, "not_found", message);
+}
+
+// ---- 405：allow 为允许的方法数组，写入 Allow 头 ----
+any_t func method_not_allowed(allow) {
+    var methods = arr_new();
+    if (is_null(allow) == false) {
+        if (is_array(allow)) {
+            methods = allow;
+        } else {
+            arr_push(methods, strings(allow));
+        }
+    }
+    var res = payload(405, "method_not_allowed", "method not allowed");
+    set_header(res, "Allow", arr_join(methods, ", "));
+    return res;
+}
+
+// ---- 413 ----
+any_t func payload_too_large(message) {
+    return payload(413, "payload_too_large", message);
+}
+
+// ---- 500 ----
+any_t func internal(message) {
+    return payload(500, "internal_error", message);
+}

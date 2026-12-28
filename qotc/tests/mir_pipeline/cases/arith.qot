@@ -1,0 +1,11 @@
+var a = 10;
+var b = 3;
+output(a + b);
+output(a - b);
+output(a * b);
+output(a / b);
+output(a % b);
+output("p=" + (a > b));
+output("s=" + (a == 10));
+var t = a > b ? "yes" : "no";
+output(t);

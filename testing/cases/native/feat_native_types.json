@@ -1,0 +1,8 @@
+{
+ "name": "feat_native_types",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "audited-native", "aot"],
+ "note": "可鉴符：typed 局部/函数/checked 算术/显式转换边界；裸档生成静态原生 C++ 局部量。"
+}

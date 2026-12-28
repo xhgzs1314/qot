@@ -1,0 +1,12 @@
+{
+ "name": "err_switch_dup_case",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "case", "重复"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "switch"],
+ "note": "switch 字面量重复标签 → 编译期致命（静态可判）。"
+}

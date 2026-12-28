@@ -1,0 +1,12 @@
+{
+ "name": "err_default_arity_high",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["最多接受"],
+  "artifact": null
+ },
+ "tags": ["sema", "negative", "default-args"],
+ "note": "实参多于形参上限（无 rest）→ 语义致命。"
+}

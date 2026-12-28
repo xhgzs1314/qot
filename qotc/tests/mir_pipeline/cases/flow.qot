@@ -1,0 +1,30 @@
+var x = 7;
+if (x > 10) {
+    output("big");
+} eif (x > 5) {
+    output("mid");
+} else {
+    output("small");
+}
+
+var i = 0;
+loop (i < 5) {
+    i = i + 1;
+    if (i == 2) { continue; }
+    if (i == 5) { stop; }
+    output(i);
+}
+
+for (j in 4) {
+    output("j" + j);
+}
+
+for (k in 6..0 by -2) {
+    output("k" + k);
+}
+
+var sum = 0;
+for (m in 0..5) {
+    sum = sum + m;
+}
+output(sum);

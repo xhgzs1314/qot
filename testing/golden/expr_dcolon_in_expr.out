@@ -1,0 +1,6 @@
+eq ok
+rev ok
+arith ok
+not-ne ok
+nested: 14
+pin-end

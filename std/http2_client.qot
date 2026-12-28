@@ -1,0 +1,102 @@
+// ============================================================================
+// std/http2_client —— HTTP/2 客户端入口（自包含模块，按需 require）
+// ----------------------------------------------------------------------------
+// 为什么独立 + 自包含：
+//   * 把 HPACK/帧层内联进 std/net 会让每个 HTTP 用例的 AOT 编译涨到 80s+；
+//   * 跨模块 `net##url_parse` / 类型桥在 AOT 下有 any→string 口径差异，
+//     这里自带轻量解析与同模块类型桥，保证直译器/AOT 行为一致。
+//
+// 用法：`require "std/http2_client.qot"; http2_client##http2_get(url)`
+// HTTPS 必须 ALPN 协商出 h2（否则明确失败，绝不静默降级）。
+// 明文用 h2c prior knowledge。
+// ============================================================================
+
+require "http2.qot";
+require "gzip.qot";
+
+string_t func _hc_s(v) { return v; }
+number_t func _hc_n(v) { return v; }
+
+// 轻量 URL 解析：scheme://host[:port]/path（只收 http/https）。
+any_t func _hc_parse(url) {
+    var p = str_find(url, "://", 0);
+    if (p < 0) { return null; }
+    var sch = str_lower(str_slice(url, 0, p));
+    var deft = 80;
+    if (sch == "https") {
+        deft = 443;
+    } eif (sch != "http") {
+        return null;
+    }
+    var rest = p + 3;
+    var slash = str_find(url, "/", rest);
+    var hp = "";
+    var path = "/";
+    if (slash >= 0) {
+        hp = str_slice(url, rest, slash);
+        path = str_slice(url, slash, str_len(url));
+    } else {
+        hp = str_slice(url, rest, str_len(url));
+    }
+    var host = hp;
+    var port = deft;
+    var colon = str_find(hp, ":", 0);
+    if (colon >= 0) {
+        host = str_slice(hp, 0, colon);
+        port = str_to_num(str_slice(hp, colon + 1, str_len(hp)));
+        if (port <= 0 || port > 65535) { return null; }
+    }
+    if (str_empty(host)) { return null; }
+    var d = dict_new();
+    d["scheme"] = sch;
+    d["host"] = host;
+    d["port"] = port;
+    d["path"] = path;
+    return d;
+}
+
+any_t func http2_get(url) {
+    var u = _hc_parse(url);
+    if (u == null) { return null; }
+    var scheme = _hc_s(dict_get(u, "scheme"));
+    var host = _hc_s(dict_get(u, "host"));
+    var port = _hc_n(dict_get(u, "port"));
+    var path = _hc_s(dict_get(u, "path"));
+    var is_tls = (scheme == "https");
+    var deft = 80;
+    if (is_tls) { deft = 443; }
+    var hosthdr = host;
+    if (port != deft) { hosthdr = host + ":" + num_to_str_int(port); }
+
+    var h = null;
+    if (is_tls) {
+        h = tls_connect(host, port, host, true, 10000, "");
+        if (h == null) { return null; }
+        if (tls_alpn(h) != "h2") {   // 必须真的是 h2，不降级
+            socket_close(h);
+            return null;
+        }
+    } else {
+        h = socket_new();
+        if (h == null) { return null; }
+        if (socket_connect(h, host, port) == false) {
+            socket_close(h);
+            return null;
+        }
+        socket_set_timeout(h, 10000);
+    }
+
+    var r = http2##request(h, hosthdr, scheme, path);
+    socket_close(h);
+    if (r == null) { return null; }
+    var hd = dict_get(r, "headers");
+    if (dict_has(hd, "content-encoding")) {
+        var ce = str_lower(_hc_s(dict_get(hd, "content-encoding")));
+        if (str_contains(ce, "gzip")) {
+            var plain = gzip##gunzip(_hc_s(dict_get(r, "body")));
+            if (plain == null) { return null; }
+            dict_set(r, "body", plain);
+        }
+    }
+    return r;
+}

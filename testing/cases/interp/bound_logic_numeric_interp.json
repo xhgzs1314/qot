@@ -1,11 +1,25 @@
 {
-  "name": "bound_logic_numeric_interp",
-  "runs_on": "interp",
-  "expect": {
-    "exit": 0,
-    "stdout": ["false", "true", "true", "false", "false", "true"],
-    "stderr_empty": true
-  },
-  "tags": ["logic", "numeric", "interp-only", "pricing"],
-  "note": "解释器定价钉：&& / || 一律返回 bool（visit_binary_op: bool(left and/or right)）。VM 侧数值×数值得 null，见 vm/bound_logic_numeric_interp。既定分歧（fuzz 白名单 KNOWN-LOGIC-NUMERIC）。"
+ "name": "bound_logic_numeric_interp",
+ "runs_on": "interp",
+ "expect": {
+  "exit": 0,
+  "stdout": [
+   "false",
+   "true",
+   "true",
+   "false",
+   "false",
+   "true"
+  ],
+  "stderr_empty": true,
+  "xfail": "&& / || 一律返回 bool",
+  "ticket": "SEMANTIC-DEBT-2003"
+ },
+ "tags": [
+  "logic",
+  "numeric",
+  "interp-only",
+  "pricing"
+ ],
+ "note": "解释器定价钉：&& / || 一律返回 bool（visit_binary_op: bool(left and/or right)）。VM 侧数值×数值得 null，见 vm/bound_logic_numeric_interp。既定分歧（fuzz 白名单 KNOWN-LOGIC-NUMERIC）。 ｜ xfail[SEMANTIC-DEBT-2003]：语义债（性能债的下游）：&& / || 一律返回 bool 是已退役 index.py 求值器的定价，C++ 直译器与 AOT native 两个现代执行器都不这样 —— 修 P0（跨帧异常 O(1)）之后「异常贵→只能静默」的借口没了，这条需要按 qot_error_contract 重新立法后再改期望值。现代两引擎实测一致（见 docs 第二期执行报告 §6.3）。"
 }

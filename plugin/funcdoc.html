@@ -16,7 +16,7 @@
             <h1>原生插件开发</h1>
             <p>
                 QOT 与原生代码之间有两条通路：<strong>通用 FFI</strong> 直接调用 C 符号，
-                <strong>原生插件 ABI</strong> 用固定契约注册函数。两者在解释器与原生程序上行为一致。
+                <strong>原生插件 ABI</strong> 用固定契约注册函数。两者在 <code>qotc run</code> 与 <code>qotc build</code> 下行为一致。
             </p>
         </div>
 
@@ -146,11 +146,15 @@ QOT_PLUGIN_EXPORT int qot_plugin_init(const qot_plugin_api *api)
     n += api->reg("add", add, 2, "sum of two numbers");
     return n;            /* = 注册个数（契约） */
 }</code></pre>
-            <p>编译（Windows）：</p>
-            <pre><code>g++ -shared -I ot-asset/c/plugin my_plugin.c -o my_plugin.dll</code></pre>
+            <p>编译：</p>
+            <pre><code>// Windows
+g++ -shared -I ot-asset/c/plugin my_plugin.c -o my_plugin.dll
+
+// Linux
+g++ -fPIC -shared -I ot-asset/c/plugin my_plugin.c -o my_plugin.so</code></pre>
 
             <h3>3.4 从 QOT 调用</h3>
-            <pre><code>var h = plugin_load("my_plugin.dll");        // 装载 → 句柄（失败 null）
+            <pre><code>var h = plugin_load("my_plugin.dll");        // Linux 用 "my_plugin.so"；失败返回 null
 output(plugin_names(h));                // ["add"]（注册序）
 var r = plugin_call(h, "add", [2.0, 3.0]);
 output(r);                              // 5.000000
@@ -164,7 +168,7 @@ plugin_free(h);                          // 卸载，其注册一并失效</code
                 <li><strong>线程契约</strong>：插件函数只会在装载它的主线程被调用，不要把宿主指针交给其它线程。</li>
                 <li><strong>版本协商</strong>：<code>ffi_abi_version()</code> 返回当前 ABI 版本（v2）；
                     插件可据此判断宿主能力。</li>
-                <li><strong>可移植性</strong>：只用 <code>api</code> 访问值，插件就能在解释器与原生程序上行为一致。</li>
+                <li><strong>可移植性</strong>：只用 <code>api</code> 访问值，插件就能在 <code>qotc run</code> 与 <code>qotc build</code> 下行为一致。</li>
             </ul>
 
             <h2>5. 常见问题</h2>

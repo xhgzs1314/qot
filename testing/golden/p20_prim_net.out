@@ -8,7 +8,7 @@ true
 true
 false
 true
-11.000000
+11
 ping-你好
 4.000000
 pong
@@ -18,10 +18,8 @@ l2
 6.000000
 true
 no-eol
-
 false
 -1.000000
-
 true
 false
 false
@@ -34,7 +32,6 @@ true
 3.000000
 hey
 true
-
 true
 true
 true

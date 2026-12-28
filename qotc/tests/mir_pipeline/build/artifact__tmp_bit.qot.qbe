@@ -1,0 +1,142 @@
+export data $qot_clo_fns = { l 0 }
+export data $qotrt_clo_count = { w 0 }
+export data $qotrt_types = { l 0, l 0, l 0, l 0 }
+export data $qotrt_ntypes = { w 0 }
+function $qot_f26() {
+@b0
+	%slot0 =l alloc8 8
+	%slot1 =l alloc8 16
+	%slot2 =l alloc8 16
+	%slot3 =l alloc8 16
+	%slot4 =l alloc8 16
+	%slot5 =l alloc8 16
+	%slot6 =l alloc8 16
+	%slot7 =l alloc8 16
+	%slot8 =l alloc8 16
+	%slot9 =l alloc8 16
+	%slot10 =l alloc8 16
+	%slot11 =l alloc8 16
+	%argbuf =l alloc8 32
+	%scratch =l alloc8 16
+	%t0 =l copy 1
+	call $qotmir_const_int(l %slot1, l %t0)
+	%t1 =l copy 63
+	call $qotmir_const_int(l %slot2, l %t1)
+	call $qotmir_retain(l %slot1)
+	call $qotmir_retain(l %slot2)
+	%t2 =l copy %argbuf
+	blit %slot1, %t2, 16
+	%t3 =l add %argbuf, 16
+	blit %slot2, %t3, 16
+	%t4 =w copy 22
+	call $qotmir_builtin(w %t4, l %slot3, l %argbuf, w 2)
+	jmp @b7
+@b6
+	call $qotmir_release(l %slot1)
+	call $qotmir_release(l %slot2)
+	call $qotmir_unreachable()
+	hlt
+@b7
+	call $qotmir_release(l %slot1)
+	call $qotmir_release(l %slot2)
+	jmp @b1
+@b1
+	call $qotmir_retain(l %slot3)
+	%t5 =l copy %argbuf
+	blit %slot3, %t5, 16
+	%t6 =w copy 1
+	call $qotmir_builtin(w %t6, l %scratch, l %argbuf, w 1)
+	jmp @b9
+@b8
+	call $qotmir_release(l %slot3)
+	call $qotmir_unreachable()
+	hlt
+@b9
+	call $qotmir_release(l %slot3)
+	jmp @b2
+@b2
+	%t7 =d copy d_9.2233720368547758e+18
+	call $qotmir_const_num(l %slot4, d %t7)
+	%t8 =w copy 1
+	call $qotmir_unary(w %t8, l %slot4, l %slot5)
+	call $qotmir_retain(l %slot5)
+	%t9 =l copy %argbuf
+	blit %slot5, %t9, 16
+	%t10 =w copy 1
+	call $qotmir_builtin(w %t10, l %scratch, l %argbuf, w 1)
+	jmp @b11
+@b10
+	call $qotmir_release(l %slot4)
+	call $qotmir_release(l %slot5)
+	call $qotmir_unreachable()
+	hlt
+@b11
+	call $qotmir_release(l %slot4)
+	call $qotmir_release(l %slot5)
+	jmp @b3
+@b3
+	%t11 =l copy 1
+	call $qotmir_const_int(l %slot6, l %t11)
+	%t12 =l copy 63
+	call $qotmir_const_int(l %slot7, l %t12)
+	call $qotmir_retain(l %slot6)
+	call $qotmir_retain(l %slot7)
+	%t13 =l copy %argbuf
+	blit %slot6, %t13, 16
+	%t14 =l add %argbuf, 16
+	blit %slot7, %t14, 16
+	%t15 =w copy 22
+	call $qotmir_builtin(w %t15, l %slot8, l %argbuf, w 2)
+	jmp @b13
+@b12
+	call $qotmir_release(l %slot6)
+	call $qotmir_release(l %slot7)
+	call $qotmir_unreachable()
+	hlt
+@b13
+	call $qotmir_release(l %slot6)
+	call $qotmir_release(l %slot7)
+	jmp @b4
+@b4
+	%t16 =d copy d_9.2233720368547758e+18
+	call $qotmir_const_num(l %slot9, d %t16)
+	%t17 =w copy 1
+	call $qotmir_unary(w %t17, l %slot9, l %slot10)
+	%t18 =w copy 11
+	call $qotmir_arith(w %t18, l %slot8, l %slot10, l %slot11)
+	call $qotmir_retain(l %slot11)
+	%t19 =l copy %argbuf
+	blit %slot11, %t19, 16
+	%t20 =w copy 1
+	call $qotmir_builtin(w %t20, l %scratch, l %argbuf, w 1)
+	jmp @b15
+@b14
+	call $qotmir_release(l %slot8)
+	call $qotmir_release(l %slot9)
+	call $qotmir_release(l %slot10)
+	call $qotmir_release(l %slot11)
+	call $qotmir_unreachable()
+	hlt
+@b15
+	call $qotmir_release(l %slot8)
+	call $qotmir_release(l %slot9)
+	call $qotmir_release(l %slot10)
+	call $qotmir_release(l %slot11)
+	jmp @b5
+@b5
+	ret
+}
+
+function $qotrt_init_consts() {
+@start
+	ret
+}
+export function w $main(w %argc, l %argv) {
+@start
+	call $qotrt_init_args(w %argc, l %argv)
+	call $qotrt_init_limits()
+	call $qotrt_init_consts()
+	call $qot_f26()
+	%zret =w copy 0
+	ret %zret
+}

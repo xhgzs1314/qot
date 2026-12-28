@@ -1,0 +1,7 @@
+// qotc-only — 递归深度上限契约（统一错误契约 qot_error_contract.h）
+// 默认上限 5000；dn(6000) 必在 depth=5001 触发，stderr 与退出码一起钉住。
+number_t func dn(k) {
+    if (k <= 0) { return 0; }
+    return 1 + dn(k - 1);
+}
+output(dn(6000));

@@ -1,0 +1,6 @@
+number_t func f(from, count) {
+    var i = from;
+    loop (i < from + count) { i = i + 1; }
+    return i;
+}
+output(f(0, 3));

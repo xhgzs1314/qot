@@ -1,0 +1,43 @@
+// ============================================================================
+// qotweb.adapters.contract —— 进程内适配器契约（假请求 / 假响应）
+// ----------------------------------------------------------------------------
+// 用途：证明引擎在没有连接的环境下也能完整工作 —— 请求从 dict 进来，响应
+// 从 dict 出去，中间没有任何字节流。未来 CGI / FPM / 原生服务器模块接入时，
+// 只需要像本文件这样"把外部请求翻译成 Request dict、把 Response dict 交回"。
+//
+// 依赖约定：宿主文件先 require ../engine/qotweb.qot。本文件刻意不 require
+// 引擎（qotc 内联器按路径字符串去重，重复拼写会产生第二份引擎代码）。
+// ============================================================================
+
+// ---- 假请求：与 dev_http 的翻译结果同形 ----
+// method   "GET" / "POST" / ...
+// target   "/notes/7?x=1"
+// headers  大小写不限的 dict（核心会统一小写）
+// body     请求体字符串
+any_t func fake_request(method, target, headers, body) {
+    var fields = dict_new();
+    dict_set(fields, "method", method);
+    dict_set(fields, "target", target);
+    dict_set(fields, "headers", headers);
+    dict_set(fields, "body", body);
+    dict_set(fields, "proto", "CONTRACT/1.0");
+    dict_set(fields, "remote_addr", "in-process");
+    return request(fields);
+}
+
+// ---- 假响应：一个最小可用的 Response dict（未来 adapter 的写回样例）----
+any_t func fake_response(status, body) {
+    var res = text(status, body, "text/plain; charset=utf-8");
+    set_header(res, "X-Qotweb-Adapter", "contract");
+    return res;
+}
+
+// ---- 边界自述（便于测试与文档生成）----
+any_t func boundary() {
+    var info = dict_new();
+    dict_set(info, "kind", "in-process");
+    dict_set(info, "needs_network", false);
+    dict_set(info, "request_fields", arr_from(["method", "path", "raw_path", "query", "params", "headers", "cookies", "body", "form", "json", "proto", "remote_addr", "request_id"]));
+    dict_set(info, "response_fields", arr_from(["status", "headers", "body", "file", "content_type"]));
+    return info;
+}

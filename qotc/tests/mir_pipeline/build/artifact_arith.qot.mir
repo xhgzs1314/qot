@@ -1,0 +1,218 @@
+// func <main>
+MIR dump func=26 phase=1 args=0 locals=42 blocks=32
+  l0: none
+  l1: any user
+  l2: any user
+  l3: any user
+  l4: any
+  l5: any
+  l6: any
+  l7: any
+  l8: any
+  l9: any
+  l10: any
+  l11: any
+  l12: any
+  l13: any
+  l14: any
+  l15: any
+  l16: any
+  l17: any
+  l18: any
+  l19: any
+  l20: any
+  l21: any
+  l22: any
+  l23: any
+  l24: any
+  l25: any
+  l26: any
+  l27: any
+  l28: any
+  l29: any
+  l30: any
+  l31: any
+  l32: any
+  l33: any
+  l34: any
+  l35: any
+  l36: any
+  l37: bool
+  l38: any
+  l39: any
+  l40: any
+  l41: any
+  bb0:
+    Const l4 c0=none
+    Retain l4
+    Copy l1 l4
+    Const l5 c1=none
+    Retain l5
+    Copy l2 l5
+    Const l6 c2=none
+    Retain l6
+    Copy l3 l6
+    Const l7 c3=10
+    Retain l7
+    Release l1
+    Copy l1 l7
+    Const l8 c4=3
+    Retain l8
+    Release l2
+    Copy l2 l8
+    Bin l11 l1, l2
+    Retain l11
+    Call func=25 args(l11) -> _ normal=bb13 unwind=bb12
+  bb1:  ; preds: bb13
+    Bin l14 l1, l2
+    Retain l14
+    Call func=25 args(l14) -> _ normal=bb15 unwind=bb14
+  bb2:  ; preds: bb15
+    Bin l17 l1, l2
+    Retain l17
+    Call func=25 args(l17) -> _ normal=bb17 unwind=bb16
+  bb3:  ; preds: bb17
+    Bin l20 l1, l2
+    Retain l20
+    Call func=25 args(l20) -> _ normal=bb19 unwind=bb18
+  bb4:  ; preds: bb19
+    Bin l23 l1, l2
+    Retain l23
+    Call func=25 args(l23) -> _ normal=bb21 unwind=bb20
+  bb5:  ; preds: bb21
+    Const l24 c5="p="
+    Bin l27 l1, l2
+    Bin l28 l24, l27
+    Retain l28
+    Call func=25 args(l28) -> _ normal=bb23 unwind=bb22
+  bb6:  ; preds: bb23
+    Const l29 c6="s="
+    Const l31 c7=10
+    Bin l32 l1, l31
+    Bin l33 l29, l32
+    Retain l33
+    Call func=25 args(l33) -> _ normal=bb25 unwind=bb24
+  bb7:  ; preds: bb25
+    Bin l36 l1, l2
+    Cast l37 l36
+    SwitchInt l37 cases=[c8=true->bb26] else bb27
+  bb8:  ; preds: bb26
+    Const l39 c9="yes"
+    Retain l39
+    Copy l38 l39
+    Goto bb28
+  bb9:  ; preds: bb27
+    Const l40 c10="no"
+    Retain l40
+    Copy l38 l40
+    Goto bb29
+  bb10:  ; preds: bb28 bb29
+    Retain l38
+    Copy l3 l38
+    Retain l3
+    Call func=25 args(l3) -> _ normal=bb31 unwind=bb30
+  bb11:  ; preds: bb31
+    Return _
+  bb12:  ; preds: bb0
+    Release l1
+    Release l2
+    Release l3
+    Release l4
+    Release l5
+    Release l6
+    Release l7
+    Release l8
+    Release l11
+    Throw _
+  bb13:  ; preds: bb0
+    Release l3
+    Release l4
+    Release l5
+    Release l6
+    Release l7
+    Release l8
+    Release l11
+    Goto bb1
+  bb14:  ; preds: bb1
+    Release l1
+    Release l2
+    Release l14
+    Throw _
+  bb15:  ; preds: bb1
+    Release l14
+    Goto bb2
+  bb16:  ; preds: bb2
+    Release l1
+    Release l2
+    Release l17
+    Throw _
+  bb17:  ; preds: bb2
+    Release l17
+    Goto bb3
+  bb18:  ; preds: bb3
+    Release l1
+    Release l2
+    Release l20
+    Throw _
+  bb19:  ; preds: bb3
+    Release l20
+    Goto bb4
+  bb20:  ; preds: bb4
+    Release l1
+    Release l2
+    Release l23
+    Throw _
+  bb21:  ; preds: bb4
+    Release l23
+    Goto bb5
+  bb22:  ; preds: bb5
+    Release l1
+    Release l2
+    Release l24
+    Release l27
+    Release l28
+    Throw _
+  bb23:  ; preds: bb5
+    Release l24
+    Release l27
+    Release l28
+    Goto bb6
+  bb24:  ; preds: bb6
+    Release l1
+    Release l2
+    Release l29
+    Release l31
+    Release l32
+    Release l33
+    Throw _
+  bb25:  ; preds: bb6
+    Release l29
+    Release l31
+    Release l32
+    Release l33
+    Goto bb7
+  bb26:  ; preds: bb7
+    Release l1
+    Release l2
+    Release l36
+    Goto bb8
+  bb27:  ; preds: bb7
+    Release l1
+    Release l2
+    Release l36
+    Goto bb9
+  bb28:  ; preds: bb8
+    Release l39
+    Goto bb10
+  bb29:  ; preds: bb9
+    Release l40
+    Goto bb10
+  bb30:  ; preds: bb10
+    Release l3
+    Release l38
+    Throw _
+  bb31:  ; preds: bb10
+    Release l3
+    Release l38
+    Goto bb11
+

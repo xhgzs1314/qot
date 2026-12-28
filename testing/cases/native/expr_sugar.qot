@@ -1,0 +1,45 @@
+// qotc-only — 表达式便利语法糖（Python 前端已退役，仅 qotc 落地）
+// 覆盖：字符串切片 s[a:b]、空值合并 ??、逻辑赋值 ??=/&&=/||=、可选链 ?.
+var s = "Hello, World";
+output(s[0:5]);
+output(s[7:]);
+output(s[:5]);
+output(s[:]);
+
+var a = null;
+output(a ?? 42);
+var z = 0;
+output(z ?? 99);
+output(null ?? 1 ?? 2);
+
+// 短路与左侧单次求值
+var g = 0;
+number_t func side() { g = g + 1; return 7; }
+var d = 5;
+d ??= side();
+output(d);
+output(g);
+
+var t = true;
+t &&= false;
+output(t);
+var f = false;
+f ||= true;
+output(f);
+var u = null;
+u ??= 10;
+output(u);
+u ??= 20;
+output(u);
+
+// 可选链
+class Point {
+    var x = 0;
+    var y = 0;
+    func init(ax, ay) { this->x = ax; this->y = ay; }
+}
+var p = Point(3, 4);
+output(p?.x);
+var n = null;
+output(n?.x);
+output(p?.x + p?.y);

@@ -1,0 +1,38 @@
+// R1（旧 defects.md arenaLoops）：guard/try/finally 循环跳转不串块；
+// 新管线 MIR CFG 单入口多出口，hot 函数带类型守卫与异常展开。
+i32 func hot(i32 a, i32 b) {
+    return (a + 1) * 2 - b;
+}
+
+var acc = 0;
+var i = 0;
+loop (i < 12) {
+    try {
+        if (i % 4 == 2) {
+            throw "skip";
+        }
+        acc = acc + hot(i, to_i32(i % 3));
+    } catch (e) {
+        acc = acc + 100;
+    } finally {
+        acc = acc + 1;
+    }
+    i = i + 1;
+}
+output(acc);
+
+var out = "";
+var j = 0;
+loop (j < 5) {
+    try {
+        if (j == 3) { throw "x"; }
+        out = out + str(hot(j, 1)) + ",";
+    } catch (e) {
+        out = out + "E,";
+    } finally {
+        out = out + "f;";
+    }
+    j = j + 1;
+}
+output(out);
+output("R1-OK");

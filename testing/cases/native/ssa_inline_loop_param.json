@@ -1,0 +1,20 @@
+{
+ "name": "ssa_inline_loop_param",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true
+ },
+ "tags": [
+  "n03",
+  "ssa",
+  "inline",
+  "loop-carried",
+  "param-slot"
+ ],
+ "note": "N-02/N-03 回归钉：被调用函数内联进 main 后，循环归纳变量不得与仍活跃的形参槽合并；--stage=ssa/auto 必须与 lower/inline 同果输出 3。"
+}

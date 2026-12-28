@@ -1,0 +1,54 @@
+// 第 8 轮语义边界③④：arr_map/filter/reduce/sort_by 统一宿主路径；回调异常展开不泄漏
+number_t func bad(x) {
+    throw "cb-boom";
+}
+var i = 0;
+var caught = 0;
+loop (i < 2000) {
+    try {
+        arr_map([1, 2, 3], bad);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    try {
+        arr_filter([1, 2, 3], bad);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    try {
+        arr_reduce([1, 2, 3], bad, 0);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    try {
+        arr_sort_by([1, 2, 3], bad);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    i = i + 1;
+}
+output(caught);
+
+var m = arr_map([1, 2, 3, 4], func(x) -> x * 2);
+var f = arr_filter([1, 2, 3, 4, 5], func(x) -> x % 2 == 1);
+var r = arr_reduce([1, 2, 3, 4], func(a, b) -> a + b, 0);
+var sm = "";
+for (v in m) { sm = sm + int_to_str(v) + ","; }
+var sf = "";
+for (v in f) { sf = sf + int_to_str(v) + ","; }
+output(sm);
+output(sf);
+output(r);
+
+// 局部捕获 + 唯一可变累加器：闭包回调与宿主路径所有权协同。
+number_t func count_cb() {
+    var hits = 0;
+    number_t func inc(x) {
+        hits = hits + 1;
+        return x + hits;
+    }
+    var res = arr_map([10, 20, 30], inc);
+    return res[0] + res[1] + res[2];
+}
+output(count_cb());
+output("CB-END");

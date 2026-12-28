@@ -1,0 +1,16 @@
+// R5（旧 defects.md 跨域裸读 V16 union）：动态→可鉴符一律走显式/安全转换节点。
+var x = 7;
+i64 y = x;
+i32 z = x;
+f64 f = to_f64(z);
+output(y);
+output(z);
+output(f);
+output(to_i64(x));
+output(to_f64(3) + to_f64(1.5));
+var d = 42;
+i64 from_dyn = to_i64(d);
+output(from_dyn * 2);
+output(to_i32(2.9));
+output(to_i64(3.9));
+output("R5-OK");

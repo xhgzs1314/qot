@@ -1,0 +1,11 @@
+export function w $qbe_frame(w %x) {
+@start
+	call $qbe_cpp_throw()
+	ret %x
+}
+
+export function w $qbe_walk(w %x) {
+@start
+	call $qbe_cpp_walk()
+	ret %x
+}

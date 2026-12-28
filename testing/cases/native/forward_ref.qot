@@ -1,0 +1,34 @@
+// 【S2 · 前向声明 + 去 hoist】验收钉（native 口径）
+// 覆盖：①调用点先于定义 ②相互递归 ③顶层 var 的初始化器调用后定义的函数
+// ④模块函数读模块顶层 var（require 合并单元，去 hoist 的直接动机）
+// ⑤模块内前向调用。
+// 输出一律走 num_to_str_int，规避 INT/NUM 打印格式差异（S3 处理）。
+require "../../modules/fwd_ref_lib.qot";
+
+// ① / ②：even 调用后定义的 odd（相互递归）
+number_t func even(n) {
+    if (n == 0) {
+        return 1;
+    }
+    return odd(n - 1);
+}
+
+number_t func odd(n) {
+    if (n == 0) {
+        return 0;
+    }
+    return even(n - 1);
+}
+
+// ③：初始化器的求值发生在声明点，被调函数却写在它后面
+var WARM = warmup();
+
+number_t func warmup() {
+    return 20 + 20;
+}
+
+output("forward=" + num_to_str_int(fwd_ref_lib##quad(6)));
+output("mutual=" + num_to_str_int(even(10)) + "/" + num_to_str_int(odd(10)));
+output("modvar=" + num_to_str_int(fwd_ref_lib##bump(2)));
+output("modfwd=" + num_to_str_int(fwd_ref_lib##triple(5)));
+output("init=" + num_to_str_int(WARM));

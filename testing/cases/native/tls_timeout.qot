@@ -1,0 +1,35 @@
+// ============================================================================
+// TLS 握手超时钉（P1）
+// 规格：docs/QOT-HTTPS端点能力-规格与验收.md §7.2（服务器接受 TCP 但不应答握手）
+// ----------------------------------------------------------------------------
+// setup 钩子起 testing/tools/tls_blackhole_srv.py：只 accept、永不发 TLS 记录。
+// timeout_ms=500 → 必须「以 handshake: timeout 失败」且不挂起。
+// 输出只有三个布尔：不看具体耗时数值（机器差异），只看 < 3s 的宽松上界。
+// ============================================================================
+
+var h = null;
+var elapsed = 0;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    var t0 = time_now_ms();
+    h = tls_connect("127.0.0.1", 47450, "localhost", false, 500, "");
+    elapsed = time_now_ms() - t0;
+    var err = tls_last_error();
+    if (str_find(err, "tcp", 0) == 0) {
+        // 夹具还没起来（连接被拒）：重试窗口 ≤5s
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    } else {
+        ready = true;
+    }
+}
+
+output(h == null);                          // true（握手超时 → null）
+var last = tls_last_error();
+output(str_find(last, "timeout", 0) >= 0);  // true（stage: detail 含 timeout）
+output(elapsed < 3000);                     // true（500ms 预算，不允许挂起）

@@ -1,0 +1,36 @@
+// qotc-only: 常量参与原生化的直译器侧对照（与 AOT 同果）
+//
+// AOT 侧同名用例在 native/feat_typed_const_arith；这里钉「同一份源码在直译器
+// 上逐字相同」—— 报告 §2 的 A 修复不允许只改一档。
+
+i32 m = 2147483640;
+i32 r = m + 7;
+output("r=" + num_to_str_int(r));
+
+i64 a = 9000000000000000000;
+i64 b = a + 1;
+output("b=" + num_to_str_int(b));
+
+i64 c = 7;
+i64 d = c * 3;
+output("d=" + num_to_str_int(d));
+
+i64 func tadd(i64 s, i64 k) {
+    if (s < 0) {
+        return tadd(s + 1, k);
+    }
+    return s + k;
+}
+
+output("t=" + num_to_str_int(tadd(40, 2)));
+
+i64 e = tadd(1, 1);
+output("e=" + num_to_str_int(e));
+
+u32 u = 4294967290;
+u32 v = u + 3;
+output("v=" + num_to_str_int(v));
+
+f64 x = 1.5;
+f64 y = x * 2.0;
+output("y=" + num_to_str_int(y));

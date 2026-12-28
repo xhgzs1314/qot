@@ -1,0 +1,22 @@
+// S4 直译器基准 · 异常热路径（**跨帧**）：N 次「在 boom() 里 throw、
+// 在调用者里 catch」。这是最容易做错的一条：同帧可以就地派发，
+// 跨帧若逐层 C++ throw/catch 重抛，代价就是 O(层数)。
+// AOT native 后端同负载约 38 ns/次 —— 直译器必须打到同一数量级。
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+var N = 200000;  // @scale
+number_t func boom(x){
+    throw x;
+}
+var h = 0;
+var t0 = time_now_ms();
+for(i in N){
+    try {
+        boom(i);
+    } catch (e) {
+        h = h + 1;
+    }
+}
+var t1 = time_now_ms();
+output(h);
+output(N);
+output(t1 - t0);

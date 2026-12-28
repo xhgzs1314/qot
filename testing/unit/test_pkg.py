@@ -33,11 +33,14 @@ name = "demo"
 source = "{src}"
 '''
 
-MAIN = '''var h = plugin_load("build/plugins/demo.dll");
+# 插件扩展名跟随平台（qot_pkg 侧同规则：Windows .dll / POSIX .so）
+PLUG_EXT = '.dll' if sys.platform == 'win32' else '.so'
+
+MAIN = '''var h = plugin_load("build/plugins/demo%s");
 output(is_null(h));
 output(plugin_call(h, "add", [2.0, 3.0]));
 output(plugin_free(h));
-'''
+''' % PLUG_EXT
 
 
 def _write(path, text):
@@ -106,9 +109,9 @@ class TestPkgPipeline(unittest.TestCase):
         p = _pkg(['build', self.pkg])
         self.assertEqual(p.returncode, 0, p.stderr[-500:])
         exe = os.path.join(self.pkg, 'build', 'pkgtest.exe')
-        dll = os.path.join(self.pkg, 'build', 'plugins', 'demo.dll')
+        dll = os.path.join(self.pkg, 'build', 'plugins', 'demo' + PLUG_EXT)
         self.assertTrue(os.path.isfile(exe), '缺 AOT 产物')
-        self.assertTrue(os.path.isfile(dll), '缺插件 DLL（dll 输出验收）')
+        self.assertTrue(os.path.isfile(dll), '缺插件 DLL/SO（插件输出验收）')
 
     def test_20_run_end_to_end(self):
         p = _pkg(['run', self.pkg, '--'])

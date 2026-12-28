@@ -1,0 +1,251 @@
+// func f
+MIR dump func=26 phase=1 args=0 locals=8 blocks=7
+  l0: any
+  l1: any user
+  l2: any
+  l3: bool
+  l4: any
+  l5: any
+  l6: any
+  l7: any
+  bb0:
+    Const l2 c0=none
+    Retain l2
+    Copy l1 l2
+    TryEnter l3
+    SwitchInt l3 cases=[c1=true->bb5] else bb6
+  bb1:  ; preds: bb5
+    Thrown l1 _
+    Const l5 c3=1
+    Un l6 l5
+    Retain l6
+    Copy l0 l6
+    Release l1
+    Release l5
+    Release l6
+    Return l0
+  bb2:  ; preds: bb6
+    Const l4 c2=7
+    Retain l4
+    Copy l0 l4
+    TryLeave
+    Release l4
+    Return l0
+  bb3:
+    Goto bb4
+  bb4:  ; preds: bb3
+    Const l7 c4=none
+    Copy l0 l7
+    Return l0
+  bb5:  ; preds: bb0
+    Release l1
+    Release l2
+    Goto bb1
+  bb6:  ; preds: bb0
+    Release l1
+    Release l2
+    Goto bb2
+
+// func <main>
+MIR dump func=27 phase=1 args=0 locals=27 blocks=48
+  l0: none
+  l1: any user
+  l2: any user
+  l3: any user
+  l4: any
+  l5: any
+  l6: any
+  l7: any
+  l8: bool
+  l9: any
+  l10: any
+  l11: any
+  l12: any
+  l13: any
+  l14: bool
+  l15: bool
+  l16: any
+  l17: any
+  l18: any
+  l19: any
+  l20: any
+  l21: any
+  l22: bool
+  l23: any
+  l24: any
+  l25: any
+  l26: any
+  bb0:
+    Const l4 c0=none
+    Retain l4
+    Copy l1 l4
+    Const l5 c1=none
+    Retain l5
+    Copy l2 l5
+    Const l6 c2=none
+    Retain l6
+    Copy l3 l6
+    Const l7 c3="before"
+    Retain l7
+    Call func=25 args(l7) -> _ normal=bb29 unwind=bb28
+  bb1:  ; preds: bb29
+    TryEnter l8
+    SwitchInt l8 cases=[c4=true->bb2] else bb3
+  bb2:  ; preds: bb1
+    Thrown l1 _
+    Const l11 c7="caught"
+    Retain l11
+    Call func=25 args(l11) -> _ normal=bb31 unwind=bb30
+  bb3:  ; preds: bb1
+    Const l9 c5="in-try"
+    Retain l9
+    Call func=25 args(l9) -> _ normal=bb33 unwind=bb32
+  bb4:
+    Goto bb5
+  bb5:  ; preds: bb4 bb8
+    Const l13 c8="after"
+    Retain l13
+    Call func=25 args(l13) -> _ normal=bb35 unwind=bb34
+  bb6:  ; preds: bb33
+    Const l10 c6="boom"
+    Throw l10
+  bb7:  ; preds: bb31
+    Retain l1
+    Call func=25 args(l1) -> _ normal=bb37 unwind=bb36
+  bb8:  ; preds: bb37
+    Goto bb5
+  bb9:  ; preds: bb35
+    TryEnter l14
+    SwitchInt l14 cases=[c9=true->bb10] else bb11
+  bb10:  ; preds: bb9
+    Thrown l2 _
+    Const l19 c13="outer-caught"
+    Retain l19
+    Call func=25 args(l19) -> _ normal=bb39 unwind=bb38
+  bb11:  ; preds: bb9
+    TryEnter l15
+    SwitchInt l15 cases=[c10=true->bb14] else bb15
+  bb12:
+    Goto bb13
+  bb13:  ; preds: bb12 bb16 bb17 bb20
+    Call func=26 args() -> l21 normal=bb21
+  bb14:  ; preds: bb11
+    Thrown l1 _
+    Const l17 c12="inner-caught"
+    Retain l17
+    Call func=25 args(l17) -> _ normal=bb41 unwind=bb40
+  bb15:  ; preds: bb11
+    Const l16 c11="inner"
+    Throw l16
+  bb16:
+    Goto bb13
+  bb17:
+    Goto bb13
+  bb18:  ; preds: bb41
+    Throw l1
+  bb19:  ; preds: bb39
+    Retain l2
+    Call func=25 args(l2) -> _ normal=bb43 unwind=bb42
+  bb20:  ; preds: bb43
+    Goto bb13
+  bb21:  ; preds: bb13
+    Retain l21
+    Call func=25 args(l21) -> _ normal=bb45 unwind=bb44
+  bb22:  ; preds: bb45
+    TryEnter l22
+    SwitchInt l22 cases=[c14=true->bb23] else bb24
+  bb23:  ; preds: bb22
+    Thrown l3 _
+    Const l25 c16=1
+    Bin l26 l3, l25
+    Retain l26
+    Call func=25 args(l26) -> _ normal=bb47 unwind=bb46
+  bb24:  ; preds: bb22
+    Const l23 c15=42
+    Throw l23
+  bb25:
+    Goto bb26
+  bb26:  ; preds: bb25 bb27
+    Return _
+  bb27:  ; preds: bb47
+    Goto bb26
+  bb28:  ; preds: bb0
+    Release l1
+    Release l2
+    Release l3
+    Release l4
+    Release l5
+    Release l6
+    Release l7
+    Throw _
+  bb29:  ; preds: bb0
+    Release l1
+    Release l2
+    Release l3
+    Release l4
+    Release l5
+    Release l6
+    Release l7
+    Goto bb1
+  bb30:  ; preds: bb2
+    Release l1
+    Release l11
+    Throw _
+  bb31:  ; preds: bb2
+    Release l11
+    Goto bb7
+  bb32:  ; preds: bb3
+    Release l9
+    Throw _
+  bb33:  ; preds: bb3
+    Release l9
+    Goto bb6
+  bb34:  ; preds: bb5
+    Release l13
+    Throw _
+  bb35:  ; preds: bb5
+    Release l13
+    Goto bb9
+  bb36:  ; preds: bb7
+    Release l1
+    Throw _
+  bb37:  ; preds: bb7
+    Release l1
+    Goto bb8
+  bb38:  ; preds: bb10
+    Release l2
+    Release l19
+    Throw _
+  bb39:  ; preds: bb10
+    Release l19
+    Goto bb19
+  bb40:  ; preds: bb14
+    Release l1
+    Release l17
+    Throw _
+  bb41:  ; preds: bb14
+    Release l17
+    Goto bb18
+  bb42:  ; preds: bb19
+    Release l2
+    Throw _
+  bb43:  ; preds: bb19
+    Release l2
+    Goto bb20
+  bb44:  ; preds: bb21
+    Release l21
+    Throw _
+  bb45:  ; preds: bb21
+    Release l21
+    Goto bb22
+  bb46:  ; preds: bb23
+    Release l3
+    Release l25
+    Release l26
+    Throw _
+  bb47:  ; preds: bb23
+    Release l3
+    Release l25
+    Release l26
+    Goto bb27
+

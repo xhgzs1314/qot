@@ -351,6 +351,14 @@
         </div>
         <div class="content">
 
+            <section>
+                <p style="padding:12px 16px;border-left:4px solid #f87171;background:rgba(248,113,113,.10);">
+                    <strong>历史资料。</strong>本文描述的 Vgui 与 <code>window_*</code> 接口属于冻结旧后端的图形界面实现。
+                    默认的 <code>qotc run</code> 与 <code>qotc build</code> 不提供窗口与绘图接口，
+                    调用这些函数会报未支持函数/内建。现行语言能力见 <a href="doc.html">语言总述</a>。
+                </p>
+            </section>
+
             <section id="overview">
                 <h2> 概述</h2>
                 <p>Vgui 是 QOT 内置的现代化图形界面库，基于 <strong>DirectComposition + Direct2D + DirectWrite</strong> 硬件加速渲染（D3D11 合成交换链，DWM 直接合成；老系统自动回退经典 HwndRenderTarget 路径，诊断开关 <code>QOT_GUI_NO_DCOMP=1</code> 可强制回退），提供以下核心能力：</p>

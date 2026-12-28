@@ -1,0 +1,29 @@
+{
+ "name": "http_gzip",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "{PY} testing/tools/http_gzip_srv.py 47304"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "true",
+   "200",
+   "Hello gzip HTTP world!",
+   "gzip",
+   "true",
+   "Hello gzip HTTP world!"
+  ]
+ },
+ "tags": [
+  "net",
+  "gzip",
+  "p1"
+ ],
+ "note": "std/net 自动解压：请求头 Accept-Encoding: gzip，响应 Content-Encoding: gzip → std/gzip.gunzip 解压并校验 CRC32/ISIZE。/gz 钉 Content-Length 路径，/chunk 钉 chunked + gzip 叠加路径；解压失败必须返回 null（fail-closed）。"
+}

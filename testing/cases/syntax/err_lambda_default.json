@@ -1,0 +1,12 @@
+{
+ "name": "err_lambda_default",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "lambda"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "default-args"],
+ "note": "lambda 形参不支持默认值/可变参数（体是单表达式，没有运行期形参槽位）→ 编译期致命。"
+}

@@ -1,0 +1,9 @@
+output("before");
+try {
+    output("in-try");
+    throw "boom";
+} catch (e) {
+    output("caught");
+    output(e);
+}
+output("after");

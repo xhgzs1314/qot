@@ -1,0 +1,15 @@
+// S4 直译器基准 · 嵌套循环：N×N 次内层累加（内层循环的指令密度；
+// 单层循环看不出「比较+分支+回边」占了多少派发预算，这条能）。
+// 协议：倒数第二行 = 迭代计数，最后一行 = 耗时毫秒。`// @scale` 行可被放大。
+var N = 3000;  // @scale
+var s = 0;
+var t0 = time_now_ms();
+for(i in N){
+    for(j in N){
+        s += i;
+    }
+}
+var t1 = time_now_ms();
+output(s);
+output(N * N);
+output(t1 - t0);

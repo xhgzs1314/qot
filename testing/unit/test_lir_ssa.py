@@ -91,8 +91,10 @@ class SsaTransformTest(unittest.TestCase):
         重命名），否则兜底语义丢失。
         """
         src = ('var s = 0.0;\n'
-               'for (i in 50) {\n'
-               '    s = s + i % 7 + i * 2;\n'
+               'var i = 0.0;\n'
+               'loop (i < 50.0) {\n'
+               '    s = s + i % 7.0 + i * 2.0;\n'
+               '    i = i + 1.0;\n'
                '}\n'
                'output(s);\n')
         prog = full_pipeline(src)
@@ -134,9 +136,13 @@ class SsaCarryContractTest(unittest.TestCase):
     """与 N-02（循环去装箱）的契约：循环携带槽不版本化。"""
 
     def test_loop_carried_single_value(self):
+        # 【S3】for 的隐藏计数器现在是 int（不再被 F64 提升），f 域/unbox 只在
+        # 全 float 的 loop 形态上成立 —— 本钉改用它继续钉「携带槽 + SSA」契约。
         src = ('var s = 0.0;\n'
-               'for (i in 10) {\n'
-               '    s = s + 1;\n'
+               'var i = 0.0;\n'
+               'loop (i < 10.0) {\n'
+               '    s = s + 1.0;\n'
+               '    i = i + 1.0;\n'
                '}\n'
                'output(s);\n')
         prog = lower_source(src)
@@ -160,8 +166,10 @@ class SsaCarryContractTest(unittest.TestCase):
     def test_unbox_before_ssa_contract(self):
         """管线契约：窥孔 + unbox 在 SSA 之前运行且能命中（性能前提）。"""
         src = ('var s = 0.0;\n'
-               'for (i in 10) {\n'
-               '    s = s + i % 7;\n'
+               'var i = 0.0;\n'
+               'loop (i < 10.0) {\n'
+               '    s = s + i % 7.0;\n'
+               '    i = i + 1.0;\n'
                '}\n'
                'output(s);\n')
         prog = lower_source(src)

@@ -68,16 +68,18 @@ def run_suite():
         for t in tests:
             out.append((t[:-4], True, 'SKIP：未找到 g++，无法编译 C++ 测试'))
         return out
-    bat_path = os.path.join(ART, '_build_test.bat')
     for src in tests:
         name = src[:-4]
         exe = os.path.join(ART, name + '.exe')
-        with open(bat_path, 'w', encoding='ascii') as f:
-            f.write('@echo off\r\n')
-            f.write('"%s" -std=c++17 -O2 -static -static-libgcc -static-libstdc++ '
-                    '-finput-charset=utf-8 "%s" -o "%s"\r\n'
-                    % (gxx, os.path.join(HERE, src), exe))
-        rb = subprocess.run(['cmd', '/c', os.path.abspath(bat_path)], cwd=ROOT,
+        # 直接 spawn 编译器（bat 是 MSVC 环境初始化的遗留；编译器已是 MinGW
+        # g++，直调在 Windows/Linux 两侧同形，POSIX 也没有 cmd.exe）。
+        flags = ['-std=c++17', '-O2', '-finput-charset=utf-8']
+        if os.name == 'nt':
+            flags += ['-static', '-static-libgcc', '-static-libstdc++']
+        else:
+            flags += ['-static-libgcc', '-static-libstdc++']
+        cmd = [gxx] + flags + [os.path.join(HERE, src), '-o', exe]
+        rb = subprocess.run(cmd, cwd=ROOT,
                             capture_output=True, text=True, errors='replace',
                             timeout=DEFAULT_TIMEOUT)
         if rb.returncode != 0 or not os.path.exists(exe):

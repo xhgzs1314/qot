@@ -9,14 +9,14 @@
   "exit": 0,
   "stderr_empty": true,
   "stdout": [
-   "0.000000",
+   "0",
    "true",
    "true",
    "false",
    "false",
    "true",
    "xxx",
-   "3.000000"
+   "3"
   ]
  },
  "tags": [

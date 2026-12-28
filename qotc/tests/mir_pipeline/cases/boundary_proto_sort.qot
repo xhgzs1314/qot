@@ -1,0 +1,58 @@
+// 第 8 轮语义边界②：比较协议（__eq__ 之外：__lt__/__le__/__gt__/__ge__/__ne__）+ 排序协议 + 静态绑定
+class P {
+    var v = 0;
+    func init(x) { this->v = x; }
+    func __lt__(o) { return this->v < o->v; }
+    func __le__(o) { return this->v <= o->v; }
+    func __gt__(o) { return this->v > o->v; }
+    func __ge__(o) { return this->v >= o->v; }
+    func __eq__(o) { return this->v == o->v; }
+    func __ne__(o) { return this->v != o->v; }
+}
+class EqOnly {
+    var v = 0;
+    func init(x) { this->v = x; }
+    func __eq__(o) { return this->v == o->v; }
+}
+
+var a = P(3);
+var b = P(1);
+var c = P(3);
+output(a < b);
+output(a > b);
+output(b < a);
+output(b <= b);
+output(a >= c);
+output(a == c);
+output(a != c);
+output(a != b);
+
+var q1 = EqOnly(5);
+var q2 = EqOnly(7);
+var q3 = EqOnly(5);
+output(q1 == q3);
+output(q1 != q2);
+output(q1 != q3);
+
+// 静态类型已知：绑定 __lt__ 等；类型未知（函数形参）走运行期协议分派。
+any_t func dyn_lt(x, y) { return x < y; }
+output(dyn_lt(a, b));
+output(dyn_lt(b, a));
+
+var arr = [P(3), P(1), P(2)];
+var mapped = arr_map(arr, func(x) -> x->v);
+var s = "";
+for (v in mapped) { s = s + int_to_str(v) + ","; }
+output(s);
+
+arr_sort(arr);
+var s2 = "";
+for (p in arr) { s2 = s2 + int_to_str(p->v) + ","; }
+output(s2);
+
+var arr2 = [P(4), P(9), P(2), P(7)];
+arr_sort_by(arr2, func(x) -> x);
+var s3 = "";
+for (p in arr2) { s3 = s3 + int_to_str(p->v) + ","; }
+output(s3);
+output("PROTO-END");

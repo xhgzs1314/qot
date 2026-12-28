@@ -1,0 +1,81 @@
+// ============================================================================
+// crypto/selftest —— std.codec_base64 + std.crypto_aes 
+//
+// 覆盖：
+//   * RFC 4648 §10 Base64 全向量 + UTF-8 字节口径 + 往返 + Base64URL + 非法输入
+//   * 与内置 bytes_to_base64 的差分
+//   * FIPS-197 附录 B / C.1（AES-128 单块）
+//   * NIST SP 800-38A AES-128-ECB / AES-128-CBC（4 块）
+//   * 组合链路：AES-CBC 加密 → Base64 → 解码 → 解密 还原明文
+//
+
+// ============================================================================
+require "../../std/codec_base64.qot";
+require "../../std/crypto_aes.qot";
+
+boolean_t func chk(name, got, want) {
+    if (got == want) {
+        output("[PASS] " + name);
+        return true;
+    }
+    output("[FAIL] " + name);
+    output("       got =" + got);
+    output("       want=" + want);
+    return false;
+}
+
+// ================================================================ Base64
+chk("b64 empty",  codec_base64##b64_encode(""),        "");
+chk("b64 f",      codec_base64##b64_encode("f"),       "Zg==");
+chk("b64 fo",     codec_base64##b64_encode("fo"),      "Zm8=");
+chk("b64 foo",    codec_base64##b64_encode("foo"),     "Zm9v");
+chk("b64 foob",   codec_base64##b64_encode("foob"),    "Zm9vYg==");
+chk("b64 fooba",  codec_base64##b64_encode("fooba"),   "Zm9vYmE=");
+chk("b64 foobar", codec_base64##b64_encode("foobar"),  "Zm9vYmFy");
+chk("b64 utf8",     codec_base64##b64_encode("中文"),     "5Lit5paH");
+chk("b64 rt ascii", codec_base64##b64_decode("Zm9vYmFy"), "foobar");
+chk("b64 rt utf8",  codec_base64##b64_decode("5Lit5paH"), "中文");
+chk("b64 rt empty", codec_base64##b64_decode(""),         "");
+chk("b64 diff ascii", codec_base64##b64_encode("foobar"),
+    bytes_to_base64(bytes_from_hex("666f6f626172")));
+chk("b64 diff utf8",  codec_base64##b64_encode("中文"),
+    bytes_to_base64(bytes_from_hex("e4b8ade69687")));
+chk("b64url",    codec_base64##_b64url_encode("??>"), "Pz8-");
+chk("b64url rt", codec_base64##_b64url_decode("Pz8-"), "??>");
+chk("b64 bad",   codec_base64##b64_decode("****"), "");
+
+// ================================================================ AES-128
+var K1 = "2b7e151628aed2a6abf7158809cf4f3c";
+var K2 = "000102030405060708090a0b0c0d0e0f";
+var IV = "000102030405060708090a0b0c0d0e0f";
+
+chk("fips197-B encrypt",
+    crypto_aes##aes128_ecb_encrypt_hex(K1, "3243f6a8885a308d313198a2e0370734"),
+    "3925841d02dc09fbdc118597196a0b32");
+chk("fips197-B roundtrip",
+    crypto_aes##aes128_ecb_decrypt_hex(K1, "3925841d02dc09fbdc118597196a0b32"),
+    "3243f6a8885a308d313198a2e0370734");
+chk("fips197-C1 encrypt",
+    crypto_aes##aes128_ecb_encrypt_hex(K2, "00112233445566778899aabbccddeeff"),
+    "69c4e0d86a7b0430d8cdb78070b4c55a");
+chk("fips197-C1 roundtrip",
+    crypto_aes##aes128_ecb_decrypt_hex(K2, "69c4e0d86a7b0430d8cdb78070b4c55a"),
+    "00112233445566778899aabbccddeeff");
+
+var PT4 = "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710";
+var CT4 = "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4";
+chk("sp800-38a ecb encrypt", crypto_aes##aes128_ecb_encrypt_hex(K1, PT4), CT4);
+chk("sp800-38a ecb decrypt", crypto_aes##aes128_ecb_decrypt_hex(K1, CT4), PT4);
+
+var CBC_CT = "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7";
+chk("sp800-38a cbc encrypt", crypto_aes##aes128_cbc_encrypt_hex(K1, IV, PT4), CBC_CT);
+chk("sp800-38a cbc decrypt", crypto_aes##aes128_cbc_decrypt_hex(K1, IV, CBC_CT), PT4);
+chk("hex roundtrip", crypto_aes##aes_bytes_to_hex(crypto_aes##aes_hex_to_bytes(PT4)), PT4);
+
+// ================================================================ 组合链路
+// 明文 → AES-CBC → 密文 hex → Base64 → 解码 → 解密 → 明文
+var CT_HEX = crypto_aes##aes128_cbc_encrypt_hex(K1, IV, PT4);
+var CT_B64 = codec_base64##b64_encode(CT_HEX);
+var BACK_HEX = codec_base64##b64_decode(CT_B64);
+var BACK_PT = crypto_aes##aes128_cbc_decrypt_hex(K1, IV, BACK_HEX);
+chk("combo cbc+b64 roundtrip", BACK_PT, PT4);

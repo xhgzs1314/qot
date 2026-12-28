@@ -1,0 +1,8 @@
+{
+ "name": "feat_rest_args",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "variadic"],
+ "note": "可变参数：多余实参打包成数组（零个 → 空数组）/ 前缀后缀两种记法 / 与默认参数混用 / 方法。"
+}

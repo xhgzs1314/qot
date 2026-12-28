@@ -1,0 +1,11 @@
+// qotc-only: typed builtins 快路径（int_div/int_mod/bit_* 原生运算，免 V16 拆装箱）
+i64 a = 12;
+i64 b = 5;
+output(int_div(a, b));
+output(int_mod(a, b));
+output(a & b);
+output(a | b);
+output(a ^^ b);
+output(a << 2);
+output(a >> 2);
+output(bit_not(a));

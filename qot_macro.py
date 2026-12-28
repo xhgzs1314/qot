@@ -39,7 +39,7 @@ number(f64) / string / boolean / null / array(Python list) / dict(Python dict)�
   * 上限：展开深度默认 64、总步数默认 1,000,000；env
     QOT_MACRO_DEPTH / QOT_MACRO_LIMIT 可调，0 = 不限（上帝法则）；
     超限 = 编译期错误 `[4000] 宏展开超限`。
-  * 卫生：**不做**（业主裁决）—— 展开体共享调用点作用域，名字捕获的
+  * 卫生：**不做**（）—— 展开体共享调用点作用域，名字捕获的
     后果由宏作者负责；`_m_` 前缀是官方宏的约定俗成，非机制保证。
   * 官方宏 swap!/unless! 以 QOT 体（值形态）内建于 _builtin_macro_decls，
     经同一 value_to_ast 落地 —— 官方宏自己就是转换器的使用面；展开机制

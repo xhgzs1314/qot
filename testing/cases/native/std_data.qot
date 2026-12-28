@@ -55,6 +55,6 @@ output(dict_get(gc, "veg"));                           // 1.000000
 output(dict_get(gc, "dairy"));                         // 2.000000
 var gs = data##group_sum(rows, 0, 1);
 output(dict_get(gs, "fruit"));                         // 163.750000
-output(dict_get(gs, "dairy"));                         // 58.000000（oops 被跳过）
+output(dict_get(gs, "dairy"));                         // 58（str_to_num 整数形态保留；oops 被跳过）
 output(is_null(dict_get(gs, "nope")));                 // null：无此键
 output(is_null(data##group_count(null, 0)));           // null

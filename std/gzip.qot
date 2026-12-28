@@ -1,0 +1,416 @@
+// ============================================================================
+// std/gzip —— DEFLATE / gzip 解压（纯 QOT，零外部依赖）
+// ----------------------------------------------------------------------------
+// RFC 1951（DEFLATE）+ RFC 1952（gzip 容器）。不依赖 zlib / libz，
+// Windows / Linux / 直译器 / AOT 同一份实现、同一份口径。
+//
+// 纪律（README §运算符 / §控制流）：
+//   * 位运算写 & | ^^ ~ << >>（^ 是幂运算，不是异或）；
+//   * 无 break / while / else if → 用 stop / loop / eif；
+//   * 字符串不可变 → 解压输出走数字数组，末尾统一 bytes_from_hex 成字节串。
+// ============================================================================
+
+// 不为单个 CRC32 require 整个 crypto_hash：否则 sha256 等 9 个函数会被拉进
+// 每个 gzip 使用者的 AOT 生成单元（实测编译时间显著增加）。这里只内联 CRC32。
+number_t func _gz_crc32(data) {
+    var c = 4294967295;
+    var i = 0;
+    loop (i < str_len(data)) {
+        c = (c ^^ str_byte_at(data, i));
+        var k = 0;
+        loop (k < 8) {
+            if ((c & 1) == 1) {
+                c = ((c >> 1) ^^ 0xedb88320);
+            } else {
+                c = (c >> 1);
+            }
+            c = (c & 4294967295);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return (c ^^ 4294967295);
+}
+
+// ---- 位读取器（DEFLATE 位序：LSB first） ----
+any_t func _gz_reader(data) {
+    var br = dict_new();
+    br["d"] = data;
+    br["at"] = 0;
+    br["bit"] = 0;
+    return br;
+}
+
+number_t func _gz_bit(br) {
+    var b = str_byte_at(br["d"], br["at"]);
+    if (b < 0) {
+        return -1;
+    }
+    var v = (b >> br["bit"]) & 1;
+    br["bit"] = br["bit"] + 1;
+    if (br["bit"] >= 8) {
+        br["bit"] = 0;
+        br["at"] = br["at"] + 1;
+    }
+    return v;
+}
+
+number_t func _gz_bits(br, n) {
+    var v = 0;
+    var i = 0;
+    loop (i < n) {
+        var b = _gz_bit(br);
+        if (b < 0) {
+            return -1;
+        }
+        v = v | (b << i);
+        i = i + 1;
+    }
+    return v;
+}
+
+any_t func _gz_align(br) {
+    if (br["bit"] != 0) {
+        br["at"] = br["at"] + 1;
+        br["bit"] = 0;
+    }
+}
+
+// ---- 工具 ----
+array_t func _gz_zeros(n) {
+    var a = arr_new();
+    var i = 0;
+    loop (i < n) {
+        arr_push(a, 0);
+        i = i + 1;
+    }
+    return a;
+}
+
+string_t func _gz_hex2(v) {
+    var h = "0123456789abcdef";
+    var hi = (v >> 4) & 15;
+    var lo = v & 15;
+    return str_slice(h, hi, hi + 1) + str_slice(h, lo, lo + 1);
+}
+
+any_t func _gz_tostr(out) {
+    var parts = arr_new();
+    var i = 0;
+    loop (i < glen(out)) {
+        arr_push(parts, _gz_hex2(out[i]));
+        i = i + 1;
+    }
+    return bytes_from_hex(arr_join(parts, ""));
+}
+
+// ---- canonical Huffman 表（puff.c 口径） ----
+any_t func _gz_huff(lens, n) {
+    var cnt = _gz_zeros(16);
+    var i = 0;
+    loop (i < n) {
+        var l = lens[i];
+        if (l < 0 || l > 15) {
+            return null;
+        }
+        cnt[l] = cnt[l] + 1;
+        i = i + 1;
+    }
+    // over-subscribed / incomplete 检查：非完整表必须只有 1 个码（dist=1 允许）
+    var left = 1;
+    var l = 1;
+    loop (l <= 15) {
+        left = (left << 1) - cnt[l];
+        if (left < 0) {
+            return null;
+        }
+        l = l + 1;
+    }
+    var offs = _gz_zeros(16);
+    offs[1] = 0;
+    l = 1;
+    loop (l < 15) {
+        offs[l + 1] = offs[l] + cnt[l];   // 注意：offs[1] 不加 cnt[0]（length=0 的符号不占位）
+        l = l + 1;
+    }
+    var syms = _gz_zeros(n);
+    i = 0;
+    loop (i < n) {
+        var ll = lens[i];
+        if (ll > 0) {
+            syms[offs[ll]] = i;
+            offs[ll] = offs[ll] + 1;
+        }
+        i = i + 1;
+    }
+    var h = dict_new();
+    h["cnt"] = cnt;
+    h["syms"] = syms;
+    return h;
+}
+
+number_t func _gz_decode(br, h) {
+    var cnt = h["cnt"];
+    var syms = h["syms"];
+    var code = 0;
+    var first = 0;
+    var index = 0;
+    var len = 1;
+    loop (len <= 15) {
+        var b = _gz_bit(br);
+        if (b < 0) {
+            return -1;
+        }
+        code = code | b;
+        var c = cnt[len];
+        if (code - c < first) {
+            return syms[index + code - first];
+        }
+        index = index + c;
+        first = (first + c) << 1;
+        code = code << 1;
+        len = len + 1;
+    }
+    return -1;
+}
+
+any_t func _gz_fixed() {
+    var ll = arr_new();
+    var i = 0;
+    loop (i < 144) { arr_push(ll, 8); i = i + 1; }
+    loop (i < 256) { arr_push(ll, 9); i = i + 1; }
+    loop (i < 280) { arr_push(ll, 7); i = i + 1; }
+    loop (i < 288) { arr_push(ll, 8); i = i + 1; }
+    var dl = arr_new();
+    i = 0;
+    loop (i < 30) { arr_push(dl, 5); i = i + 1; }
+    var r = dict_new();
+    r["lit"] = _gz_huff(ll, 288);
+    r["dist"] = _gz_huff(dl, 30);
+    return r;
+}
+
+any_t func _gz_dynamic(br) {
+    var hlit = _gz_bits(br, 5) + 257;
+    var hdist = _gz_bits(br, 5) + 1;
+    var hclen = _gz_bits(br, 4) + 4;
+    if (hlit > 288 || hdist > 32) {
+        return null;
+    }
+    var order = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+    var cl = _gz_zeros(19);
+    var i = 0;
+    loop (i < hclen) {
+        cl[order[i]] = _gz_bits(br, 3);
+        i = i + 1;
+    }
+    var ch = _gz_huff(cl, 19);
+    if (ch == null) {
+        return null;
+    }
+    var lens = _gz_zeros(hlit + hdist);
+    var n = 0;
+    var guard = 0;
+    loop (n < hlit + hdist && guard < 20000) {
+        guard = guard + 1;
+        var sym = _gz_decode(br, ch);
+        if (sym < 0 || sym > 18) {
+            return null;
+        }
+        if (sym <= 15) {
+            lens[n] = sym;
+            n = n + 1;
+        } else {
+            var v = 0;
+            var rep = 0;
+            if (sym == 16) {
+                if (n <= 0) {
+                    return null;
+                }
+                v = lens[n - 1];
+                rep = 3 + _gz_bits(br, 2);
+            } eif (sym == 17) {
+                rep = 3 + _gz_bits(br, 3);
+            } else {
+                rep = 11 + _gz_bits(br, 7);
+            }
+            if (n + rep > hlit + hdist) {
+                return null;
+            }
+            var k = 0;
+            loop (k < rep) {
+                lens[n] = v;
+                n = n + 1;
+                k = k + 1;
+            }
+        }
+    }
+    if (n != hlit + hdist) {
+        return null;
+    }
+    var ll = arr_new();
+    i = 0;
+    loop (i < hlit) { arr_push(ll, lens[i]); i = i + 1; }
+    var dl = arr_new();
+    i = 0;
+    loop (i < hdist) { arr_push(dl, lens[hlit + i]); i = i + 1; }
+    var lh = _gz_huff(ll, hlit);
+    var dh = _gz_huff(dl, hdist);
+    if (lh == null || dh == null) {
+        return null;
+    }
+    var r = dict_new();
+    r["lit"] = lh;
+    r["dist"] = dh;
+    return r;
+}
+
+// ---- DEFLATE 流（RFC 1951） ----
+any_t func inflate(data) {
+    var br = _gz_reader(data);
+    var out = arr_new();
+    var lb = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    var le = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+    var db = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    var de = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+    var done = false;
+    var err = false;
+    var guard = 0;
+    loop (done == false && err == false && guard < 2000000) {
+        guard = guard + 1;
+        var last = _gz_bits(br, 1);
+        var typ = _gz_bits(br, 2);
+        if (last < 0 || typ < 0) {
+            err = true;
+        } eif (typ == 0) {
+            // stored：对齐到字节，长度取反校验
+            _gz_align(br);
+            var len = _gz_bits(br, 16);
+            var nlen = _gz_bits(br, 16);
+            if (len < 0 || (len ^^ 65535) != nlen) {
+                err = true;
+            } else {
+                var i = 0;
+                loop (i < len) {
+                    arr_push(out, _gz_bits(br, 8));
+                    i = i + 1;
+                }
+            }
+        } eif (typ == 1 || typ == 2) {
+            var tabs = typ == 1 ? _gz_fixed() : _gz_dynamic(br);
+            if (tabs == null) {
+                err = true;
+            } else {
+                var bdone = false;
+                var g2 = 0;
+                loop (bdone == false && err == false && g2 < 2000000) {
+                    g2 = g2 + 1;
+                    var sym = _gz_decode(br, tabs["lit"]);
+                    if (sym < 0) {
+                        err = true;
+                    } eif (sym < 256) {
+                        arr_push(out, sym);
+                    } eif (sym == 256) {
+                        bdone = true;
+                    } else {
+                        var li = sym - 257;
+                        if (li < 0 || li >= 29) {
+                            err = true;
+                        } else {
+                            var ln = lb[li] + _gz_bits(br, le[li]);
+                            var ds = _gz_decode(br, tabs["dist"]);
+                            if (ds < 0 || ds >= 30) {
+                                err = true;
+                            } else {
+                                var dist = db[ds] + _gz_bits(br, de[ds]);
+                                var sz = glen(out);
+                                if (dist <= 0 || dist > sz) {
+                                    err = true;
+                                } else {
+                                    var st = sz - dist;
+                                    var k = 0;
+                                    loop (k < ln) {
+                                        arr_push(out, out[st + k]);
+                                        k = k + 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            err = true;
+        }
+        if (last == 1) {
+            done = true;
+        }
+    }
+    if (err) {
+        return null;
+    }
+    return _gz_tostr(out);
+}
+
+// ---- gzip 容器（RFC 1952） ----
+// 成功 → 解压后的字节串；失败 → null（坏头/坏块/长度不符）。
+// 尾部 CRC32 与 ISIZE 做完整性校验（ISIZE = 原长 mod 2^32）。
+any_t func gunzip(data) {
+    var n = str_len(data);
+    if (n < 18) {
+        return null;
+    }
+    if (str_byte_at(data, 0) != 31 || str_byte_at(data, 1) != 139 ||
+        str_byte_at(data, 2) != 8) {
+        return null;
+    }
+    var flg = str_byte_at(data, 3);
+    if ((flg & 224) != 0) {
+        return null;   // 保留位必须 0
+    }
+    var at = 10;
+    if ((flg & 4) != 0) {
+        if (at + 2 > n - 8) { return null; }
+        var xlen = str_byte_at(data, at) | (str_byte_at(data, at + 1) << 8);
+        at = at + 2 + xlen;
+    }
+    var scan = arr_new();
+    if ((flg & 8) != 0) {
+        loop (at < n - 8 && str_byte_at(data, at) != 0) {
+            arr_push(scan, str_byte_at(data, at));
+            at = at + 1;
+        }
+        at = at + 1;
+    }
+    if ((flg & 16) != 0) {
+        loop (at < n - 8 && str_byte_at(data, at) != 0) {
+            arr_push(scan, str_byte_at(data, at));
+            at = at + 1;
+        }
+        at = at + 1;
+    }
+    if ((flg & 2) != 0) {
+        at = at + 2;
+    }
+    if (at > n - 8) {
+        return null;
+    }
+    var raw = str_slice(data, at, n - 8);
+    var body = inflate(raw);
+    if (body == null) {
+        return null;
+    }
+    // 尾部：CRC32(LE) + ISIZE(LE)
+    var crc = 0;
+    var isz = 0;
+    var i = 0;
+    loop (i < 4) {
+        crc = crc | (str_byte_at(data, n - 8 + i) << (8 * i));
+        isz = isz | (str_byte_at(data, n - 4 + i) << (8 * i));
+        i = i + 1;
+    }
+    if (_gz_crc32(body) != crc || (str_len(body) & 4294967295) != isz) {
+        return null;
+    }
+    return body;
+}

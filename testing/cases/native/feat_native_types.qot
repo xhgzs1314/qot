@@ -1,0 +1,30 @@
+// qotc-only: 可鉴符（audited native symbol）——静态原生域 + 显式转换边界
+// 覆盖：typed 局部量、checked 整数溢出（安全范围内）、typed 函数签名、
+// 动态 -> typed 显式转换、typed -> 动态输出（边界装箱一次）。
+
+i64 a = 3;
+i64 b = 4;
+i64 c = a + b;
+output(c);
+
+f64 x = 1.5;
+f64 y = 2.25;
+f64 z = x + y;
+output(z);
+
+i64 func fast_add(i64 p, i64 q) {
+    i64 r = p + q;
+    return r;
+}
+
+output(fast_add(10, 20));
+
+var d = 42;
+i64 n = to_i64(d);
+f64 f = to_f64(d);
+output(n);
+output(f);
+
+// 安全扩宽：i32 初值来自显式转换
+i32 w = to_i32(d);
+output(w);

@@ -1,0 +1,57 @@
+{
+ "name": "tls_client",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "openssl s_server -accept 47443 -cert testing/fixtures/tls/server.crt -key testing/fixtures/tls/server.key -www -quiet"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "https",
+   "443",
+   "/a/b?q=1",
+   "https",
+   "Example.COM",
+   "80",
+   "/",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "0",
+   "0",
+   "0",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true",
+   "false",
+   "true",
+   "true",
+   "true",
+   "true",
+   "true"
+  ]
+ },
+ "tags": [
+  "net",
+  "tls",
+  "stdlib",
+  "p1"
+ ],
+ "note": "P1 TLS 客户端端点钉（docs/QOT-HTTPS端点能力-规格与验收.md §7.2）：url_parse(scheme 归一/https 443/白名单/端口越界) + 本地 openssl s_server 正路径（正确 CA+localhost：握手、HTTP 200、subject/cipher/pending）+ 负路径（自签无 CA→null、主机名不匹配→null、IP SAN 成功、拒绝端口→null、verify=false 仅测试） + tls_upgrade（二次升级拒绝）+ std/net https 对自签服务 fail-closed（绝不降级明文）。夹具证书仅测试用（testing/fixtures/tls/），私钥禁止用于生产。本 lane 需要系统 openssl 命令行起服务；缺 openssl 时 setup 起不来 → 用例以确定性失败收场（tls_last_error 可见），不允许静默算通过，门禁侧按 SKIP 登记。"
+}

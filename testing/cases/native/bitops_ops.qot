@@ -1,0 +1,20 @@
+// 【S1-BITOPS】位运算运算符：与内建 bit_* 的差分 + 优先级固定
+// 输出只用字符串（num_to_str_int），保证三引擎逐字相同。
+var a = 0xF0;
+var b = 0x0F;
+
+output("and=" + num_to_str_int(a & b) + "/" + num_to_str_int(bit_and(a, b)));
+output("or=" + num_to_str_int(a | b) + "/" + num_to_str_int(bit_or(a, b)));
+output("xor=" + num_to_str_int(a ^^ 0xFF) + "/" + num_to_str_int(bit_xor(a, 0xFF)));
+output("not=" + num_to_str_int(~0) + "/" + num_to_str_int(bit_not(0)));
+
+// 移位与优先级：`1 << 4`、`0xFF >> 4`、`1 + 2 << 3` = (1+2)<<3 = 24
+output("shl=" + num_to_str_int(1 << 4));
+output("shr=" + num_to_str_int(0xFF >> 4));
+output("prec_add=" + num_to_str_int(1 + 2 << 3));
+
+// 比较比 `&` 结合更紧：0xF0 & (0x0F == 0) = 0
+output("prec_cmp=" + num_to_str_int(0xF0 & 0x0F == 0));
+
+// 幂仍是 `^`（本轮不动）：2^10
+output("pow=" + num_to_str_int(2 ^ 10));

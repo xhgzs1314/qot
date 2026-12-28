@@ -1,0 +1,28 @@
+{
+ "name": "http_keepalive",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "{PY} testing/tools/http_keepalive_srv.py 47305"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "ok",
+   "ok",
+   "1",
+   "3"
+  ]
+ },
+ "tags": [
+  "net",
+  "http",
+  "keepalive",
+  "p1"
+ ],
+ "note": "std/net keep-alive 连接池：请求为 HTTP/1.1 + Connection: keep-alive，响应有 Content-Length 且未声明 Connection: close 时归还池。夹具在同一连接上处理多请求并回报计数 → 连发 3 次必须 connects=1、requests=3。"
+}

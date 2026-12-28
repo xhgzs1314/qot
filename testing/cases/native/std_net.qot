@@ -13,7 +13,7 @@ require "../../../std/net.qot";
 var u = net##url_parse("http://127.0.0.1:47300/a/b?q=1");
 output(dict_get(u, "scheme"));                       // http
 output(dict_get(u, "host"));                         // 127.0.0.1
-output(dict_get(u, "port"));                         // 47300.000000
+output(dict_get(u, "port"));                         // 47300（str_to_num 整数形态保留）
 output(dict_get(u, "path"));                         // /a/b?q=1
 var u2 = net##url_parse("http://example.com");
 output(dict_get(u2, "port"));                        // 80.000000
@@ -41,12 +41,12 @@ loop (ready == false) {
         }
     }
 }
-output(dict_get(r, "status"));                       // 200.000000
+output(dict_get(r, "status"));                       // 200（整数形态）
 output(dict_get(r, "body"));                         // qot-net-ok
 
 // POST（服务器对任何方法回同一响应 —— 方法无关的固定响应）
 var pr = net##http_post("http://127.0.0.1:47300/submit", "k=v&x=1", "text/plain");
-output(dict_get(pr, "status"));                      // 200.000000
+output(dict_get(pr, "status"));                      // 200（整数形态）
 output(dict_get(pr, "body"));                        // qot-net-ok
 
 // ---- 失败面 ----

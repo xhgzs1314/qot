@@ -114,8 +114,8 @@ output(p->label);           // ""       未赋值的字段 = 声明时的默认�
             </table>
 
             <blockquote class="note">
-                <strong>为什么对象不是字典？</strong>字段按声明序固定布局，访问是「类型表偏移查表 + 直接下标」，
-                与数组下标同族（热循环内每字段读约 7ns 量级）。需要动态属性请用字典。
+                <strong>为什么对象不是字典？</strong>字段按声明顺序固定布局，适合表达结构固定的数据；
+                需要动态增减属性请使用字典。
             </blockquote>
 
             <h2>5. 与协议配合：让对象参与运算与迭代</h2>
@@ -158,9 +158,8 @@ output(Robot("R7")->speak());      // R7: ion-hum</code></pre>
             <p>类必须先声明、后使用：<code>Robot</code> 的 <code>init</code> 里用到的 <code>Engine</code> 要在它之前声明。
                 方法体内的调用可以引用后声明的类，但<strong>构造点</strong>不行。</p>
             <blockquote class="warn">
-                <strong>不要用 <code>__</code> 开头的名字。</strong>双下划线前缀是编译器内部保留的（隐藏临时变量、
-                协议绑定脱糖产物、方法接收者改写）。用户自己声明的全局变量若用了这个前缀，在函数体内读取会被编译成局部槽，
-                读到的将是 <code>null</code>。库代码约定用单下划线前缀（如 <code>_m_emit</code>）。
+                <strong>不要用 <code>__</code> 开头的名字。</strong>双下划线前缀是编译器内部保留名，可能与协议方法或内部符号冲突。
+                库代码约定用单下划线前缀（如 <code>_m_emit</code>）。
             </blockquote>
         </div>
 

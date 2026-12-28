@@ -1,0 +1,34 @@
+{
+ "name": "http_chunked",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "{PY} testing/tools/http_chunked_srv.py 47302"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "true",
+   "200",
+   "Hello, chunked world!",
+   "21",
+   "text/plain",
+   "true",
+   "200",
+   "list-ok",
+   "7",
+   "true",
+   "Hello, chunked world!"
+  ]
+ },
+ "tags": [
+  "net",
+  "http",
+  "p1"
+ ],
+ "note": "P1 std/net chunked 解码钉（docs/QOT-HTTPS端点能力-规格与验收.md §7.2）：setup 起 testing/tools/http_chunked_srv.py。夹具恒回 Transfer-Encoding: chunked，且刻意让大小行（\"A\\r\" | \"\\n...\") 与块数据（\"rld\" | \"!...\") 跨 TCP 包，并带 chunk-ext(;note=x)、大写十六进制大小行、trailer 头（X-Sum）。第二条 /list 用头值 token 列表（identity, chunked）验证按 token 判 chunked。同时钉 headers dict 的小写名取值。"
+}

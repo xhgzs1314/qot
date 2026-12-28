@@ -1,0 +1,134 @@
+// ============================================================================
+// qotweb.engine.static_file —— 静态文件中间件
+// ----------------------------------------------------------------------------
+// 只做文件系统读取（file_* / path_* / dir_*），从不碰连接与字节流；
+// 响应体只给路径（Response.file），真正的读取与发送由适配器完成。
+//
+// 安全边界：
+//   * 只服务 GET / HEAD；
+//   * 相对路径禁止 ".."、盘符与反斜杠，越界直接 403；
+//   * 目标是目录时交回链路（通常落到 404）。
+// ============================================================================
+
+// ---- 扩展名 → Content-Type ----
+string_t func mime(path) {
+    var p = "";
+    if (is_null(path) == false) {
+        p = str_lower(strings(path));
+    }
+    var ext = str_lower(path_ext(p));
+    if (ext == ".json") {
+        return "application/json; charset=utf-8";
+    }
+    if (ext == ".txt" || ext == ".log" || ext == ".md") {
+        return "text/plain; charset=utf-8";
+    }
+    if (ext == ".html" || ext == ".htm") {
+        return "text/html; charset=utf-8";
+    }
+    if (ext == ".css") {
+        return "text/css; charset=utf-8";
+    }
+    if (ext == ".js") {
+        return "application/javascript; charset=utf-8";
+    }
+    if (ext == ".svg") {
+        return "image/svg+xml";
+    }
+    if (ext == ".png") {
+        return "image/png";
+    }
+    if (ext == ".jpg" || ext == ".jpeg") {
+        return "image/jpeg";
+    }
+    if (ext == ".gif") {
+        return "image/gif";
+    }
+    if (ext == ".pdf") {
+        return "application/pdf";
+    }
+    if (ext == ".zip") {
+        return "application/zip";
+    }
+    if (ext == ".wasm") {
+        return "application/wasm";
+    }
+    return "application/octet-stream";
+}
+
+// ---- 相对路径净化：非法 → null ----
+any_t func safe_relative(rel) {
+    var r = "";
+    if (is_null(rel) == false) {
+        r = strings(rel);
+    }
+    loop (str_starts_with(r, "/")) {
+        r = str_slice(r, 1, str_len(r));
+    }
+    if (str_empty(r)) {
+        return null;
+    }
+    if (str_contains(r, ":")) {
+        return null;
+    }
+    if (str_contains(r, "\\")) {
+        return null;
+    }
+    var segs = str_split(r, "/");
+    var i = 0;
+    var n = arr_len(segs);
+    loop (i < n) {
+        if (arr_get(segs, i) == "..") {
+            return null;
+        }
+        i += 1;
+    }
+    return r;
+}
+
+// ---- 中间件：prefix 缺省 "/static"；root 为文件根目录 ----
+any_t func mount(root, prefix) {
+    var base = "";
+    if (is_null(root) == false) {
+        base = strings(root);
+    }
+    var pre = "/static";
+    if (is_null(prefix) == false) {
+        var given = str_trim(strings(prefix));
+        if (str_empty(given) == false) {
+            pre = given;
+        }
+    }
+    if (str_ends_with(pre, "/") && str_len(pre) > 1) {
+        pre = str_slice(pre, 0, str_len(pre) - 1);
+    }
+
+    any_t func sf_mw(ctx, next) {
+        var req = dict_get(ctx, "req");
+        if (is_null(req)) {
+            return next();
+        }
+        var verb = strings(dict_get(req, "method"));
+        if (verb != "GET" && verb != "HEAD") {
+            return next();
+        }
+        var path = strings(dict_get(req, "path"));
+        if (str_starts_with(path, pre) == false) {
+            return next();
+        }
+        var rel = str_slice(path, str_len(pre), str_len(path));
+        var safe = safe_relative(rel);
+        if (is_null(safe)) {
+            return forbidden("unsafe static path");
+        }
+        var full = path_join(base, safe);
+        if (file_exists(full) == false) {
+            return next();
+        }
+        if (path_is_file(full) == false) {
+            return next();
+        }
+        return file(200, full, mime(full));
+    }
+    return sf_mw;
+}

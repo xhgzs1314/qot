@@ -1,0 +1,2 @@
+qotweb file response sample.
+QOT backend engine — file bodies stay on disk, adapters stream them.

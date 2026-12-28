@@ -1,0 +1,21 @@
+// R3（旧 defects.md !x 快路径）：逻辑非在真假混合入口不得退化成算术取负。
+number_t func truth(x) {
+    if (!x) { return "F"; }
+    return "T";
+}
+output(truth(true));
+output(truth(false));
+output(truth(0));
+output(truth(1));
+output(truth(0.0));
+output(truth(2.5));
+output(truth(""));
+output(truth("a"));
+output(truth(null));
+output(truth([]));
+output(truth([1]));
+output(!true);
+output(!false);
+output(!"nonempty");
+output(!"");
+output("R3-OK");

@@ -1,0 +1,12 @@
+{
+ "name": "err_default_nontrailing",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "默认参数"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "default-args"],
+ "note": "默认参数之后出现必填参数 → 编译期致命（缺省只在尾部生效）。"
+}

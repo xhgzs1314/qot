@@ -1,0 +1,27 @@
+{
+ "name": "forward_ref",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "forward=24",
+   "mutual=1/0",
+   "modvar=42",
+   "modfwd=15",
+   "init=40"
+  ]
+ },
+ "tags": [
+  "s2",
+  "forward",
+  "declare-before-use",
+  "require",
+  "module"
+ ],
+ "note": "S2 验收钉：顶层函数在整个单元内可见（调用点可先于定义 / 相互递归 / 顶层 var 初始化器里调用后定义的函数）；require 合并单元去掉顶层函数前置（hoist）后，模块函数能读模块顶层 var。载荷模块见 testing/modules/fwd_ref_lib.qot（顶层 var 写在函数之前）。修复前：sema 报「变量 'MOD_BASE' 未定义」警告 + 解释器模块函数读模块 var 直接 [2002]。"
+}

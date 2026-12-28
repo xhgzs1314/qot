@@ -1,0 +1,11 @@
+// qotc-only: try-finally 体内 continue → 编译期致命（同上）
+for (i in 0..4) {
+    try {
+        if (i == 1) {
+            continue;
+        }
+        output(i);
+    } finally {
+        output("fin");
+    }
+}

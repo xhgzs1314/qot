@@ -1,0 +1,5 @@
+var d = dict_new();
+d["x"] = "hello";
+output(type(d["x"]));
+output(d["x"]);
+output(d["x"]);

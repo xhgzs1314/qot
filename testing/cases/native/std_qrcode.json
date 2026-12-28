@@ -1,0 +1,8 @@
+{
+ "name": "std_qrcode",
+ "runs_on": "native",
+ "compile": { "args": [], "expect_ok": true },
+ "expect": { "exit": 0, "stderr_empty": true },
+ "tags": ["stdlib", "qrcode"],
+ "note": "std.qrcode（纯 QOT 的 QR 生成器）差分：字节模式 + GF(256) RS + 版本 1/3/6 + 选版与容量 + 8 掩码 ISO 罚分。HELLO WORLD/M 钉 v1(21×21,dark=232)；QR CODE TEST 42/H 钉 v3(29×29,dark=426,2 块交织)；55×A/H 钉 v6(41×41,dark=870,4 块交织)；300×B/H 超 v10 容量返回 0/null/\"\"/false。矩阵与 Python qrcode 参考库逐点一致，OpenCV 解码回原文；三引擎同果。"
+}

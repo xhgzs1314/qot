@@ -1,0 +1,972 @@
+diff --git a/all.h b/all.h
+--- a/all.h
++++ b/all.h
+@@ -1,12 +1,19 @@
+ #include <assert.h>
+ #include <inttypes.h>
+ #include <limits.h>
++#include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ #define MAKESURE(what, x) typedef char make_sure_##what[(x)?1:-1]
+ #define die(...) die_(__FILE__, __VA_ARGS__)
++
++/* QOT vendor patch (patches/0002-library-mode.patch): library-mode error
++ * capture. qbe_lib_mode is 0 in CLI mode; qbe_compile_mem() sets it to 1 so
++ * die()/err() longjmp back to the library entry point instead of abort()/exit(). */
++extern int qbe_lib_mode;
++void qbe_lib_errv(const char *file, int line, const char *fmt, va_list ap);
+ 
+ typedef unsigned char uchar;
+ typedef unsigned int uint;
+@@ -629,3 +636,6 @@
+ void elf_emitfin(FILE *);
+ void macho_emitfin(FILE *);
+ void pe_emitfin(FILE *);
++
++/* QOT vendor: memory-stream I/O wrappers (fprintf/fputs/fputc/fwrite macros). */
++#include "qbe_io.h"
+diff --git a/main.c b/main.c
+--- a/main.c
++++ b/main.c
+@@ -1,23 +1,10 @@
+-#include "all.h"
++#include "qbe_internal.h"
+ #include "config.h"
+ #include <ctype.h>
+ #include <getopt.h>
+ 
+-Target T;
+-
+-char debug['Z'+1] = {
+-	['P'] = 0, /* parsing */
+-	['M'] = 0, /* memory optimization */
+-	['N'] = 0, /* ssa construction */
+-	['C'] = 0, /* copy elimination */
+-	['G'] = 0, /* gvn/gcm */
+-	['K'] = 0, /* if-conversion */
+-	['A'] = 0, /* abi lowering */
+-	['I'] = 0, /* instruction selection */
+-	['L'] = 0, /* liveness */
+-	['S'] = 0, /* spilling */
+-	['R'] = 0, /* reg. allocation */
+-};
++/* Target T / debug[] live in qbe_lib.c; the pass pipeline is qbe_emit_function()
++ * there so the CLI and the embeddable library share one implementation. */
+ 
+ extern Target T_amd64_sysv;
+ extern Target T_amd64_apple;
+@@ -43,88 +30,30 @@
+ {
+ 	if (dbg)
+ 		return;
+-	emitdat(d, outf);
+-	if (d->type == DEnd) {
+-		fputs("/* end data */\n\n", outf);
+-		freeall();
+-	}
++	qbe_emit_data(d);
+ }
+ 
+ static void
+ func(Fn *fn)
+ {
+-	uint n;
+-
+ 	if (dbg)
+ 		fprintf(stderr, "**** Function %s ****", fn->name);
+ 	if (debug['P']) {
+ 		fprintf(stderr, "\n> After parsing:\n");
+ 		printfn(fn, stderr);
+ 	}
+-	T.abi0(fn);
+-	fillcfg(fn);
+-	filluse(fn);
+-	promote(fn);
+-	filluse(fn);
+-	ssa(fn);
+-	filluse(fn);
+-	ssacheck(fn);
+-	fillalias(fn);
+-	loadopt(fn);
+-	filluse(fn);
+-	fillalias(fn);
+-	coalesce(fn);
+-	filluse(fn);
+-	filldom(fn);
+-	ssacheck(fn);
+-	gvn(fn);
+-	fillcfg(fn);
+-	simplcfg(fn);
+-	filluse(fn);
+-	filldom(fn);
+-	gcm(fn);
+-	filluse(fn);
+-	ssacheck(fn);
+-	if (T.cansel) {
+-		ifconvert(fn);
+-		fillcfg(fn);
+-		filluse(fn);
+-		filldom(fn);
+-		ssacheck(fn);
++	if (!dbg)
++		qbe_emit_function(fn);
++	else {
++		fprintf(stderr, "\n");
++		freeall();
+ 	}
+-	T.abi1(fn);
+-	simpl(fn);
+-	fillcfg(fn);
+-	filluse(fn);
+-	T.isel(fn);
+-	fillcfg(fn);
+-	filllive(fn);
+-	fillloop(fn);
+-	fillcost(fn);
+-	spill(fn);
+-	rega(fn);
+-	fillcfg(fn);
+-	simpljmp(fn);
+-	fillcfg(fn);
+-	assert(fn->rpo[0] == fn->start);
+-	for (n=0;; n++)
+-		if (n == fn->nblk-1) {
+-			fn->rpo[n]->link = 0;
+-			break;
+-		} else
+-			fn->rpo[n]->link = fn->rpo[n+1];
+-	if (!dbg) {
+-		T.emitfn(fn, outf);
+-		fprintf(outf, "/* end function %s */\n\n", fn->name);
+-	} else
+-		fprintf(stderr, "\n");
+-	freeall();
+ }
+ 
+ static void
+ dbgfile(char *fn)
+ {
+-	emitdbgfile(fn, outf);
++	qbe_emit_dbgfile(fn);
+ }
+ 
+ int
+@@ -189,6 +118,7 @@
+ 			exit(c != 'h');
+ 		}
+ 
++	qbe_set_output(outf);
+ 	do {
+ 		f = av[optind];
+ 		if (!f || strcmp(f, "-") == 0) {
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -6,7 +6,7 @@
+ 
+ COMMOBJ  = main.o util.o parse.o abi.o cfg.o mem.o ssa.o alias.o load.o \
+            copy.o fold.o gvn.o gcm.o simpl.o ifopt.o live.o spill.o rega.o \
+-           emit.o
++           emit.o qbe_lib.o qbe_memio.o
+ AMD64OBJ = amd64/targ.o amd64/sysv.o amd64/isel.o amd64/emit.o amd64/winabi.o
+ ARM64OBJ = arm64/targ.o arm64/abi.o arm64/isel.o arm64/emit.o
+ RV64OBJ  = rv64/targ.o rv64/abi.o rv64/isel.o rv64/emit.o
+@@ -23,7 +23,7 @@
+ .c.o:
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 
+-$(OBJ): all.h ops.h
++$(OBJ): all.h ops.h qbe_io.h
+ $(AMD64OBJ): amd64/all.h
+ $(ARM64OBJ): arm64/all.h
+ $(RV64OBJ): rv64/all.h
+diff --git a/parse.c b/parse.c
+--- a/parse.c
++++ b/parse.c
+@@ -179,6 +179,11 @@
+ 	va_list ap;
+ 
+ 	va_start(ap, s);
++	if (qbe_lib_mode) {
++		qbe_lib_errv(inpath, lnum, s, ap);
++		va_end(ap);
++		exit(1); /* not reached: qbe_lib_errv longjmps */
++	}
+ 	fprintf(stderr, "qbe:%s:%d: ", inpath, lnum);
+ 	vfprintf(stderr, s, ap);
+ 	fprintf(stderr, "\n");
+@@ -215,18 +220,18 @@
+ 	int c, m;
+ 
+ 	n = 0;
+-	c = fgetc(inf);
++	c = qbe_fgetc(inf);
+ 	m = (c == '-');
+ 	if (m) {
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 		if (!isdigit(c))
+ 			err("integer expected");
+ 	}
+ 	do {
+ 		n = 10*n + (c - '0');
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 	} while (isdigit(c));
+-	ungetc(c, inf);
++	qbe_ungetc(c, inf);
+ 	if (m)
+ 		n = 1 + ~n;
+ 	return *(int64_t *)&n;
+@@ -239,7 +244,7 @@
+ 	int t;
+ 
+ 	do
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 	while (isblank(c));
+ 	t = Txxx;
+ 	tokval.chr = c;
+@@ -261,32 +266,32 @@
+ 	case '+':
+ 		return Tplus;
+ 	case 's':
+-		if (fscanf(inf, "_%f", &tokval.flts) != 1)
++		if (qbe_fscanf_float(inf, 0, &tokval.flts) != 1)
+ 			break;
+ 		return Tflts;
+ 	case 'd':
+-		if (fscanf(inf, "_%lf", &tokval.fltd) != 1)
++		if (qbe_fscanf_float(inf, 1, &tokval.fltd) != 1)
+ 			break;
+ 		return Tfltd;
+ 	case '%':
+ 		t = Ttmp;
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 		goto Alpha;
+ 	case '@':
+ 		t = Tlbl;
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 		goto Alpha;
+ 	case '$':
+ 		t = Tglo;
+-		if ((c = fgetc(inf)) == '"')
++		if ((c = qbe_fgetc(inf)) == '"')
+ 			goto Quoted;
+ 		goto Alpha;
+ 	case ':':
+ 		t = Ttyp;
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 		goto Alpha;
+ 	case '#':
+-		while ((c=fgetc(inf)) != '\n' && c != EOF)
++		while ((c=qbe_fgetc(inf)) != '\n' && c != EOF)
+ 			;
+ 		/* fall through */
+ 	case '\n':
+@@ -294,7 +299,7 @@
+ 		return Tnl;
+ 	}
+ 	if (isdigit(c) || c == '-') {
+-		ungetc(c, inf);
++		qbe_ungetc(c, inf);
+ 		tokval.num = getint();
+ 		return Tint;
+ 	}
+@@ -304,7 +309,7 @@
+ 		tokval.str[0] = c;
+ 		esc = 0;
+ 		for (i=1;; i++) {
+-			c = fgetc(inf);
++			c = qbe_fgetc(inf);
+ 			if (c == EOF)
+ 				err("unterminated string");
+ 			vgrow(&tokval.str, i+2);
+@@ -323,10 +328,10 @@
+ 	do {
+ 		vgrow(&tokval.str, i+2);
+ 		tokval.str[i++] = c;
+-		c = fgetc(inf);
++		c = qbe_fgetc(inf);
+ 	} while (isalpha(c) || c == '$' || c == '.' || c == '_' || isdigit(c));
+ 	tokval.str[i] = 0;
+-	ungetc(c, inf);
++	qbe_ungetc(c, inf);
+ 	if (t != Txxx) {
+ 		return t;
+ 	}
+diff --git a/util.c b/util.c
+--- a/util.c
++++ b/util.c
+@@ -54,6 +54,13 @@
+ {
+ 	va_list ap;
+ 
++	if (qbe_lib_mode) {
++		va_start(ap, s);
++		qbe_lib_errv(file, 0, s, ap);
++		va_end(ap);
++		/* qbe_lib_errv never returns in library mode */
++		abort();
++	}
+ 	fprintf(stderr, "%s: dying: ", file);
+ 	va_start(ap, s);
+ 	vfprintf(stderr, s, ap);
+diff --git a/qbe_lib.h b/qbe_lib.h
+--- a/qbe_lib.h
++++ b/qbe_lib.h
+@@ -0,0 +1,38 @@
++/*
++ * QBE 1.3 embeddable library API (QOT vendor patch).
++ *
++ * 与 CLI 共用同一条编译流水线（qbe_lib.c 中的 qbe_emit_function），
++ * 输入为内存中的 QBE IL 文本，输出为目标汇编文本。
++ * 失败路径不调用 exit()/abort()：err()/die() 经 qbe_lib_errv() longjmp 回入口。
++ */
++#ifndef QBE_LIB_H
++#define QBE_LIB_H
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * Compile QBE IL source `src` (`len` bytes) for `target`
++ * (e.g. "amd64_win", "amd64_sysv", "amd64_apple", "arm64", "arm64_apple",
++ * "rv64"). On success returns 0; *out_asm receives a malloc'ed NUL-terminated
++ * assembly string (release with qbe_free) and *out_len its byte length.
++ * On failure returns non-zero and writes a diagnostic into errbuf (if non-null).
++ * Single-threaded; do not call concurrently.
++ */
++int qbe_compile_mem(const char *src, size_t len, const char *target,
++                    char **out_asm, size_t *out_len,
++                    char *errbuf, size_t errcap);
++
++void qbe_free(void *p);
++
++/* Last diagnostic produced by a failed qbe_compile_mem (or ""). */
++const char *qbe_last_error(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/qbe_lib.c b/qbe_lib.c
+--- a/qbe_lib.c
++++ b/qbe_lib.c
+@@ -0,0 +1,260 @@
++/*
++ * QBE 1.3 embeddable library API + shared pipeline (QOT vendor patch).
++ *
++ * 这里持有原本在 main.c 里的 `Target T`、`debug[]` 与整条函数流水线
++ * （qbe_emit_function），使 CLI 与库模式共用同一份 pass 序列（单一真相源）。
++ * 库模式通过 setjmp/longjmp 把 err()/die() 的诊断转成返回值，不退出进程。
++ */
++#include <setjmp.h>
++#include <stdarg.h>
++
++#include "qbe_internal.h"
++#include "qbe_lib.h"
++
++Target T;
++char debug['Z'+1] = {
++	['P'] = 0, /* parsing */
++	['M'] = 0, /* memory optimization */
++	['N'] = 0, /* ssa construction */
++	['C'] = 0, /* copy elimination */
++	['G'] = 0, /* gvn/gcm */
++	['K'] = 0, /* if-conversion */
++	['A'] = 0, /* abi lowering */
++	['I'] = 0, /* instruction selection */
++	['L'] = 0, /* liveness */
++	['S'] = 0, /* spilling */
++	['R'] = 0, /* reg. allocation */
++};
++
++extern Target T_amd64_sysv;
++extern Target T_amd64_apple;
++extern Target T_amd64_win;
++extern Target T_arm64;
++extern Target T_arm64_apple;
++extern Target T_rv64;
++
++static FILE *lib_out;
++static int lib_have_jmp;
++static jmp_buf lib_jmp;
++static char lib_err[1024];
++
++int qbe_lib_mode;
++
++void
++qbe_set_output(FILE *f)
++{
++	lib_out = f;
++}
++
++void
++qbe_emit_data(Dat *d)
++{
++	emitdat(d, lib_out);
++	if (d->type == DEnd) {
++		fputs("/* end data */\n\n", lib_out);
++		freeall();
++	}
++}
++
++void
++qbe_emit_dbgfile(char *fn)
++{
++	emitdbgfile(fn, lib_out);
++}
++
++void
++qbe_emit_function(Fn *fn)
++{
++	uint n;
++
++	T.abi0(fn);
++	fillcfg(fn);
++	filluse(fn);
++	promote(fn);
++	filluse(fn);
++	ssa(fn);
++	filluse(fn);
++	ssacheck(fn);
++	fillalias(fn);
++	loadopt(fn);
++	filluse(fn);
++	fillalias(fn);
++	coalesce(fn);
++	filluse(fn);
++	filldom(fn);
++	ssacheck(fn);
++	gvn(fn);
++	fillcfg(fn);
++	simplcfg(fn);
++	filluse(fn);
++	filldom(fn);
++	gcm(fn);
++	filluse(fn);
++	ssacheck(fn);
++	if (T.cansel) {
++		ifconvert(fn);
++		fillcfg(fn);
++		filluse(fn);
++		filldom(fn);
++		ssacheck(fn);
++	}
++	T.abi1(fn);
++	simpl(fn);
++	fillcfg(fn);
++	filluse(fn);
++	T.isel(fn);
++	fillcfg(fn);
++	filllive(fn);
++	fillloop(fn);
++	fillcost(fn);
++	spill(fn);
++	rega(fn);
++	fillcfg(fn);
++	simpljmp(fn);
++	fillcfg(fn);
++	assert(fn->rpo[0] == fn->start);
++	for (n=0;; n++)
++		if (n == fn->nblk-1) {
++			fn->rpo[n]->link = 0;
++			break;
++		} else
++			fn->rpo[n]->link = fn->rpo[n+1];
++	T.emitfn(fn, lib_out);
++	fprintf(lib_out, "/* end function %s */\n\n", fn->name);
++	freeall();
++}
++
++void
++qbe_lib_errv(const char *file, int line, const char *fmt, va_list ap)
++{
++	char msg[900];
++
++	vsnprintf(msg, sizeof msg, fmt, ap);
++	if (line > 0)
++		snprintf(lib_err, sizeof lib_err, "qbe:%s:%d: %s",
++			 file ? file : "?", line, msg);
++	else
++		snprintf(lib_err, sizeof lib_err, "qbe:%s: %s",
++			 file ? file : "?", msg);
++	if (qbe_lib_mode && lib_have_jmp)
++		longjmp(lib_jmp, 1);
++	fprintf(stderr, "%s\n", lib_err);
++	abort();
++}
++
++const char *
++qbe_last_error(void)
++{
++	return lib_err;
++}
++
++void
++qbe_free(void *p)
++{
++	free(p);
++}
++
++static Target *
++find_target(const char *name)
++{
++	static Target *tlist[] = {
++		&T_amd64_sysv,
++		&T_amd64_apple,
++		&T_amd64_win,
++		&T_arm64,
++		&T_arm64_apple,
++		&T_rv64,
++		0,
++	};
++	Target **t;
++
++	for (t=tlist; *t; t++)
++		if (strcmp(name, (*t)->name) == 0)
++			return *t;
++	return 0;
++}
++
++static int
++compile_fail(char *errbuf, size_t errcap, int code)
++{
++	if (errbuf && errcap)
++		snprintf(errbuf, errcap, "%s", lib_err);
++	return code;
++}
++
++int
++qbe_compile_mem(const char *src, size_t len, const char *target,
++                char **out_asm, size_t *out_len,
++                char *errbuf, size_t errcap)
++{
++	Target *tg;
++	FILE *mem;
++	FILE *saved_out;
++	int rc;
++
++	if (out_asm)
++		*out_asm = 0;
++	if (out_len)
++		*out_len = 0;
++	if (errbuf && errcap)
++		errbuf[0] = 0;
++	lib_err[0] = 0;
++
++	if (!src || !target) {
++		snprintf(lib_err, sizeof lib_err, "qbe: invalid argument");
++		return compile_fail(errbuf, errcap, 1);
++	}
++	tg = find_target(target);
++	if (!tg) {
++		snprintf(lib_err, sizeof lib_err, "qbe: unknown target '%s'", target);
++		return compile_fail(errbuf, errcap, 1);
++	}
++	/* In-memory streams only: no temporary files. */
++	mem = qbe_memfile();
++	qbe_mem_in_set(src, len);
++	qbe_mem_out_reset();
++
++	saved_out = lib_out;
++	lib_out = mem;
++	T = *tg;
++	qbe_lib_mode = 1;
++	lib_have_jmp = 1;
++	rc = setjmp(lib_jmp);
++	if (rc == 0) {
++		parse(mem, "<memory>", qbe_emit_dbgfile, qbe_emit_data,
++		      qbe_emit_function);
++		T.emitfin(mem);
++	}
++	/* restore library state (also on the longjmp error path) */
++	lib_have_jmp = 0;
++	qbe_lib_mode = 0;
++	lib_out = saved_out;
++	qbe_mem_in_clear();
++
++	if (rc != 0) {
++		/* longjmp came from die()/err(); free arena state for recovery */
++		freeall();
++		qbe_mem_out_reset();
++		return compile_fail(errbuf, errcap, 1);
++	} else {
++		size_t n = 0;
++		const char *data = qbe_mem_out_data(&n);
++		char *asmtext = malloc(n + 1);
++		if (!asmtext) {
++			qbe_mem_out_reset();
++			snprintf(lib_err, sizeof lib_err, "qbe: out of memory copying output");
++			return compile_fail(errbuf, errcap, 2);
++		}
++		if (n)
++			memcpy(asmtext, data, n);
++		asmtext[n] = 0;
++		qbe_mem_out_reset();
++		if (out_asm)
++			*out_asm = asmtext;
++		else
++			free(asmtext);
++		if (out_len)
++			*out_len = n;
++		return 0;
++	}
++}
+diff --git a/qbe_internal.h b/qbe_internal.h
+--- a/qbe_internal.h
++++ b/qbe_internal.h
+@@ -0,0 +1,16 @@
++/*
++ * QOT vendor patch: internal pipeline entry points shared between the QBE
++ * CLI (main.c) and the embeddable library API (qbe_lib.c).
++ */
++#ifndef QBE_INTERNAL_H
++#define QBE_INTERNAL_H
++
++#include <stdio.h>
++#include "all.h"
++
++void qbe_set_output(FILE *f);
++void qbe_emit_function(Fn *fn);
++void qbe_emit_data(Dat *d);
++void qbe_emit_dbgfile(char *fn);
++
++#endif
+diff --git a/qbe_io.h b/qbe_io.h
+--- a/qbe_io.h
++++ b/qbe_io.h
+@@ -0,0 +1,37 @@
++/*
++ * QOT vendor: I/O wrapper interface used by all QBE translation units.
++ *
++ * Library mode supplies memory streams instead of temporary files.  The
++ * upstream emit/parse code keeps its FILE* signatures; every stdio call that
++ * produces output (or reads IL) is routed through these wrappers via macros.
++ * When no memory stream is active (CLI mode) each wrapper forwards to libc.
++ */
++#ifndef QBE_IO_H
++#define QBE_IO_H
++
++#include <stdio.h>
++#include <stddef.h>
++
++FILE *qbe_memfile(void);
++int qbe_mem_in_active(void);
++void qbe_mem_in_set(const char *src, size_t len);
++void qbe_mem_in_clear(void);
++void qbe_mem_out_reset(void);
++const char *qbe_mem_out_data(size_t *len);
++
++int qbe_fgetc(FILE *f);
++int qbe_ungetc(int c, FILE *f);
++/* `%f` / `%lf` after the leading '_' of s_1.5 / d_1.5 (matches scanf). */
++int qbe_fscanf_float(FILE *f, int is_double, void *out);
++
++int qbe_fprintf(FILE *f, const char *fmt, ...);
++int qbe_fputs(const char *s, FILE *f);
++int qbe_fputc(int c, FILE *f);
++size_t qbe_fwrite(const void *p, size_t sz, size_t n, FILE *f);
++
++#define fprintf qbe_fprintf
++#define fputs qbe_fputs
++#define fputc qbe_fputc
++#define fwrite qbe_fwrite
++
++#endif
+diff --git a/qbe_memio.c b/qbe_memio.c
+--- a/qbe_memio.c
++++ b/qbe_memio.c
+@@ -0,0 +1,281 @@
++/*
++ * QOT vendor: in-memory input/output streams for the embeddable QBE library.
++ *
++ * qbe_lib.c supplies the compiled IL as a memory buffer and receives the
++ * generated assembly as a malloc'ed memory buffer -- no temp files.
++ * The FILE* signatures of the upstream QBE sources are kept intact: a single
++ * sentinel pointer (qbe_memfile()) selects the memory stream, every other
++ * FILE* passes through to libc unchanged.
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdarg.h>
++#include <errno.h>
++
++#include "qbe_io.h"
++
++/* Strip the wrapper macros for the implementations below. */
++#undef fprintf
++#undef fputs
++#undef fputc
++#undef fwrite
++
++static char qbe_mem_tag;
++
++FILE *
++qbe_memfile(void)
++{
++	return (FILE *)&qbe_mem_tag;
++}
++
++/* ---------------------------------------------------------------- input */
++static const char *in_buf;
++static size_t in_len;
++static size_t in_pos;
++static int in_push[16];
++static int in_npush;
++static int in_active;
++
++int qbe_mem_in_active(void) { return in_active; }
++
++void
++qbe_mem_in_set(const char *src, size_t len)
++{
++	in_buf = src;
++	in_len = src ? len : 0;
++	in_pos = 0;
++	in_npush = 0;
++	in_active = 1;
++}
++
++void
++qbe_mem_in_clear(void)
++{
++	in_buf = 0;
++	in_len = 0;
++	in_pos = 0;
++	in_npush = 0;
++	in_active = 0;
++}
++
++static int
++mem_getc(void)
++{
++	if (in_npush > 0)
++		return in_push[--in_npush];
++	if (!in_buf || in_pos >= in_len)
++		return EOF;
++	return (unsigned char)in_buf[in_pos++];
++}
++
++static void
++mem_ungetc(int c)
++{
++	if (c == EOF)
++		return;
++	if (in_npush < (int)(sizeof in_push / sizeof in_push[0]))
++		in_push[in_npush++] = c;
++}
++
++int
++qbe_fgetc(FILE *f)
++{
++	if (f == qbe_memfile())
++		return mem_getc();
++	return fgetc(f);
++}
++
++int
++qbe_ungetc(int c, FILE *f)
++{
++	if (f == qbe_memfile()) {
++		mem_ungetc(c);
++		return c;
++	}
++	return ungetc(c, f);
++}
++
++/* Parse `_%f` / `_%lf`: the '_' was already consumed by the lexer. */
++int
++qbe_fscanf_float(FILE *f, int is_double, void *out)
++{
++	char buf[96];
++	size_t n = 0;
++	char *end = 0;
++
++	if (f != qbe_memfile())
++		return fscanf(f, is_double ? "_%lf" : "_%f", out);
++	{
++		int c0 = mem_getc();
++		if (c0 != '_') {
++			mem_ungetc(c0);
++			return 0;
++		}
++	}
++	/*
++	 * strtod/strtof accept the same token grammar as scanf's %f / %lf for
++	 * the forms QBE emits (decimal, exponent).  Copy the maximal candidate
++	 * into a small buffer and parse it; push back any lookahead chars the
++	 * numeric parser did not consume.
++	 */
++	for (;;) {
++		int c = mem_getc();
++		if (c == EOF)
++			break;
++		if ((c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-'
++		    || c == 'e' || c == 'E') {
++			if (n + 1 < sizeof buf) {
++				buf[n++] = (char)c;
++				continue;
++			}
++		}
++		mem_ungetc(c);
++		break;
++	}
++	if (n == 0)
++		return 0;
++	buf[n] = 0;
++	errno = 0;
++	if (is_double) {
++		double v = strtod(buf, &end);
++		if (end == buf)
++			return 0;
++		*(double *)out = v;
++	} else {
++		float v = strtof(buf, &end);
++		if (end == buf)
++			return 0;
++		*(float *)out = v;
++	}
++	if (end) {
++		size_t consumed = (size_t)(end - buf);
++		for (size_t k = n; k > consumed; k--)
++			mem_ungetc((unsigned char)buf[k - 1]);
++	}
++	return 1;
++}
++
++/* ---------------------------------------------------------------- output */
++static char *out_buf;
++static size_t out_len;
++static size_t out_cap;
++
++void
++qbe_mem_out_reset(void)
++{
++	free(out_buf);
++	out_buf = 0;
++	out_len = 0;
++	out_cap = 0;
++}
++
++const char *
++qbe_mem_out_data(size_t *len)
++{
++	if (len)
++		*len = out_len;
++	return out_buf ? out_buf : "";
++}
++
++static int
++mem_reserve(size_t extra)
++{
++	if (out_len + extra + 1 <= out_cap)
++		return 1;
++	size_t ncap = out_cap ? out_cap * 2 : 4096;
++	while (ncap < out_len + extra + 1)
++		ncap *= 2;
++	char *nb = realloc(out_buf, ncap);
++	if (!nb)
++		return 0;
++	out_buf = nb;
++	out_cap = ncap;
++	return 1;
++}
++
++static int
++mem_append(const char *s, size_t n)
++{
++	if (!mem_reserve(n))
++		return 0;
++	memcpy(out_buf + out_len, s, n);
++	out_len += n;
++	out_buf[out_len] = 0;
++	return 1;
++}
++
++static int
++is_mem_out(FILE *f)
++{
++	return f == qbe_memfile();
++}
++
++int
++qbe_fprintf(FILE *f, const char *fmt, ...)
++{
++	va_list ap, ap2;
++	int n;
++
++	if (!is_mem_out(f)) {
++		va_start(ap, fmt);
++		n = vfprintf(f, fmt, ap);
++		va_end(ap);
++		return n;
++	}
++	va_start(ap, fmt);
++	va_copy(ap2, ap);
++	n = vsnprintf(0, 0, fmt, ap);
++	va_end(ap);
++	if (n < 0) {
++		va_end(ap2);
++		return n;
++	}
++	char sbuf[256];
++	char *tmp = sbuf;
++	if ((size_t)n + 1 > sizeof sbuf) {
++		tmp = malloc((size_t)n + 1);
++		if (!tmp) {
++			va_end(ap2);
++			return -1;
++		}
++	}
++	vsnprintf(tmp, (size_t)n + 1, fmt, ap2);
++	va_end(ap2);
++	if (!mem_append(tmp, (size_t)n))
++		n = -1;
++	if (tmp != sbuf)
++		free(tmp);
++	return n;
++}
++
++int
++qbe_fputs(const char *s, FILE *f)
++{
++	if (!is_mem_out(f))
++		return fputs(s, f);
++	size_t n = strlen(s);
++	return mem_append(s, n) ? 0 : -1;
++}
++
++int
++qbe_fputc(int c, FILE *f)
++{
++	if (!is_mem_out(f))
++		return fputc(c, f);
++	char ch = (char)c;
++	return mem_append(&ch, 1) ? (unsigned char)ch : EOF;
++}
++
++size_t
++qbe_fwrite(const void *p, size_t sz, size_t n, FILE *f)
++{
++	if (!is_mem_out(f))
++		return fwrite(p, sz, n, f);
++	if (sz == 0 || n == 0)
++		return 0;
++	size_t total = sz * n;
++	if (!mem_append((const char *)p, total))
++		return 0;
++	return n;
++}

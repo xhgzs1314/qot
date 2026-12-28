@@ -6,7 +6,7 @@
   "expect_ok": true
  },
  "setup": [
-  "python testing/tools/echo_http_srv.py 47300"
+  "{PY} testing/tools/echo_http_srv.py 47300"
  ],
  "expect": {
   "exit": 0,

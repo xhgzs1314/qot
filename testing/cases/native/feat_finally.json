@@ -1,0 +1,8 @@
+{
+ "name": "feat_finally",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "finally", "try"],
+ "note": "finally：三路径（正常/catch/未捕获传播）+ try 内 return + finally 的 return/throw 覆盖 + 嵌套 + 循环。"
+}

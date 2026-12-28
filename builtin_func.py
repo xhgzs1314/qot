@@ -6,12 +6,27 @@ import subprocess
 import sys
 import time
 import http.client
-import turtle
 import json
 import types
 from urllib.parse import urlparse, urlencode
-import tkinter as tk
-from tkinter import messagebox
+# 窗口族内建依赖 Tk / turtle：Linux 无头环境常缺（服务端/CI），
+# 故为可选导入 —— 只有真正调用 window_* 时才报明确错误。
+try:
+    import turtle
+    import tkinter as tk
+    from tkinter import messagebox
+except ImportError:
+    turtle = None
+    tk = None
+    messagebox = None
+
+
+def _require_tk(what):
+    if tk is None:
+        raise RuntimeError(
+            '%s 需要 Tk 图形库，当前环境未安装（Linux 请装 python3-tk，或无头环境改用非窗口内建）'
+            % what)
+
 from server import PHPLocalServer
 from shellcode import ShellcodeLoader
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
@@ -633,6 +648,7 @@ class BuiltFunc:
                 raise ValueError("http_send()第一个参数不能为空")
             return http_naviat_request(*args)
         def window_tk_window_start(*args):
+            _require_tk('window_start()')
             return tk.Tk()
         def window_tk_window_title(*args):
             if not args:
@@ -751,6 +767,7 @@ class BuiltFunc:
                 raise ValueError("window_msg_info()第一个参数不能为空")
             if(args[1] == None or args[1] == ''):
                 raise ValueError("window_msg_info()第二个参数不能为空")
+            _require_tk('window_msg_info()')
             messagebox.showinfo(args[0], args[1])
         def window_compement_config(*args):
             if not args:

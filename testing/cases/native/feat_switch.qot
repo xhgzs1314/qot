@@ -1,0 +1,87 @@
+// qotc-only: QOT 语言特性补齐（switch）——Python 前端已退场，本用例只对 qotc 生效
+// switch = 纯前端语法糖（选择子求值一次 → if/eif/else 相等链）。
+// 语义定价：
+//   * 选择子**只求值一次**（副作用只发生一次）；
+//   * **无贯穿**（QOT 没有 break，stop 是循环专用）：每个 case 独立成组；
+//   * `case A, B:` 与「连写的空 case」= 同一体的多标签；
+//   * default 至多一个、位置任意（语义上是 else）；
+//   * 字面量重复标签 → 编译期致命（负例见 syntax/err_switch_dup_case）。
+var hits = 0;
+
+number_t func bump() {
+    hits += 1;
+    return 2;
+}
+
+string_t func tag(n) {
+    switch (n) {
+        case 1:
+            return "one";
+        case 2, 3:
+            return "two-or-three";
+        case 4:
+        case 5:
+            return "four-or-five";
+        default:
+            return "other";
+    }
+}
+
+output(tag(1));
+output(tag(2));
+output(tag(3));
+output(tag(4));
+output(tag(5));
+output(tag(9));
+
+// 选择子一次求值 + 命中组只执行自己的体
+switch (bump()) {
+    case 1:
+        output("one");
+    case 2:
+        output("hit-2");
+        output("sel-once:" + str(hits));
+    case 3:
+        output("three");
+    default:
+        output("none");
+}
+
+// default 在中间：不匹配任何 case 时才走 default
+switch (5) {
+    case 1:
+        output("a");
+    default:
+        output("mid-default");
+    case 5:
+        output("five");
+}
+
+// 没有 default 且不匹配 → 什么都不执行
+switch (7) {
+    case 1:
+        output("never");
+}
+
+// 字符串标签 + 括号标签 + 嵌套 switch
+string_t func pick2(s) {
+    var out = "";
+    switch (s) {
+        case "x":
+            switch (1) {
+                case 1:
+                    out = "x-1";
+                default:
+                    out = "x-other";
+            }
+        case ("y" == "y") ? "yes" : "no":
+            out = "y-yes";
+        default:
+            out = "s-other";
+    }
+    return out;
+}
+output(pick2("x"));
+output(pick2("yes"));
+output(pick2("z"));
+output("end");

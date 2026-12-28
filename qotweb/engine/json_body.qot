@@ -1,0 +1,135 @@
+// ============================================================================
+// qotweb.engine.json_body —— query / form / JSON 请求体解析
+// ----------------------------------------------------------------------------
+// 只读 Request dict，不写任何全局状态：
+//   query  → 原始查询串（无 "?" 时 ""）
+//   body   → 已由适配器按 Content-Length 收齐的请求体
+//   headers→ 键统一小写（适配器契约）
+//
+// 约定：
+//   * "+" 按 application/x-www-form-urlencoded 语义解码为空格；
+//   * "%XX" 用内建 url_decode；坏转义按字面保留（内建既定行为）；
+//   * 同名键后者覆盖前者；
+//   * 无 content-type 但 body 非空时按表单解析（开发期宽容，README 已写明）。
+// ============================================================================
+
+// ---- 表单/查询串组件解码：先 "+"→空格，再百分号解码 ----
+string_t func decode(s) {
+    if (is_null(s)) {
+        return "";
+    }
+    var t = s;
+    if (type_is(t, "string") == false) {
+        t = strings(t);
+    }
+    t = str_replace(t, "+", " ");
+    return url_decode(t);
+}
+
+// ---- "a=1&b=2" → dict ----
+any_t func parse_pairs(raw) {
+    var out = dict_new();
+    if (is_null(raw)) {
+        return out;
+    }
+    var text_in = raw;
+    if (type_is(text_in, "string") == false) {
+        text_in = strings(text_in);
+    }
+    if (str_empty(text_in)) {
+        return out;
+    }
+    var pieces = str_split(text_in, "&");
+    var i = 0;
+    var n = arr_len(pieces);
+    loop (i < n) {
+        var piece = arr_get(pieces, i);
+        if (str_empty(piece) == false) {
+            var eq = str_find(piece, "=", 0);
+            var key = piece;
+            var value = "";
+            if (eq >= 0) {
+                key = str_slice(piece, 0, eq);
+                value = str_slice(piece, eq + 1, str_len(piece));
+            }
+            dict_set(out, decode(key), decode(value));
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ---- 请求的 content-type（小写；缺失 ""）----
+string_t func content_type(req) {
+    if (is_null(req)) {
+        return "";
+    }
+    var headers = dict_get(req, "headers");
+    if (is_null(headers)) {
+        return "";
+    }
+    var ct = dict_get(headers, "content-type");
+    if (is_null(ct)) {
+        return "";
+    }
+    return str_lower(strings(ct));
+}
+
+// ---- query 串 → dict ----
+any_t func parse_query(req) {
+    if (is_null(req)) {
+        return dict_new();
+    }
+    return parse_pairs(dict_get(req, "query"));
+}
+
+// ---- 请求体 → form dict ----
+any_t func parse_form(req) {
+    if (is_null(req)) {
+        return dict_new();
+    }
+    var body = dict_get(req, "body");
+    if (is_null(body)) {
+        return dict_new();
+    }
+    var body_text = strings(body);
+    if (str_empty(body_text)) {
+        return dict_new();
+    }
+    var ct = content_type(req);
+    if (str_empty(ct) || str_contains(ct, "x-www-form-urlencoded")) {
+        return parse_pairs(body_text);
+    }
+    return dict_new();
+}
+
+// ---- 请求体 → JSON 值；非 JSON 请求或非法 JSON 得 null ----
+// 非法 JSON 会置 req["json_error"] = true，业务层可据此回 400。
+any_t func parse_json(req) {
+    if (is_null(req)) {
+        return null;
+    }
+    var body = dict_get(req, "body");
+    if (is_null(body)) {
+        return null;
+    }
+    var text_in = strings(body);
+    if (str_empty(text_in)) {
+        return null;
+    }
+    var ct = content_type(req);
+    if (str_contains(ct, "json") == false) {
+        return null;
+    }
+    var value = null;
+    try {
+        value = json_decode(text_in);
+    } catch (e) {
+        value = null;
+        dict_set(req, "json_error", true);
+    }
+    if (is_null(value)) {
+        dict_set(req, "json_error", true);
+    }
+    return value;
+}

@@ -1,0 +1,8 @@
+{
+ "name": "std_crypto_hash",
+ "runs_on": "native",
+ "compile": { "args": [], "expect_ok": true },
+ "expect": { "exit": 0, "stderr_empty": true },
+ "tags": ["stdlib", "hash"],
+ "note": "std.crypto_hash：纯 QOT 的 SHA-256（32 位域每次运算重掩码）+ CRC32/Adler32。官方向量（空/abc/quick-brown-fox）、1000 字节多块、原始 256 字节域全部与 hashlib/zlib 逐字一致；三引擎同果。"
+}

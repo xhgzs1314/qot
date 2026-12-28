@@ -1,0 +1,8 @@
+{
+ "name": "feat_default_args",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["feat", "default-args"],
+ "note": "默认参数：定义点求值一次 / 省略与显式 null 同判据 / 方法+构造器 / 递归。"
+}

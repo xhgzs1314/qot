@@ -1,0 +1,8 @@
+{
+ "name": "f5_export",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {"exit": 0, "stderr_empty": true},
+ "tags": ["module", "m-mod", "export"],
+ "note": "【M-MOD】显式导出清单：模块用 `@-@-@ export:` 声明对外面，清单内函数/常量可被 mod##name 访问，清单外符号（secret_mul）不可访问（越权 → 内联期响亮失败，见 unit/test_module_contract.py）"
+}

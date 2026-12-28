@@ -1,0 +1,506 @@
+// ============================================================================
+// qotweb / tests / engine_core —— 引擎核心自断言
+// ----------------------------------------------------------------------------
+// 运行（在仓库根目录）：
+//   qotc run qotweb/tests/engine_core.qot
+// 通过时 stdout 最后一行是 OK，退出码 0；失败会打印 FAIL 行并以非 0 退出。
+//
+// 覆盖：
+//   1. Request / Response / Context 字段完整性
+//   2. 路由：精确 / :id / * / 405 / 404 / 重复注册告警
+//   3. 中间件洋葱顺序 A-in, B-in, B-out, A-out
+//   4. query / form 解析（"+" 与 %XX）
+//   5. JSON body 解析 + response##json 输出
+//   6. Session 文件 store：写、持久化、读回、销毁
+//   7. 错误映射：400 / 404 / 405 / 413 / 500
+//   8. 头部注入防御
+//   9. 适配器契约：假请求下 handle 可用（不触发任何连接）
+//  10. engine/ 目录纯净性：不出现 socket/http_ 字样
+// ============================================================================
+
+require "../engine/qotweb.qot";
+require "../adapters/contract.qot";
+
+// ---- 断言计数器 ----
+var T_FAILS = 0;
+var T_COUNT = 0;
+
+boolean_t func t_ok(name, cond) {
+    T_COUNT = T_COUNT + 1;
+    if (cond) {
+        output("[PASS] " + name);
+        return true;
+    }
+    T_FAILS = T_FAILS + 1;
+    output("[FAIL] " + name);
+    return false;
+}
+
+boolean_t func t_eq(name, got, want) {
+    T_COUNT = T_COUNT + 1;
+    var same = got == want;
+    if (same) {
+        output("[PASS] " + name);
+        return true;
+    }
+    T_FAILS = T_FAILS + 1;
+    output("[FAIL] " + name);
+    output("       got =" + strings(got));
+    output("       want=" + strings(want));
+    return false;
+}
+
+// ---- 私有：响应体 JSON 回解（内建 json_decode 形参声明为 string）----
+any_t func t_body_json(res) {
+    var raw = dict_get(res, "body");
+    if (is_null(raw)) {
+        return null;
+    }
+    var decoded = null;
+    try {
+        decoded = json_decode(strings(raw));
+    } catch (e) {
+        decoded = null;
+    }
+    return decoded;
+}
+
+// ---- 测试用 handler 工厂（顶层函数不是一等值，必须做成闭包）----
+any_t func t_make_handler(label) {
+    any_t func t_labeled_handler(ctx) {
+        return response##text(200, label, "");
+    }
+    return t_labeled_handler;
+}
+
+any_t func t_make_trace_mw(trace, tag) {
+    any_t func t_trace_mw(ctx, next) {
+        arr_push(trace, tag + "-in");
+        var res = call0(next);
+        arr_push(trace, tag + "-out");
+        return res;
+    }
+    return t_trace_mw;
+}
+
+// ============================================================ 1. Request 契约
+output("== 1. Request / Response / Context ==");
+var w_req = request##create(&<
+    "method": "post",
+    "target": "/notes/7?a=1&b=hello+world&c=%E4%B8%AD",
+    "headers": &< "Content-Type": "application/x-www-form-urlencoded", "X-Trace": "abc" >&,
+    "cookies": &< "qot_sid": "deadbeef" >&,
+    "body": "f=1",
+    "proto": "HTTP/1.1",
+    "remote_addr": "127.0.0.1:5555",
+    "request_id": "rid-test-1"
+>&);
+
+t_eq("request.method 大写化", dict_get(w_req, "method"), "POST");
+t_eq("request.path 去 query", dict_get(w_req, "path"), "/notes/7");
+t_eq("request.raw_path", dict_get(w_req, "raw_path"), "/notes/7");
+t_eq("request.query 原样", dict_get(w_req, "query"), "a=1&b=hello+world&c=%E4%B8%AD");
+t_eq("request.proto", dict_get(w_req, "proto"), "HTTP/1.1");
+t_eq("request.remote_addr", dict_get(w_req, "remote_addr"), "127.0.0.1:5555");
+t_eq("request.request_id 透传", dict_get(w_req, "request_id"), "rid-test-1");
+t_eq("request.headers 键小写", request##header(w_req, "CONTENT-TYPE"), "application/x-www-form-urlencoded");
+t_eq("request.cookie 读取", request##cookie(w_req, "qot_sid"), "deadbeef");
+t_ok("request.form 惰性（初值 null）", is_null(dict_get(w_req, "form")));
+t_ok("request.json 惰性（初值 null）", is_null(dict_get(w_req, "json")));
+t_eq("request 字段数固定 13", dict_len(w_req), 13);
+
+// 自动生成的 request_id 必须非空
+var w_req2 = request##create(&< "target": "/" >&);
+t_ok("request_id 自动生成非空", str_empty(strings(dict_get(w_req2, "request_id"))) == false);
+t_eq("request 缺省 method GET", dict_get(w_req2, "method"), "GET");
+
+// ============================================================ Response 契约
+var w_blank = response##blank();
+t_eq("response 字段数固定 5", dict_len(w_blank), 5);
+t_eq("response.blank status", dict_get(w_blank, "status"), 200);
+
+var w_text = response##text(201, "hello", "text/plain; charset=utf-8");
+t_eq("response.text status", dict_get(w_text, "status"), 201);
+t_eq("response.text body", dict_get(w_text, "body"), "hello");
+t_eq("response.text content-type", response##get_header(w_text, "content-type"), "text/plain; charset=utf-8");
+
+var w_json = response##json(200, &< "ok": true, "n": 3 >&);
+t_eq("response.json content-type", response##get_header(w_json, "Content-Type"), "application/json; charset=utf-8");
+var w_json_back = t_body_json(w_json);
+t_eq("response.json 可回解", dict_get(w_json_back, "n"), 3);
+
+var w_redir = response##redirect(302, "/elsewhere");
+t_eq("response.redirect status", dict_get(w_redir, "status"), 302);
+t_eq("response.redirect location", response##get_header(w_redir, "Location"), "/elsewhere");
+
+var w_file = response##file(200, "qotweb/examples/hello/data/note.txt", "text/plain");
+t_eq("response.file 只给路径", dict_get(w_file, "file"), "qotweb/examples/hello/data/note.txt");
+t_eq("response.file body 为空", dict_get(w_file, "body"), "");
+
+// ============================================================ Context 契约
+var w_app0 = qotweb##app_new(dict_new());
+var w_ctx = context##build(w_app0, w_req);
+t_eq("context 字段数固定 9", dict_len(w_ctx), 9);
+t_eq("context.req 挂载", dict_get(dict_get(w_ctx, "req"), "request_id"), "rid-test-1");
+t_ok("context.res 初值 null", is_null(dict_get(w_ctx, "res")));
+t_ok("context.session 初值 null", is_null(dict_get(w_ctx, "session")));
+t_ok("context.state 是 dict", is_dict(dict_get(w_ctx, "state")));
+t_ok("context.config 是 dict", is_dict(dict_get(w_ctx, "config")));
+t_eq("context.request_id 与 req 一致", dict_get(w_ctx, "request_id"), "rid-test-1");
+t_ok("context.log 可调用", type_of(dict_get(w_ctx, "log")) == "function");
+t_ok("context.now_ms 是数字", context##now_ms(w_ctx) > 0);
+context##state_set(w_ctx, "k", "v");
+t_eq("context.state 读写", context##state_get(w_ctx, "k"), "v");
+
+// ============================================================ 2. 路由
+output("== 2. 路由 ==");
+any_t func t_build_router_app() {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_h_exact(ctx) {
+        return response##text(200, "exact", "");
+    }
+    any_t func t_h_param(ctx) {
+        var id = dict_get(request##params(dict_get(ctx, "req")), "id");
+        return response##text(200, "param:" + strings(id), "");
+    }
+    any_t func t_h_wild(ctx) {
+        return response##text(200, "wild", "");
+    }
+    qotweb##route(app, "GET", "/health", t_h_exact);
+    qotweb##route(app, "GET", "/notes/:id", t_h_param);
+    qotweb##route(app, "GET", "/static/*", t_h_wild);
+    return app;
+}
+
+var w_rapp = t_build_router_app();
+t_eq("路由精确命中", dict_get(router##match(w_rapp, "GET", "/health"), "status"), "hit");
+t_eq("路由 :id 命中", dict_get(router##match(w_rapp, "GET", "/notes/42"), "status"), "hit");
+var w_pm = router##match(w_rapp, "GET", "/notes/42");
+t_eq("路由 :id 参数写入", dict_get(dict_get(w_pm, "params"), "id"), "42");
+t_eq("路由 * 前缀命中", dict_get(router##match(w_rapp, "GET", "/static/app.js"), "status"), "hit");
+t_eq("路由 * 不越界", dict_get(router##match(w_rapp, "GET", "/staticx"), "status"), "not_found");
+t_eq("路由 404", dict_get(router##match(w_rapp, "GET", "/nope"), "status"), "not_found");
+t_eq("路由 405", dict_get(router##match(w_rapp, "POST", "/health"), "status"), "method_not_allowed");
+t_ok("路由 405 带 Allow", arr_contains(dict_get(router##match(w_rapp, "POST", "/health"), "allow"), "GET"));
+
+// 通过 handle 看端到端分派 + 错误响应体
+var w_r404 = qotweb##handle(w_rapp, qotweb##request(&< "target": "/nope" >&));
+t_eq("handle 404 状态", dict_get(w_r404, "status"), 404);
+t_eq("handle 404 code", dict_get(t_body_json(w_r404), "code"), "not_found");
+var w_r405 = qotweb##handle(w_rapp, qotweb##request(&< "target": "/health", "method": "DELETE" >&));
+t_eq("handle 405 状态", dict_get(w_r405, "status"), 405);
+t_eq("handle 405 Allow", response##get_header(w_r405, "Allow"), "GET");
+var w_rparam = qotweb##handle(w_rapp, qotweb##request(&< "target": "/notes/99" >&));
+t_eq("handle :id 参数到 handler", dict_get(w_rparam, "body"), "param:99");
+
+// 重复注册：后者覆盖 + start 时告警
+// 注意：handler 必须是闭包，所以在工厂里注册两次同名路由。
+any_t func t_build_dup_app() {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_dup_first(ctx) {
+        return response##text(200, "first", "");
+    }
+    any_t func t_dup_second(ctx) {
+        return response##text(200, "override", "");
+    }
+    qotweb##route(app, "GET", "/health", t_dup_first);
+    qotweb##route(app, "GET", "/health", t_dup_second);
+    return app;
+}
+var w_dup_app = t_build_dup_app();
+t_eq("重复注册告警计数", arr_len(dict_get(w_dup_app, "warnings")), 1);
+var w_dup_res = qotweb##handle(w_dup_app, qotweb##request(&< "target": "/health" >&));
+t_eq("重复注册后者覆盖", dict_get(w_dup_res, "body"), "override");
+qotweb##start(w_dup_app);
+t_eq("start 后告警清空", arr_len(dict_get(w_dup_app, "warnings")), 0);
+
+// ============================================================ 3. 中间件
+output("== 3. 中间件洋葱顺序 ==");
+any_t func t_build_mw_app(trace) {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_mw_route(ctx) {
+        arr_push(trace, "route");
+        return response##text(200, "ok", "");
+    }
+    qotweb##use(app, t_make_trace_mw(trace, "A"));
+    qotweb##use(app, t_make_trace_mw(trace, "B"));
+    qotweb##route(app, "GET", "/", t_mw_route);
+    return app;
+}
+var w_trace = arr_new();
+var w_mw_app = t_build_mw_app(w_trace);
+var w_mw_res = qotweb##handle(w_mw_app, qotweb##request(&< "target": "/" >&));
+t_eq("中间件返回 200", dict_get(w_mw_res, "status"), 200);
+t_eq("洋葱顺序 1", arr_get(w_trace, 0), "A-in");
+t_eq("洋葱顺序 2", arr_get(w_trace, 1), "B-in");
+t_eq("洋葱顺序 3", arr_get(w_trace, 2), "route");
+t_eq("洋葱顺序 4", arr_get(w_trace, 3), "B-out");
+t_eq("洋葱顺序 5", arr_get(w_trace, 4), "A-out");
+t_eq("洋葱总步数", arr_len(w_trace), 5);
+
+// 中间件短路：不调用 next，路由不执行
+any_t func t_build_short_app(trace2) {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_short_mw(ctx, next) {
+        arr_push(trace2, "short");
+        return response##text(403, "blocked", "");
+    }
+    any_t func t_never_route(ctx) {
+        arr_push(trace2, "route");
+        return response##text(200, "ok", "");
+    }
+    qotweb##use(app, t_short_mw);
+    qotweb##route(app, "GET", "/", t_never_route);
+    return app;
+}
+var w_trace2 = arr_new();
+var w_short_app = t_build_short_app(w_trace2);
+var w_short_res = qotweb##handle(w_short_app, qotweb##request(&< "target": "/" >&));
+t_eq("中间件短路状态", dict_get(w_short_res, "status"), 403);
+t_eq("短路后路由未执行", arr_len(w_trace2), 1);
+
+// 未捕获异常 → 500
+any_t func t_build_boom_app() {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_boom_handler(ctx) {
+        throw "boom";
+    }
+    qotweb##route(app, "GET", "/boom", t_boom_handler);
+    return app;
+}
+var w_boom_app = t_build_boom_app();
+var w_boom_res = qotweb##handle(w_boom_app, qotweb##request(&< "target": "/boom" >&));
+t_eq("未捕获异常 → 500", dict_get(w_boom_res, "status"), 500);
+
+// ============================================================ 4. query / form
+output("== 4. query / form 解析 ==");
+var w_q = json_body##parse_pairs("a=1&b=hello+world&c=%E4%B8%AD");
+t_eq("form a", dict_get(w_q, "a"), "1");
+t_eq("form + → 空格", dict_get(w_q, "b"), "hello world");
+t_eq("form %XX → UTF-8", dict_get(w_q, "c"), "中");
+
+var w_form_req = request##create(&<
+    "target": "/api/echo",
+    "method": "POST",
+    "headers": &< "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" >&,
+    "body": "x=9&y=hello+world"
+>&);
+var w_form = request##form(w_form_req);
+t_eq("parse_form x", dict_get(w_form, "x"), "9");
+t_eq("parse_form y", dict_get(w_form, "y"), "hello world");
+t_ok("parse_form 回填 req.form", is_null(dict_get(w_form_req, "form")) == false);
+
+var w_form_req2 = request##create(&< "target": "/x", "method": "POST", "body": "k=v" >&);
+t_eq("无 content-type 也按表单解析", dict_get(request##form(w_form_req2), "k"), "v");
+
+var w_query_req = request##create(&< "target": "/hello?name=QOT&x=%E4%B8%AD" >&);
+var w_query = json_body##parse_query(w_query_req);
+t_eq("parse_query name", dict_get(w_query, "name"), "QOT");
+t_eq("parse_query %XX", dict_get(w_query, "x"), "中");
+
+// ============================================================ 5. JSON body
+output("== 5. JSON body ==");
+var w_json_req = request##create(&<
+    "target": "/api/json",
+    "method": "POST",
+    "headers": &< "Content-Type": "application/json" >&,
+    "body": "{\"a\":1,\"b\":[\"x\"]}"
+>&);
+var w_jv = request##json_value(w_json_req);
+t_eq("parse_json a", dict_get(w_jv, "a"), 1);
+t_eq("parse_json b[0]", arr_get(dict_get(w_jv, "b"), 0), "x");
+
+var w_bad_json_req = request##create(&<
+    "target": "/api/json",
+    "method": "POST",
+    "headers": &< "Content-Type": "application/json" >&,
+    "body": "{not json"
+>&);
+var w_bad = request##json_value(w_bad_json_req);
+t_ok("非法 JSON → null", is_null(w_bad));
+t_ok("非法 JSON 置 json_error", dict_get(w_bad_json_req, "json_error") == true);
+
+// ============================================================ 6. Session
+output("== 6. Session 文件 store ==");
+var w_sess_dir = "qotweb/tests/.tmp_sess_" + int_to_str(time_now_ms());
+var w_store = session##store_file(w_sess_dir, "test-secret", &< "cookie_name": "qot_sid" >&);
+t_ok("store 建目录", path_is_dir(w_sess_dir));
+t_ok("会话 id 合法", session##valid_id("0123456789abcdef0123456789abcdef"));
+
+var w_sapp = qotweb##app_new(&< "session": &< "dir": w_sess_dir, "secret": "test-secret" >& >&);
+t_ok("qotweb##start 建会话目录", qotweb##start(w_sapp));
+
+// 第一次：无 cookie → 新会话，写入 n=1，提交后应下发 cookie 且落盘
+var w_creq1 = qotweb##request(&< "target": "/counter" >&);
+var w_cctx1 = context##build(w_sapp, w_creq1);
+var w_sess1 = session##open(w_cctx1, w_store);
+t_ok("新会话 is_new", dict_get(w_sess1, "is_new") == true);
+session##write(w_cctx1, "n", 1);
+var w_cres1 = response##text(200, "ok", "");
+w_cres1 = session##commit(w_cctx1, w_cres1);
+var w_cookie = response##get_header(w_cres1, "Set-Cookie");
+t_ok("提交后下发 Set-Cookie", is_null(w_cookie) == false);
+t_ok("cookie 含 HttpOnly", str_contains(strings(w_cookie), "HttpOnly"));
+t_ok("cookie 含 SameSite=Lax", str_contains(strings(w_cookie), "SameSite=Lax"));
+
+var w_sid = dict_get(w_sess1, "id");
+var w_sess_path = path_join(w_sess_dir, strings(w_sid) + ".json");
+t_ok("会话文件已落盘", file_exists(w_sess_path));
+
+// 第二次：带 cookie → 读到 n=1
+var w_creq2 = qotweb##request(&< "target": "/counter", "headers": &< "Cookie": "qot_sid=" + strings(w_sid) >& >&);
+var w_cctx2 = context##build(w_sapp, w_creq2);
+var w_sess2 = session##open(w_cctx2, w_store);
+t_ok("第二次会话非新建", dict_get(w_sess2, "is_new") == false);
+t_eq("会话数据持久化", session##read(w_cctx2, "n"), 1);
+t_eq("bump 后为 2", session##bump(w_cctx2, "n", 1), 2);
+var w_cres2 = response##text(200, "ok", "");
+w_cres2 = session##commit(w_cctx2, w_cres2);
+var w_sess_again = session##load(w_store, w_sid);
+t_eq("落盘值已更新", dict_get(w_sess_again, "n"), 2);
+
+// 伪造 cookie 不应命中
+var w_creq3 = qotweb##request(&< "target": "/counter", "headers": &< "Cookie": "qot_sid=../evil" >& >&);
+var w_cctx3 = context##build(w_sapp, w_creq3);
+var w_sess3 = session##open(w_cctx3, w_store);
+t_ok("非法 id 不命中旧会话", dict_get(w_sess3, "is_new") == true);
+
+// 销毁：删文件 + 过期 cookie
+var w_dres = response##text(200, "bye", "");
+dict_set(w_cctx2, "res", w_dres);
+t_ok("destroy 成功", session##destroy(w_cctx2));
+t_ok("会话文件已删除", file_exists(w_sess_path) == false);
+t_ok("destroy 下发过期 cookie", str_contains(strings(response##get_header(w_dres, "Set-Cookie")), "Max-Age=0"));
+
+// 清理测试目录
+var w_left = dir_list(w_sess_dir);
+if (is_null(w_left) == false) {
+    var i = 0;
+    loop (i < arr_len(w_left)) {
+        file_remove(path_join(w_sess_dir, strings(arr_get(w_left, i))));
+        i += 1;
+    }
+}
+dir_remove(w_sess_dir);
+t_ok("测试会话目录已清理", path_is_dir(w_sess_dir) == false);
+
+// ============================================================ 7. 错误映射
+output("== 7. 错误映射 ==");
+var w_e400 = errors##bad_request("bad input");
+t_eq("400 status", dict_get(w_e400, "status"), 400);
+t_eq("400 code", dict_get(t_body_json(w_e400), "code"), "bad_request");
+t_eq("401 status", dict_get(errors##unauthorized("no"), "status"), 401);
+t_eq("403 status", dict_get(errors##forbidden("no"), "status"), 403);
+var w_e404 = errors##not_found("gone");
+t_eq("404 status", dict_get(w_e404, "status"), 404);
+t_eq("404 code", dict_get(t_body_json(w_e404), "code"), "not_found");
+var w_e405 = errors##method_not_allowed(arr_from(["GET", "HEAD"]));
+t_eq("405 status", dict_get(w_e405, "status"), 405);
+t_eq("405 Allow", response##get_header(w_e405, "Allow"), "GET, HEAD");
+var w_e413 = errors##payload_too_large("too big");
+t_eq("413 status", dict_get(w_e413, "status"), 413);
+t_eq("413 code", dict_get(t_body_json(w_e413), "code"), "payload_too_large");
+var w_e500 = errors##internal("broke");
+t_eq("500 status", dict_get(w_e500, "status"), 500);
+t_eq("500 code", dict_get(t_body_json(w_e500), "code"), "internal_error");
+t_ok("错误体是合法 JSON", json_valid(dict_get(w_e500, "body")));
+
+// ============================================================ 8. 头部注入
+output("== 8. 头部注入防御 ==");
+var w_inj = response##text(200, "x", "");
+response##set_header(w_inj, "X-Evil", "a\r\nX-Injected: 1");
+var w_inj_val = strings(response##get_header(w_inj, "X-Evil"));
+t_ok("头部值不含 CR", str_contains(w_inj_val, "\r") == false);
+t_ok("头部值不含 LF", str_contains(w_inj_val, "\n") == false);
+t_ok("注入头未被拆成新头", is_null(response##get_header(w_inj, "X-Injected")));
+// 头名里的 CR/LF 被剥掉（净化），不会被拆成第二个头
+response##set_header(w_inj, "X-Bad\r\nName", "v");
+t_ok("非法头名被净化", response##has_header(w_inj, "X-BadName"));
+var w_names = dict_items(dict_get(w_inj, "headers"));
+var w_clean_names = true;
+var wi = 0;
+loop (wi < arr_len(w_names)) {
+    var nm = strings(arr_get(arr_get(w_names, wi), 0));
+    if (str_contains(nm, "\r") || str_contains(nm, "\n")) {
+        w_clean_names = false;
+    }
+    wi += 1;
+}
+t_ok("响应头名均不含 CR/LF", w_clean_names);
+
+// ============================================================ 9. 适配器契约
+output("== 9. 适配器契约（无连接） ==");
+var w_info = contract##boundary();
+t_eq("契约 kind", dict_get(w_info, "kind"), "in-process");
+t_ok("契约声明不需要网络", dict_get(w_info, "needs_network") == false);
+t_eq("契约 Request 字段数", arr_len(dict_get(w_info, "request_fields")), 13);
+t_eq("契约 Response 字段数", arr_len(dict_get(w_info, "response_fields")), 5);
+
+any_t func t_build_contract_app() {
+    var app = qotweb##app_new(dict_new());
+    any_t func t_contract_handler(ctx) {
+        var req = dict_get(ctx, "req");
+        var payload = dict_new();
+        dict_set(payload, "path", dict_get(req, "path"));
+        dict_set(payload, "rid", dict_get(req, "request_id"));
+        return response##json(200, payload);
+    }
+    qotweb##route(app, "GET", "/probe", t_contract_handler);
+    return app;
+}
+var w_capp = t_build_contract_app();
+var w_fake = contract##fake_request("GET", "/probe?x=1", &< "X-Test": "1" >&, "");
+var w_cres = qotweb##handle(w_capp, w_fake);
+t_eq("假请求 → handle 200", dict_get(w_cres, "status"), 200);
+t_eq("假请求路径透传", dict_get(t_body_json(w_cres), "path"), "/probe");
+t_eq("假响应构造器", dict_get(contract##fake_response(200, "x"), "status"), 200);
+
+// ============================================================ 10. engine 纯净性
+output("== 10. engine 纯净性 ==");
+var w_engine_files = dir_list("qotweb/engine");
+if (is_null(w_engine_files)) {
+    output("[FAIL] 无法读取 qotweb/engine（请在仓库根目录运行本测试）");
+    T_FAILS = T_FAILS + 1;
+} else {
+    var banned = arr_from(["socket", "http_server", "http_"]);
+    var j = 0;
+    var clean = true;
+    loop (j < arr_len(w_engine_files)) {
+        var name = strings(arr_get(w_engine_files, j));
+        if (str_ends_with(str_lower(name), ".qot")) {
+            var fh = file_open(path_join("qotweb/engine", name), "r");
+            if (is_null(fh) == false) {
+                var body = str_lower(file_read_all(fh));
+                file_close(fh);
+                var b = 0;
+                loop (b < arr_len(banned)) {
+                    var token = strings(arr_get(banned, b));
+                    if (str_contains(body, token)) {
+                        output("       engine/" + name + " 含禁用词 " + token);
+                        clean = false;
+                    }
+                    b += 1;
+                }
+            }
+        }
+        j += 1;
+    }
+    t_ok("engine 内无 socket/http 字样", clean);
+    var has_callable = false;
+    j = 0;
+    loop (j < arr_len(w_engine_files)) {
+        if (strings(arr_get(w_engine_files, j)) == "callable.qot") {
+            has_callable = true;
+        }
+        j += 1;
+    }
+    t_ok("engine 目录含 callable.qot", has_callable);
+}
+
+// ============================================================ 汇总
+output("");
+if (T_FAILS > 0) {
+    // 未捕获异常 = 非 0 退出（stdout 末行不会是 OK）
+    throw "engine_core failed: " + int_to_str(T_FAILS) + "/" + int_to_str(T_COUNT);
+}
+output("OK (" + int_to_str(T_COUNT) + " checks)");

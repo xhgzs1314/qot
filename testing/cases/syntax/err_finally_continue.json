@@ -1,0 +1,12 @@
+{
+ "name": "err_finally_continue",
+ "runs_on": "none",
+ "compile": {"args": [], "expect_ok": false},
+ "expect": {
+  "exit_not": 0,
+  "stderr_contains": ["[错误]", "try-finally", "continue"],
+  "artifact": null
+ },
+ "tags": ["syntax", "negative", "finally"],
+ "note": "try-finally 体内 continue → 编译期致命（同上）。"
+}

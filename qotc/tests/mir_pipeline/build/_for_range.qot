@@ -1,0 +1,17 @@
+number_t func r4() {
+    var acc = 0;
+    for (i in 0..4) {
+        try {
+            if (i == 2) {
+                throw "loop-boom";
+            }
+            acc += i;
+        } catch (le) {
+            output("loop-caught:" + le);
+        } finally {
+            output("fin-loop-" + str(i));
+        }
+    }
+    return acc;
+}
+output(r4());

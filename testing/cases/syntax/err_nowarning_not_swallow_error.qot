@@ -1,0 +1,3 @@
+@-@-@ rule::nowarning
+i32 a = "not a number";
+output(num_to_str_int(a));

@@ -1,0 +1,15 @@
+@-@-@ export: pub_add, pub_use_private, PUB_CONST
+// 显式导出面（契约）：secret_mul / secret_state 是模块私有符号
+const PUB_CONST = 42;
+
+number_t func secret_mul(a, b) {
+    return a * b;
+}
+
+number_t func pub_add(a, b) {
+    return a + b;
+}
+
+number_t func pub_use_private(a, b) {
+    return secret_mul(a, b) + 1;
+}

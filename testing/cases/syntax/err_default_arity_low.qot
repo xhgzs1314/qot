@@ -1,0 +1,5 @@
+// qotc-only: 实参少于必填下限 → 语义致命（required <= argc <= total）
+number_t func f(a, b = 1) {
+    return a + b;
+}
+output(f());

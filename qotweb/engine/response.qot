@@ -1,0 +1,175 @@
+// ============================================================================
+// qotweb.engine.response —— 规范化响应构造
+// ----------------------------------------------------------------------------
+// 响应一律用 dict 表示，字段固定：
+//   status       number   必填
+//   headers      dict     必填（键保持原样，适配器负责最终序列化）
+//   body         string   缺省 ""
+//   file         string   缺省 ""（与 body 互斥；由适配器读取并发送）
+//   content_type string   便捷字段，构造时同步写入 headers
+//
+// 本模块只做 dict 组装，不碰任何传输层。头部名/值在写入时即剥掉 CR/LF，
+// 这是第一道注入防御；适配器写出前还会再做一次（纵深防御）。
+//
+// 命名说明：脚本模块在编译期内联，成员名即全局函数名，所以成员名全局唯一，
+// 调用处仍写 response##text(...) 以表达归属。
+// ============================================================================
+
+// ---- 私有：把任意值规整成"无 CR/LF 的字符串"----
+string_t func _rsp_clean(s) {
+    var t = s;
+    if (is_null(t)) {
+        return "";
+    }
+    if (type_is(t, "string") == false) {
+        t = strings(t);
+    }
+    t = str_replace(t, "\r", "");
+    t = str_replace(t, "\n", "");
+    return t;
+}
+
+// ---- 私有：头名合法性（非空 + 无冒号/换行）----
+boolean_t func _rsp_name_ok(name) {
+    if (str_empty(name)) {
+        return false;
+    }
+    if (str_contains(name, "\r")) {
+        return false;
+    }
+    if (str_contains(name, "\n")) {
+        return false;
+    }
+    if (str_contains(name, ":")) {
+        return false;
+    }
+    return true;
+}
+
+// ---- 空响应：status=200，headers 为空字典，body/file 为 "" ----
+any_t func blank() {
+    var res = dict_new();
+    dict_set(res, "status", 200);
+    dict_set(res, "headers", dict_new());
+    dict_set(res, "body", "");
+    dict_set(res, "file", "");
+    dict_set(res, "content_type", "");
+    return res;
+}
+
+// ---- 写一个响应头（返回 res，便于链式调用）----
+any_t func set_header(res, name, value) {
+    if (is_null(res)) {
+        return res;
+    }
+    var headers = dict_get(res, "headers");
+    if (is_null(headers)) {
+        headers = dict_new();
+        dict_set(res, "headers", headers);
+    }
+    var raw_name = _rsp_clean(name);
+    if (_rsp_name_ok(raw_name) == false) {
+        return res;
+    }
+    dict_set(headers, raw_name, _rsp_clean(value));
+    return res;
+}
+
+// ---- 读响应头（大小写不敏感）----
+any_t func get_header(res, name) {
+    if (is_null(res)) {
+        return null;
+    }
+    var headers = dict_get(res, "headers");
+    if (is_null(headers)) {
+        return null;
+    }
+    var want = str_lower(_rsp_clean(name));
+    // 用 dict_items（接受 any 形参）而不是 dict_keys（形参声明为 dict，
+    // 传 any 会触发语义硬错误）；键顺序即插入序。
+    var items = dict_items(headers);
+    var i = 0;
+    var n = arr_len(items);
+    loop (i < n) {
+        var pair = arr_get(items, i);
+        if (str_lower(strings(arr_get(pair, 0))) == want) {
+            return arr_get(pair, 1);
+        }
+        i += 1;
+    }
+    return null;
+}
+
+boolean_t func has_header(res, name) {
+    return is_null(get_header(res, name)) == false;
+}
+
+// ---- 文本响应 ----
+any_t func text(status, body_text, content_type) {
+    var res = blank();
+    dict_set(res, "status", status);
+    var raw_body = "";
+    if (is_null(body_text) == false) {
+        if (type_is(body_text, "string")) {
+            raw_body = body_text;
+        } else {
+            raw_body = strings(body_text);
+        }
+    }
+    dict_set(res, "body", raw_body);
+    var ct = content_type;
+    if (is_null(ct)) {
+        ct = "";
+    }
+    if (str_empty(_rsp_clean(ct))) {
+        ct = "text/plain; charset=utf-8";
+    }
+    dict_set(res, "content_type", ct);
+    set_header(res, "Content-Type", ct);
+    return res;
+}
+
+// ---- JSON 响应（内部 json_encode；编码失败回落 500）----
+any_t func json(status, obj) {
+    var encoded = "";
+    try {
+        encoded = json_encode(obj);
+    } catch (e) {
+        return text(500, "{\"status\":500,\"code\":\"json_encode_failed\",\"message\":\"json encode failed\"}", "application/json; charset=utf-8");
+    }
+    return text(status, encoded, "application/json; charset=utf-8");
+}
+
+// ---- 重定向 ----
+any_t func redirect(status, location) {
+    var res = text(status, "", "text/plain; charset=utf-8");
+    set_header(res, "Location", location);
+    return res;
+}
+
+// ---- 文件响应：核心只给路径，读取与发送是适配器的事 ----
+any_t func file(status, path, content_type) {
+    var res = blank();
+    dict_set(res, "status", status);
+    dict_set(res, "file", _rsp_clean(path));
+    dict_set(res, "body", "");
+    var ct = content_type;
+    if (is_null(ct)) {
+        ct = "";
+    }
+    if (str_empty(_rsp_clean(ct))) {
+        ct = "application/octet-stream";
+    }
+    dict_set(res, "content_type", ct);
+    set_header(res, "Content-Type", ct);
+    return res;
+}
+
+// ---- 结构化错误响应：{"status","code","message"} ----
+any_t func error(status, code, message) {
+    var obj = dict_new();
+    dict_set(obj, "status", status);
+    dict_set(obj, "code", _rsp_clean(code));
+    dict_set(obj, "message", _rsp_clean(message));
+    return json(status, obj);
+}

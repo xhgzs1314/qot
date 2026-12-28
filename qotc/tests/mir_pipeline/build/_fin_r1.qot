@@ -1,0 +1,8 @@
+number_t func r1(n) {
+    try {
+        return n * 2;
+    } finally {
+        output("fin-before-return");
+    }
+}
+output(r1(21));

@@ -1,0 +1,17 @@
+{
+  "name": "forward_ref_interp",
+  "runs_on": "interp",
+  "expect": {
+    "exit": 0,
+    "stdout": [
+      "forward=24",
+      "mutual=1/0",
+      "modvar=42",
+      "modfwd=15",
+      "init=40"
+    ],
+    "stderr_empty": true
+  },
+  "tags": ["s2", "forward", "declare-before-use", "interp-only", "require"],
+  "note": "S2 验收钉（解释器侧）：签名表让顶层函数在单元内先行可见（先调后定义 / 相互递归均合法），且不移动语句 —— 顶层 var 初始化顺序不变。require 侧顺带钉住模块函数读模块 var：旧实现把裸值 update 进 self.variables，读一次就 `'int' object is not subscriptable`（[2002]）。stderr_empty 同时钉住 sema 不再误报「变量/函数未定义」。"
+}

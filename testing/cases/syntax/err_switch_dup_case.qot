@@ -1,0 +1,7 @@
+// qotc-only: switch 字面量重复标签 → 编译期致命
+switch (1) {
+    case 1:
+        output("a");
+    case 1:
+        output("b");
+}

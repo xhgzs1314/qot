@@ -32,6 +32,12 @@ if ROOT not in sys.path:
 PY = sys.executable
 ART = os.path.join(HERE, '.artifacts', 'oracle_diff')
 
+
+def _shell_cmd(cmd):
+    """用例 json 钩子命令：{PY} → 当前解释器（Linux 只有 python3，无 python）。"""
+    py = '"%s"' % PY if ' ' in PY else PY
+    return (cmd or '').replace('{PY}', py)
+
 # 显式差异登记制：'(case, 行号从0)': ('工单', '原因')。
 # 空表 = 本批用例全零分歧；新增登记必须同时给出不可消除的理由。
 # 【M3 】for_in_unified 第 4 行（字典 for-in 键序）：native 槽序
@@ -43,6 +49,13 @@ REGISTERED = {
                             '字典 for-in 键序：native 开放寻址槽序 vs interp 插入序'),
     ('for_range_step', 11): ('D-JSON-ORDER',
                              '字典键倒序（by -1）：native 槽序的逆 vs interp 插入序的逆'),
+    ('p13_prim_dict', 27): ('S3-INT-STR',
+                            '同 26 行：dict_invert 的键 "5" (int) vs "5.000000"'
+                            ' (float)，取值因而 null/5 不同 —— S4 消项'),
+    ('p13_prim_dict', 26): ('S3-INT-STR',
+                            'dict_invert 把数字值转成键：native 侧该值是 int（"5"），'
+                            'interp 侧是 float（"5.000000"）—— S3 的 int 产生面在'
+                            '两引擎尚未完全重合，S4 统一数字格式时消项'),
 }
 
 NUM_TOKEN = re.compile(r'-?\d+\.\d+(?:[eE][+-]?\d+)?|-?\d+')
@@ -90,6 +103,10 @@ CASES = ['p10_prim_str', 'p11_prim_num', 'p12_prim_arr', 'p13_prim_dict',
          'std_text', 'std_fs', 'demo_csv_report',
          # 【M5 】标准库二期：统计/分组 + 命令行解析（R15 .qot 自举）
          'std_data', 'std_cli',
+        # 【std.qrcode】纯 QOT 的 QR 生成器（无新内建，两侧同源码）
+        'std_qrcode',
+        # 【标准库第三批】哈希 / 通用算法 / ZIP（纯 QOT，无内建依赖）
+        'std_crypto_hash', 'std_algo', 'std_codec_zip',
          # 【P1030-2】模块内前向互调（module 作用域注册 + inliner 函数前置）
          'mod_forward',
          # 【P1030-3 · CP-4】FFI v0（真实 C 库：msvcrt sqrt/strlen/atoi）
@@ -131,7 +148,7 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
         for cmd in cmds:
             try:
                 procs.append(subprocess.Popen(
-                    cmd, cwd=ROOT, shell=True,
+                    _shell_cmd(cmd), cwd=ROOT, shell=True,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             except Exception:
                 break
@@ -160,7 +177,7 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
             with open(meta, 'r', encoding='utf-8') as f:
                 cmds = _json.load(f).get('prerun') or []
         for cmd in cmds:
-            p = subprocess.run(cmd, cwd=ROOT, shell=True, capture_output=True,
+            p = subprocess.run(_shell_cmd(cmd), cwd=ROOT, shell=True, capture_output=True,
                                text=True, encoding='utf-8', errors='replace',
                                timeout=180)
             if p.returncode != 0:
@@ -257,6 +274,22 @@ class TestPrimitiveOracleDiff(unittest.TestCase):
     def test_std_cli_oracle(self):
         """M5：std.cli（parse_flags/usage）两侧零分歧。"""
         self._check('std_cli')
+
+    def test_std_qrcode_oracle(self):
+        """std.qrcode：字节模式 / RS 交织 / 掩码罚分在 oracle 侧同果。"""
+        self._check('std_qrcode')
+
+    def test_std_crypto_hash_oracle(self):
+        """std.crypto_hash：SHA-256/CRC32/Adler32 官方向量两侧同果。"""
+        self._check('std_crypto_hash')
+
+    def test_std_algo_oracle(self):
+        """std.algo：稳定排序 / 闭包 keyFn / 分组两侧同果。"""
+        self._check('std_algo')
+
+    def test_std_codec_zip_oracle(self):
+        """std.codec_zip：method=0 打包/解包内存闭环两侧同果。"""
+        self._check('std_codec_zip')
 
     def test_demo_csv_report_oracle(self):
         """CP-3 端到端验收的 oracle 对账（CSV→统计→报表）。"""

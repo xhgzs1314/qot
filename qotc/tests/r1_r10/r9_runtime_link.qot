@@ -1,0 +1,15 @@
+// R9（旧 defects.md --dll 缺 libqotrt_cpp.a）：默认构建必须完整链接 QOT 运行时；
+// 新默认 QBE 构建走 libqotmir_rt + libqotrt 静态链，等价回归为运行时符号全链。
+require "../../../std/text.qot";
+
+var rows = text##csv_parse("a,b\n1,2\n");
+output(arr_len(rows));
+output(arr_get(arr_get(rows, 1), 1));
+output(str_trim("  trim-me  "));
+output(str_contains("hello world", "wor"));
+var arr = [5, 2, 9, 1];
+arr_sort(arr);
+var s = "";
+for (v in arr) { s = s + str(v) + "-"; }
+output(s);
+output("R9-OK");

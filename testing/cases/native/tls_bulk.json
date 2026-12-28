@@ -1,0 +1,31 @@
+{
+ "name": "tls_bulk",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "prerun": [
+  "{PY} testing/tools/gen_tls_bulk.py build/artifacts/tls_www/big.txt 131072"
+ ],
+ "setup": [
+  "openssl s_server -accept 47445 -cert testing/fixtures/tls/server.crt -key testing/fixtures/tls/server.key -WWW -quiet"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "true",
+   "true",
+   "true",
+   "true",
+   "true"
+  ]
+ },
+ "tags": [
+  "net",
+  "tls",
+  "p1"
+ ],
+ "note": "P1 TLS 大响应完整性钉（docs/QOT-HTTPS端点能力-规格与验收.md §7.2）：prerun 用 testing/tools/gen_tls_bulk.py 生成 128KB 确定性载荷（行号+固定串，位置相关），setup 起 openssl s_server -WWW（cwd=仓库根，按请求路径取文件）。用例读取本地文件与 TLS 收到的正文做 sha256 对账 → 钉住「一缓冲多记录」时 EXTRA 前移不得覆盖已解明文（否则大响应静默损坏）。真实公网端点的人工记录见验收清单 §7.4。"
+}

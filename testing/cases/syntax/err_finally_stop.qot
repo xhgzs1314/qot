@@ -1,0 +1,11 @@
+// qotc-only: try-finally 体内 stop → 编译期致命（着陆链在块作用域下会成环）
+for (i in 0..4) {
+    try {
+        if (i == 2) {
+            stop;
+        }
+        output(i);
+    } finally {
+        output("fin");
+    }
+}

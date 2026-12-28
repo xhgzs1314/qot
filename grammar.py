@@ -16,6 +16,8 @@ tokens = (
     'LPAREN', 'RPAREN', 'COMMA', 'SEMICOLON',
     'LBRACKET', 'RBRACKET','COMMENT','LBRACE', 'RBRACE','IF', 'EIF', 'ELSE',
     'GREATER','LESS','GREATEREQ','LESSEQ','EQUALS','LOOP','STOP','CONTINUE','FUNC', 'RETURN',
+    # 【S1-BITOPS】位运算运算符记号
+    'BITAND', 'BITOR', 'BITXOR', 'SHL', 'SHR', 'TILDE',
     "FOR","IN",'NUMBER_T', 'STRING_T', 'BOOLEAN_T', 'ARRAY_T', 'ANY_T','ARROW','BOOLEAN',"REQUIRE",
     'DICT_START',"ANNOTATION",
     'DICT_END',
@@ -40,7 +42,7 @@ tokens = (
 )
 
 precedence = (
-    # 【G-00 修复 0】比较运算符必须**低于**加减（C 系惯例）。
+    # 比较运算符必须**低于**加减（C 系惯例）。
     # 旧表把比较排在加减之上 → `i == n - 1` 在状态
     #   relational_expression : relational_expression EQUALS additive_expression .
     # 遇 MINUS 时按"规则优先级 > 记号优先级"判为 REDUCE → 随后无处可放
@@ -61,7 +63,13 @@ precedence = (
     # 「条件完整后遇 QUESTION 先 REDUCE」这一组冲突。
     ('right', 'QUESTION'),
     ('left', 'AND', 'OR'),
+    # 【S1-BITOPS】位运算优先级（C 系相对序）：`|` < `^^` < `&` < 比较 < 移位。
+    # 于是 `a & b == c` = `a & (b == c)`、`1 << 2 + 3` = `1 << (2+3)`。
+    ('left', 'BITOR'),
+    ('left', 'BITXOR'),
+    ('left', 'BITAND'),
     ('left', 'GREATER', 'LESS', 'GREATEREQ', 'LESSEQ', 'EQUALS', 'NOTEQUAL'),
+    ('left', 'SHL', 'SHR'),
     ('left', 'PLUS', 'MINUS'),
     ('left', 'MULTIPLY', 'DIVIDE', 'MOD'),
 )
@@ -155,6 +163,18 @@ def p_statement_const_declaration(p):
     '''statement : CONST IDENTIFIER EQUAL expression SEMICOLON'''
     p[0] = ('const_declaration', p[2], p[4], get_line_number(p))
 
+def _bitop_desugar(op, left, right, line):
+    """【S1-BITOPS】位运算降糖：`a & b` → `bit_and(a, b)`。
+
+    为什么在语法层降糖而不是新增 LIR op：内建 `bit_*` 已经是三引擎
+    （interp / AOT-cpp / AOT-native）共用的同一实现，降糖后**零新增语义面**，
+    也就不可能引入性能或行为回归（任务书 S1 的核心决策）。
+    """
+    fn = {'&': 'bit_and', '|': 'bit_or', '^^': 'bit_xor',
+          '<<': 'bit_shl', '>>': 'bit_shr'}[op]
+    return ('function_call', fn, [left, right], line)
+
+
 def p_relational_expression(p):
     '''relational_expression : additive_expression
                              | relational_expression GREATER additive_expression
@@ -162,18 +182,27 @@ def p_relational_expression(p):
                              | relational_expression GREATEREQ additive_expression
                              | relational_expression EQUALS additive_expression
                              | relational_expression LESSEQ additive_expression
-                             | relational_expression NOTEQUAL additive_expression'''
+                             | relational_expression NOTEQUAL additive_expression
+                             | relational_expression SHL additive_expression
+                             | relational_expression SHR additive_expression'''
     if len(p) == 2:
         p[0] = p[1]
+    elif p[2] in ('<<', '>>'):
+        p[0] = _bitop_desugar(p[2], p[1], p[3], get_line_number(p))
     else:
         p[0] = ('binary_op', p[2], p[1], p[3], get_line_number(p))
 
 def p_logical_expression(p):
     '''logical_expression : relational_expression
                           | logical_expression AND relational_expression
-                          | logical_expression OR relational_expression'''
+                          | logical_expression OR relational_expression
+                          | logical_expression BITOR relational_expression
+                          | logical_expression BITXOR relational_expression
+                          | logical_expression BITAND relational_expression'''
     if len(p) == 2:
         p[0] = p[1]
+    elif p[2] in ('&', '|', '^^'):
+        p[0] = _bitop_desugar(p[2], p[1], p[3], get_line_number(p))
     else:
         p[0] = ('binary_op', p[2], p[1], p[3], get_line_number(p))
 
@@ -330,11 +359,7 @@ def p_primary_expression_function_ref(p):
     '''primary_expression : FUNCTION_REF function_call'''
     p[0] = ('function_ref', p[2][1], p[2][2], get_line_number(p))
 def p_expression(p):
-    # 【G-11 0】旧语法把 `static_method_call` 挂在**表达式顶层**
-    # （`expression : logical_expression | static_method_call`）→ `mod##f()`
-    # 必须是整个表达式，`mod##f() == 7` 直接语法错误。改为只挂在
-    # primary 层级（可作任意子表达式）；顶层那条若不摘会与新规则形成
-    # 归约冲突并被先声明者抢走（实测 `==` 仍然报错）。
+    
     '''expression : logical_expression'''
     p[0] = p[1]
 
@@ -463,6 +488,7 @@ def p_primary_expression(p):
                           | LPAREN expression RPAREN
                           | LBRACKET expression_list_opt RBRACKET
                           | MINUS primary_expression %prec UMINUS
+                          | TILDE primary_expression %prec UMINUS
                           | BANG primary_expression %prec BANG
                           | IDENTIFIER LBRACKET expression RBRACKET
                           | array_index
@@ -485,6 +511,9 @@ def p_primary_expression(p):
         p[0] = ('array', p[2], get_line_number(p))
     elif p[1] == '-':  
         p[0] = ('unary_op', 'UMINUS', p[2], get_line_number(p))
+    elif p[1] == '~':
+        # 【S1-BITOPS】按位取反：降糖为 bit_not（同二元位运算的理由）
+        p[0] = ('function_call', 'bit_not', [p[2]], get_line_number(p))
     elif p[1] == '!':
         # 【GOD-SELF 收尾 0】一元逻辑非。kind 'NOT' 直通既有下游：
         # bytecode._unop_map {'NOT': 2} → UNARY_OP(11) → LIR UNARY_GEN pred=2
@@ -634,7 +663,18 @@ def p_error(p):
 class QotPlyParser:
     def __init__(self):
         self.lexer = Lexer()
-        self.parser = yacc.yacc(debug=False, write_tables=False,outputdir=None)
+        # 前端提速：LALR 表落盘缓存（write_tables=False 曾让每次冷启动
+        # 重算整张 LALR 表 ~0.4s）。表带规则签名，grammar 规则一变自动失效
+        # 重建，无陈旧风险；表文件 qot_parsetab.py 写在本目录旁（随源码走，
+        # 不依赖 cwd）。任何异常回落旧路径（不落表）。
+        _tabdir = os.path.dirname(os.path.abspath(__file__))
+        try:
+            self.parser = yacc.yacc(debug=False, write_tables=True,
+                                    outputdir=_tabdir, optimize=True,
+                                    tabmodule='qot_parsetab',
+                                    module=sys.modules.get(__name__))
+        except Exception:
+            self.parser = yacc.yacc(debug=False, write_tables=False, outputdir=None)
         self.errors = []
         
     def parse(self, filename):
@@ -718,10 +758,17 @@ class QotPlyParser:
                 '==': 'EQUALS',
                 '->': 'ARROW',
                 '!=': 'NOTEQUAL', 
-                '&&': 'AND',  
+                '&&': 'AND',
                 '||': 'OR',
-                '^': 'POW', 
-                '##': 'DCOLON',  
+                '^': 'POW',
+                # 【S1-BITOPS】位运算运算符（降糖为 bit_* 内建，见 p_logical_expression）
+                '&': 'BITAND',
+                '|': 'BITOR',
+                '^^': 'BITXOR',
+                '<<': 'SHL',
+                '>>': 'SHR',
+                '~': 'TILDE',
+                '##': 'DCOLON',
                 # 【G-03 0】三元问号（冒号复用既有 COLON）
                 '?': 'QUESTION',
                 # 【G-04 0】for-in 区间算子
@@ -783,6 +830,10 @@ class SemanticAnalyzer:
         self.base_dir = None          # 被分析单元所在目录（require 相对解析基准）
         self._module_funcs = {}       # 模块名 → {函数名: 参数个数}
         self._module_loading = set()  # require 递归登记的循环防护
+        # 【S2 · 前向声明】顶层函数签名表：名字 → 预登记时的 VarInfo 字典
+        # （身份比对用 —— 声明点据此判定「这次声明是否就是预登记那一个」，
+        # 从而既不误报"已重复定义"，又能抓住真正的重名/被 var 遮蔽）。
+        self._predecl_funcs = {}
     
     def _init_builtin_functions_in_scope(self):
         for func_name in self.builtin_func.functions.keys():
@@ -832,24 +883,48 @@ class SemanticAnalyzer:
     def analyze(self, ast, module_unit=False):
         if not ast or ast == 1:
             return False
-        if module_unit:
-            # 【P1030-2】模块单元两遍制：先登记全部顶层函数（module 作用域），
-            # 再走常规访问。运行期 wrapper 全量安装 module_funcs（序无关），
-            # sema 的声明点注册曾让前向互调误报未定义 —— 两遍制对齐运行期。
-            # 主程序单元保持「先声明后用」（其运行期是顺序求值，前向调用
-            # 本就会失败，sema 不许比运行期更松）。
-            if isinstance(ast, list):
-                for stmt in ast:
-                    if (isinstance(stmt, tuple) and stmt
-                            and stmt[0] == 'func_declaration' and len(stmt) >= 4):
-                        rt = stmt[1] or 'any'
-                        if rt.endswith('_t'):
-                            rt = rt[:-2]
-                        self.variables[stmt[2]] = (
-                            'function', False,
-                            {'params': stmt[3] or [], 'return_type': rt})
+        # 【S2 · 前向声明】顶层函数签名两遍制：主程序与模块单元**同律**。
+        # 旧实现只在 module_unit 时预登记（且判据是 isinstance(ast, list)，
+        # 而解析器实际产出 ('start', stmts, line) 元组 —— 该分支从未生效），
+        # 主程序因此继承"先定义后使用"，与 AOT 的符号绑定/解释器的名字表
+        # 不一致。现在单位内所有顶层函数的**名字与签名**先行可见，调用点
+        # 可在定义之前，相互递归亦然；语句顺序（含顶层 var 的初始化顺序）
+        # 一律不动 —— 这是名字可见性，不是代码重排。
+        self.collect_top_level_funcs(ast)
         self.visit(ast)
         return len(self.errors) == 0
+
+    def collect_top_level_funcs(self, ast):
+        """【S2】收集顶层函数签名（单一真相源）。
+
+        登记面就是 self.variables 的 'function' 条目 —— visit_function_call /
+        visit_function_ref 本来只读这张表，所以"调用点先查表"天然成立。
+        只登记**首次**出现的名字：同名二次声明留给 visit_func_declaration
+        报"已重复定义"（判据 = 该条目是否仍是预登记的那个字典对象）。
+        QOT_FWD_DECL=0 关闭（退回"先定义后使用"）。
+        """
+        if os.environ.get('QOT_FWD_DECL') == '0':
+            return
+        stmts = None
+        if isinstance(ast, tuple) and ast and ast[0] == 'start':
+            stmts = ast[1]
+        elif isinstance(ast, list):
+            stmts = ast
+        for stmt in (stmts or []):
+            if not (isinstance(stmt, tuple) and stmt
+                    and stmt[0] == 'func_declaration' and len(stmt) >= 4):
+                continue
+            name = stmt[2]
+            if name in self._predecl_funcs:
+                continue      # 同名二次声明 → 交给声明点报重复
+            if name in self.variables:
+                continue      # 与内置/已占用名字冲突 → 交给声明点的既有判据
+            rt = stmt[1] or 'any'
+            if rt.endswith('_t'):
+                rt = rt[:-2]
+            info = {'params': stmt[3] or [], 'return_type': rt}
+            self.variables[name] = ('function', False, info)
+            self._predecl_funcs[name] = info
 
     def _prescan_macros(self, ast):
         """【GOD-SELF-G2 §8.24】顶层宏面预登记（先声明后用与主程序同律）：
@@ -1316,7 +1391,14 @@ class SemanticAnalyzer:
     
     def visit_func_declaration(self, node):
         _, return_type, func_name, params, body, line = node if len(node) == 6 else (None, node[1], node[2], node[3], node[4], 0)
-        if func_name in self.variables:
+        # 【S2】若该名字的当前条目仍是 collect_top_level_funcs 预登记的那个
+        # 字典，说明走到的是"签名表里第一次声明"的落点 —— 不算重复定义。
+        # 若中途被 var/其它函数覆盖，字典身份已变 → 照旧报重复（真冲突）。
+        pre = self._predecl_funcs.pop(func_name, None)
+        cur = self.variables.get(func_name)
+        predeclared_here = (pre is not None and isinstance(cur, tuple)
+                            and len(cur) > 2 and cur[2] is pre)
+        if not predeclared_here and func_name in self.variables:
             self.error(f"函数 '{func_name}' 已重复定义", node)
         if return_type.endswith("_t"):
             return_type = return_type[:-2]

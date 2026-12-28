@@ -1,0 +1,15 @@
+// S4 直译器基准 · 容器读写：N 次数组下标读 + 写（INDEX_GET/INDEX_SET 密集）
+// 协议：倒数第二行 = 迭代计数（ns/次），最后一行 = 耗时毫秒。
+var N = 500000;  // @scale
+var a = [0, 0, 0, 0, 0, 0, 0, 0];
+var t0 = time_now_ms();
+for(i in N){
+    var k = i - (i / 8) * 8;
+    a[k] = a[k] + 1;
+}
+var t1 = time_now_ms();
+var s = 0;
+for(i in 8){ s = s + a[i]; }
+output(s);
+output(N);
+output(t1 - t0);

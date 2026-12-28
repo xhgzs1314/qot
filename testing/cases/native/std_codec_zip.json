@@ -1,0 +1,8 @@
+{
+ "name": "std_codec_zip",
+ "runs_on": "native",
+ "compile": { "args": [], "expect_ok": true },
+ "expect": { "exit": 0, "stderr_empty": true },
+ "tags": ["stdlib", "zip"],
+ "note": "std.codec_zip：method=0 的 ZIP 打包/解包内存闭环（无副作用）。产物与 Python zipfile ZIP_STORED 互认（name/testzip/read 全绿）；改一个字节使 CRC 不符时 parse_bytes 返回 null；UTF-8 路径与内容往返一致。时间戳固定为 0 故产物可复现；三引擎同果。"
+}

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""QOT-CI · --suite ci 的实现（ §9.5/§9.6 验收面）。
+"""QOT-CI · --suite ci 的实现
 
 进程内驱动（解释器常驻 → PCH 全程热；各步之间精确重置 qot_cache 的进程内
 统计，拿到**每层 hit/miss 的精确账目**，不靠外部猜测）。
@@ -141,15 +141,23 @@ def _reset_env_caches():
 
 
 def _compile(src, exe, *, opt=True, split=False, env=None):
-    """进程内 AOT 编译。env = dict（临时注入并复原）。返回 (ok, err)。"""
+    """进程内 AOT 编译。env = dict（临时注入并复原）。返回 (ok, err)。
+
+    【后端钉死】本套件是 cpp 管线的验收面（§9.5：K1~K5 审的是 C 文本/
+    toolchain 层缓存）——开发者 shell 里 QOT_AOT_BACKEND=native 会经
+    os.environ 泄漏进进程内编译，把整套断言打歪（toolchain hits=0、
+    k2_base_gen.cpp 不落盘、split 形态 4005）。凡进本套件的编译一律
+    显式钉回 cpp；native 后端的正确性口径在 --suite native（45 用例）。
+    """
     import index
     import qot_cache as qc
     old = {}
+    env = dict(env or {})
+    env['QOT_AOT_BACKEND'] = 'cpp'      # 强制覆盖（caller 传的也压掉）
     try:
-        if env:
-            for k, v in env.items():
-                old[k] = os.environ.get(k)
-                os.environ[k] = v
+        for k, v in env.items():
+            old[k] = os.environ.get(k)
+            os.environ[k] = v
         _reset_env_caches()
         index._aot_compile(src, exe, opt, split_tu=split)
         # 统计在 env 作用域内冲刷（隔离存储场景下文件落对位置）
@@ -160,12 +168,11 @@ def _compile(src, exe, *, opt=True, split=False, env=None):
     except Exception as e:  # noqa: BLE001
         return os.path.exists(exe), '%s: %s' % (type(e).__name__, e)[:300]
     finally:
-        if env:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         _reset_env_caches()
 
 
@@ -558,6 +565,7 @@ def ci_concurrency():
     iso_store = _iso_dir('qot_ci_conc_store_')
     env = dict(os.environ)
     env['QOT_CACHE_DIR'] = iso_store
+    env['QOT_AOT_BACKEND'] = 'cpp'   # ci 验收面 = cpp 管线（防 shell 泄漏）
     exes = [os.path.join(ART, '_conc_%d.exe' % i) for i in range(4)]
     procs = []
     try:
@@ -608,9 +616,12 @@ def ci_watch_daemon():
     exe = os.path.join(ART, '_watch.exe')
     if os.path.exists(exe):
         os.remove(exe)
+    _wenv = dict(os.environ)
+    _wenv['QOT_AOT_BACKEND'] = 'cpp'   # ci 验收面 = cpp 管线（防 shell 泄漏）
     p = subprocess.Popen([sys.executable, 'index.py', 'watch', src, exe],
                          cwd=ROOT, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         env=_wenv,
                          text=True, encoding='utf-8', errors='replace')
     try:
         t0 = time.perf_counter()
@@ -633,7 +644,8 @@ def ci_watch_daemon():
                            'watch 首建超时或产物不可执行（300s）: %r'
                            % out1.strip()[:120])
         t_first = time.perf_counter() - t0
-        if out1.strip() != '2.000000':
+        # 【S3】整数值现在按十进制打印（2 而不是 2.000000）
+        if out1.strip() != '2':
             return _Result('ci_watch_daemon', 'FAIL',
                            '首建输出异常: %r' % out1.strip())
 
@@ -648,7 +660,7 @@ def ci_watch_daemon():
                 rc, out2 = _run_exe(exe, timeout=60)
             except OSError:
                 continue   # 交付窗口（先删旧再硬链新 exe 的瞬间）
-            if rc == 0 and '42.000000' in out2:
+            if rc == 0 and '42' in out2:
                 rebuilt = True
                 break
         t_rebuild = time.perf_counter() - t0
@@ -716,33 +728,41 @@ def ci_module_cache():
     qb.build_split = _spy_bs
     try:
         env = {'QOT_CACHE_DIR': iso_store}
+        # 【P6】增量粒度的统计层随编译器口径切换：
+        #   QOT_COMPILER=py  → 'tu' 层（Python tu_bundle 的 TU 记忆化）；
+        #   QOT_COMPILER=cpp（默认，qotc）→ 'object' 层（TU 文本不变 = 对象
+        #     CAS 命中 —— qotc 确定性发射下增量保证的同构对应物）。
+        incr_layer = ('tu' if os.environ.get('QOT_COMPILER', 'cpp') == 'py'
+                      else 'object')
         # ① 冷建（缓存开、空存储）：全部 TU miss
         ok, err = _compile(main_q, exe, split=True, env=env)
         if not ok:
             return _Result('ci_module_cache', 'FAIL', '冷建失败: %s' % err)
-        _, m0 = _layer_stat('tu', store=iso_store)
+        _, m0 = _layer_stat(incr_layer, store=iso_store)
         n_tus = 1 + len(bundles[-1]['tus'])
         if m0 != n_tus:
             return _Result('ci_module_cache', 'FAIL',
-                           '冷建 TU miss=%d（应 = TU 总数 %d）' % (m0, n_tus))
+                           '冷建 TU miss=%d（应 = TU 总数 %d，层=%s）'
+                           % (m0, n_tus, incr_layer))
         before_out = _run_exe(exe)[1]
 
-        # ② 改叶子（x*7 → x*9）：TU 层只应 miss 叶子（+至多 main）
+        # ② 改叶子（x*7 → x*9）：只应 miss 叶子（+至多 main）
         leaf_text = open(leaf_q, encoding='utf-8').read()
         assert 'x * 7' in leaf_text
         with open(leaf_q, 'w', encoding='utf-8', newline='\n') as f:
             f.write(leaf_text.replace('x * 7', 'x * 9', 1))
-        ph, pm = _layer_stat('tu', store=iso_store)
+        ph, pm = _layer_stat(incr_layer, store=iso_store)
         ok, err = _compile(main_q, exe, split=True, env=env)
         if not ok:
             return _Result('ci_module_cache', 'FAIL', '编辑后重建失败: %s' % err)
-        _, tm1 = _layer_stat('tu', store=iso_store)
+        _, tm1 = _layer_stat(incr_layer, store=iso_store)
         d_miss = tm1 - pm          # 差分 miss 数
         d_hit = n_tus - d_miss     # 本轮查询数 = TU 总数
         after_out = _run_exe(exe)[1]
         if d_miss > 2:
             return _Result('ci_module_cache', 'FAIL',
-                           '改叶子 TU miss=%d（应 ≤2）：TU 记忆化失效面过大' % d_miss)
+                           '改叶子 TU miss=%d（应 ≤2）：增量失效面过大（层=%s）'
+                           % (d_miss, incr_layer))
         if before_out == after_out:
             return _Result('ci_module_cache', 'FAIL', '叶子编辑未生效（输出未变）')
         warm_bundle = bundles[-1]

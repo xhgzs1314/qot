@@ -1,0 +1,13 @@
+{
+ "name": "feat_typed_overflow",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {
+  "exit": 3,
+  "stdout": [],
+  "stderr_empty": false,
+  "stderr_contains": ["[错误] [2000] 可鉴符整数运算溢出：+"]
+ },
+ "tags": ["feat", "audited-native", "typed-overflow", "error-contract"],
+ "note": "V1.36 报告 §2 A1 回归：i32 变量 + 字面量的溢出必须是 [2000] 确定性中止（旧实现静默输出 2147483648）。三档一致由 interp 侧 feat_typed_overflow_interp 与 --safe 交叉钉住。"
+}

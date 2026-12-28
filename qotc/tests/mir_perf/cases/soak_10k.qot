@@ -1,0 +1,25 @@
+// §11 内存门禁：10k 请求闭包 / 对象 / 字符串 / 循环引用 soak
+class SoakNode {
+    var v = "";
+    var next = null;
+    func init(s) { this->v = s; this->next = null; }
+}
+
+any_t func makeCounter(base) {
+    var n = base;
+    return func(x) -> n + x;
+}
+
+var i = 0;
+var acc = 0;
+loop (i < 10000) {
+    var s = "req-" + int_to_str(i) + "-payload";
+    var a = SoakNode(s);
+    var b = SoakNode(s + "-b");
+    a->next = b;
+    b->next = a;                 // 孤立双环，验证分代 cycle GC 回收
+    var c = makeCounter(i);
+    acc = acc + c(1);
+    i = i + 1;
+}
+output("soak_acc=" + int_to_str(acc));

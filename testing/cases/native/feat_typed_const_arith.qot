@@ -1,0 +1,40 @@
+// qotc-only: 可鉴符 A 组回归（常量参与原生化）
+//
+// 定价钉（V1.36 实测报告 §2 问题 A）：
+//   * typed 变量 ± 字面量必须留在静态原生域（checked 算术，不退化 V16）；
+//   * i64 大数 ± 小常量必须保持 i64 精确（不能变成浮点丢精度）；
+//   * typed 函数调用点的常量实参必须直连静态核心（不再 V16 装箱往返）。
+//
+// 溢出的边界情形由 feat_typed_overflow 单独钉（那份是确定性中止）。
+
+i32 m = 2147483640;
+i32 r = m + 7;
+output("r=" + num_to_str_int(r));
+
+i64 a = 9000000000000000000;
+i64 b = a + 1;
+output("b=" + num_to_str_int(b));
+
+i64 c = 7;
+i64 d = c * 3;
+output("d=" + num_to_str_int(d));
+
+i64 func tadd(i64 s, i64 k) {
+    if (s < 0) {
+        return tadd(s + 1, k);
+    }
+    return s + k;
+}
+
+output("t=" + num_to_str_int(tadd(40, 2)));
+
+i64 e = tadd(1, 1);
+output("e=" + num_to_str_int(e));
+
+u32 u = 4294967290;
+u32 v = u + 3;
+output("v=" + num_to_str_int(v));
+
+f64 x = 1.5;
+f64 y = x * 2.0;
+output("y=" + num_to_str_int(y));

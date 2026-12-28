@@ -1,0 +1,75 @@
+// std.qrcode 差分：版本选择、矩阵、ASCII、失败哨兵
+// 关键口径：
+//   - "HELLO WORLD" M = v1（21×21），暗模块数 232（ISO 掩码 4）
+//   - "QR CODE TEST 42" H = v3（29×29），暗模块数 426（2 块 RS 交织）
+//   - 55×'A' H = v6（41×41），暗模块数 870（4 块 RS 交织）
+//   - 300×'B' H 超出 v10 容量 → version 0 / matrix null / ascii ""
+require "../../../std/qrcode.qot";
+
+output(qrcode##version("A", "M"));
+output(qrcode##version("QR CODE TEST 42", "H"));
+output(qrcode##version("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "H"));
+output(qrcode##version("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "H"));
+output(qrcode##version("A", "Z"));
+output(qrcode##version("A", ""));
+
+var m = qrcode##matrix("HELLO WORLD", "M");
+output(arr_len(m));
+output(arr_len(m[0]));
+var dark = 0;
+var r = 0;
+loop (r < arr_len(m)) {
+    var c = 0;
+    loop (c < arr_len(m[r])) {
+        dark = dark + m[r][c];
+        c = c + 1;
+    }
+    r = r + 1;
+}
+output(dark);
+output(m[0][0] + 0);
+output(m[0][20] + 0);
+output(m[20][0] + 0);
+
+var m6 = qrcode##matrix("QR CODE TEST 42", "H");
+var d6 = 0;
+var r6 = 0;
+loop (r6 < arr_len(m6)) {
+    var c6 = 0;
+    loop (c6 < arr_len(m6[r6])) {
+        d6 = d6 + m6[r6][c6];
+        c6 = c6 + 1;
+    }
+    r6 = r6 + 1;
+}
+output(arr_len(m6));
+output(d6);
+
+var m4 = qrcode##matrix("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "H");
+var d4 = 0;
+var r4 = 0;
+loop (r4 < arr_len(m4)) {
+    var c4 = 0;
+    loop (c4 < arr_len(m4[r4])) {
+        d4 = d4 + m4[r4][c4];
+        c4 = c4 + 1;
+    }
+    r4 = r4 + 1;
+}
+output(arr_len(m4));
+output(d4);
+
+var bad = qrcode##matrix("X", "Z");
+output(is_null(bad));
+output(str_len(qrcode##ascii("X", "Z")));
+output(qrcode##svg("should_not_exist.svg", "X", "Z"));
+output(qrcode##png("should_not_exist.png", "X", "Z"));
+
+// PNG 编码自足性：不写文件，直接检查字节流长度/签名/CRC 尾
+var pb = qrcode##_qr_png_bytes("HI", "L", 2);
+output(arr_len(pb));
+output(pb[0]);
+output(pb[1]);
+output(pb[arr_len(pb) - 1]);
+
+output(qrcode##ascii("HI", "L"));

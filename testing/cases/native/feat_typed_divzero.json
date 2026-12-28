@@ -1,0 +1,13 @@
+{
+ "name": "feat_typed_divzero",
+ "runs_on": "native",
+ "compile": {"args": [], "expect_ok": true},
+ "expect": {
+  "exit": 3,
+  "stdout": [],
+  "stderr_empty": false,
+  "stderr_contains": ["[错误] [2000] 可鉴符整数除零：int_div"]
+ },
+ "tags": ["feat", "audited-native", "typed-divzero", "error-contract"],
+ "note": "V1.36 报告 §4 问题 C 回归：typed 整数除零确定性中止。动态域 int_div(var,0) 仍返回 -1（见 interp 侧 bound 用例），三档不再分裂。"
+}

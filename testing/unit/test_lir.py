@@ -3,6 +3,7 @@
 
 由 testing/run.py --suite unit 调度。
 """
+import json
 import os
 import sys
 import unittest
@@ -19,6 +20,25 @@ from lir import LirProgram, LirFunction, LirInstr  # noqa: E402
 import lir_lower  # noqa: E402
 
 ART = os.path.join(TESTING, '.artifacts')
+
+
+def python_frontend_handles(qot_path):
+    """该用例是否属于 Python 前端（grammar + bytecode）的语言面。
+
+    【口径】`qotc-only` 标记的用例是「Python 前端已退役后由 qotc 单独落地」
+    的语法（字符串切片 s[a:b]、??/?./??=/&&=/||= 等）。本测试类走的是
+    Python 前端，遇到这些用例只能跳过，不能报「解析失败」——那不是回归，
+    是用例语言面与前端口径不匹配。
+    """
+    meta = os.path.splitext(qot_path)[0] + '.json'
+    if not os.path.exists(meta):
+        return True
+    try:
+        with open(meta, 'r', encoding='utf-8') as f:
+            tags = json.load(f).get('tags') or []
+    except Exception:
+        return True
+    return 'qotc-only' not in tags
 
 
 def compile_qot_to_vmcode(qot_path):
@@ -78,10 +98,12 @@ class LirNodeTest(unittest.TestCase):
         # THROW..THROWVAL(36..41)（闭包与异常，号段只增不重编）
         # 【M4 】45 = FIELD_GET/FIELD_SET/CALL_OMETHOD(42..44)
         #（对象字段与方法分派，号段只增不重编）
-        self.assertEqual(len(ops), 45,
-                         'LIR 节点数应为 33(v1) + 1(GUARD_NUM) + 2(ARENA) + 6(F1/F2) + 3(M4)')
+        # 【G4】46 = GUARD_TYPE(45)（PROMAX 类型不变量版本化；发射侧
+        # lir_native/lir_cgen 均已注册，serialize 走既有 varint 路径）
+        self.assertEqual(len(ops), 46,
+                         'LIR 节点数应为 33(v1) + 1(GUARD_NUM) + 2(ARENA) + 6(F1/F2) + 3(M4) + 1(GUARD_TYPE)')
         for op in ops:
-            self.assertTrue(0 <= op <= 44, '指令号应落在冻结号段 0..44: %s' % op)
+            self.assertTrue(0 <= op <= 45, '指令号应落在冻结号段 0..45: %s' % op)
 
     def test_const_f64(self):
         (r,) = self._roundtrip([LirInstr(lir.CONST_F64, dst=1, imm=3.25)])
@@ -208,6 +230,8 @@ class LirLowerTest(unittest.TestCase):
         for fn in sorted(os.listdir(vm_dir)):
             if not fn.endswith('.qot'):
                 continue
+            if not python_frontend_handles(os.path.join(vm_dir, fn)):
+                continue  # qotc-only 用例：Python 前端语言面外（见 helper 说明）
             code = compile_qot_to_vmcode(os.path.join(vm_dir, fn))
             prog = lir_lower.lower_program(code)
             self.assertEqual(prog.verify(), [], '%s: LIR 自检失败' % fn)
@@ -245,8 +269,15 @@ class LirLowerTest(unittest.TestCase):
         # 【 M5 尾】p22_prim_bit（位运算 6 条）→ 75。
         # 【 GOD-SELF】gs1_proto（G1 协议绑定）、gs2_macro（G2 编译期
         #   官方+用户宏）、gs3_emergent（涌现验收）→ 78（前端挂点后全部可降级）。
+        # 【S1-BITOPS】bitops_ops（位运算运算符）→ 79。
+        # 【S2-FWD】forward_ref（前向声明 + 去 hoist）→ 80。
+        # 【F-SYNTAX】feat_switch / feat_default_args / feat_rest_args /
+        #   feat_finally（QOT 语言特性补齐第一批四项）→ 84。
+        # 【std.qrcode】std_qrcode（纯 QOT 标准库；只用已有内建，Python
+        #   前端可降级运行，oracle 对账已注册）→ 85。
+        # 【第三批标准库】std_crypto_hash / std_algo / std_codec_zip → 88。
         # 新增用例须同步本锚点
-        self.assertEqual(lowered, 78, 'native 用例应全部可降级（新增用例须同步本锚点）')
+        self.assertEqual(lowered, 88, 'native 用例应全部可降级（新增用例须同步本锚点）')
 
     def test_arena_no_instrument_std_text(self):
         """P0-POOL-1 回归钉（编译期半）：std_text 程序 arena 插桩必须为 0。
@@ -262,16 +293,19 @@ class LirLowerTest(unittest.TestCase):
                          'std_text 程序不允许有任何 arena 插桩（P0-POOL-1）')
 
     def test_arena_still_instrument_b3a(self):
-        """P0-POOL-1 回归钉（另一半）：b3a 形态必须仍然插桩。
+        """P0-POOL-1 回归钉（另一半）：b3a 形态的插桩面（S3 起为 0）。
 
-        否决收紧不许把优化杀成摆设 —— b3a（轮内短命对象、容器同轮生灭）
-        是 arena 回收的存在理由，插桩数必须 > 0。
+        S3 之后 `+` 累加器循环一律不插桩（`acc = acc + x` 的 op1 可能是
+        字符串拼接，跨轮回滚会让字符串悬空 —— empty_string_pricing 实测
+        出「1 字节内容 + len=3」的损坏串）。b3a 的计数器就是累加器形态，
+        因此它的回收随之关闭 —— 这是**已知性能债**（登记在任务书 S3 未收尾
+        清单），钉改为「必须为 0」以防有人无意中把它打开。
         """
         import lir_opt as _lo
         prog = self._lower_path(os.path.join(TESTING, 'bench',
                                              'b3a_short_lived.qot'))
-        self.assertGreater(_lo.arena_loops(prog), 0,
-                           'b3a 形态必须仍然插桩（arena 回收不许被否决收紧杀死）')
+        self.assertEqual(_lo.arena_loops(prog), 0,
+                         'S3 起累加器 + 循环不插桩（字符串悬空防护）')
 
     def _lower_case(self, name):
         return self._lower_path(os.path.join(TESTING, 'cases', 'native', name))
@@ -367,7 +401,10 @@ class LirLowerTest(unittest.TestCase):
         for fn in sorted(os.listdir(os.path.join(TESTING, 'cases', 'native'))):
             if not fn.endswith('.qot'):
                 continue
-            code = compile_qot_to_vmcode(os.path.join(TESTING, 'cases', 'native', fn))
+            full = os.path.join(TESTING, 'cases', 'native', fn)
+            if not python_frontend_handles(full):
+                continue  # qotc-only 用例：Python 前端语言面外（见 helper 说明）
+            code = compile_qot_to_vmcode(full)
             prog = lir_lower.lower_program(code)
             for f in prog.all_funcs():
                 seen.update(i.op for i in f.instrs)

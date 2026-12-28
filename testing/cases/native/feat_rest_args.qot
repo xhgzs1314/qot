@@ -1,0 +1,60 @@
+// qotc-only: QOT 语言特性补齐（可变参数）——Python 前端已退场，本用例只对 qotc 生效
+// 语义定价（定义侧收集 `name...` / `...name`）：
+//   * 多余实参打包成**数组**绑定到 rest 形参；
+//   * 零个多余实参 → 空数组（不是 null）；
+//   * rest 必须最后（负例见 syntax/err_rest_not_last）；
+//   * 与默认参数共存：默认参数在前、rest 最后；
+//   * 动态分派（obj->m）只在同名方法签名一致时打包，签名冲突时退回
+//     "多余实参被忽略"的既有无害定价。
+number_t func mysum(base, rest...) {
+    var total = base;
+    for (idx in 0..glen(rest)) {
+        total += rest[idx];
+    }
+    return total;
+}
+
+output(mysum(1));
+output(mysum(1, 2));
+output(mysum(1, 2, 3, 4));
+output(glen(mysum(1, 2, 3)));
+output(glen(mysum(1)));
+
+// 前缀省略号形态等价
+number_t func mysum2(base, ...rest) {
+    return mysum(base, 9);
+}
+output(mysum2(1));
+
+// 默认参数 + 可变参数混用
+string_t func fmt(tag, sep = ":", rest...) {
+    var out = tag + sep;
+    for (idx in 0..glen(rest)) {
+        out += rest[idx];
+    }
+    return out;
+}
+output(fmt("a"));
+output(fmt("a", "-"));
+output(fmt("a", "-", "x", "y", "z"));
+
+// 方法上的可变参数（同名签名一致 → 打包）
+class Bag {
+    var n;
+    func init() {
+        this->n = 0;
+    }
+    number_t func addall(base, rest...) {
+        var total = base + this->n;
+        for (idx in 0..glen(rest)) {
+            total += rest[idx];
+        }
+        this->n += 1;
+        return total;
+    }
+}
+var b = Bag();
+output(b->addall(1));
+output(b->addall(1, 2));
+output(b->addall(1, 2, 3, 4));
+output("end");

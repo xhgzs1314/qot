@@ -1,0 +1,29 @@
+{
+ "name": "http2_h2c",
+ "runs_on": "native",
+ "compile": {
+  "args": [],
+  "expect_ok": true
+ },
+ "setup": [
+  "{PY} testing/tools/h2c_srv.py 47306"
+ ],
+ "expect": {
+  "exit": 0,
+  "stderr_empty": true,
+  "stdout": [
+   "true",
+   "200",
+   "Hello HTTP/2!",
+   "true",
+   "true"
+  ]
+ },
+ "tags": [
+  "net",
+  "http2",
+  "hpack",
+  "p1"
+ ],
+ "note": "std/http2_client 的 h2c prior-knowledge 端到端：连接前缀 + SETTINGS/ACK + HEADERS(HPACK indexed) + DATA + WINDOW_UPDATE。夹具 testing/tools/h2c_srv.py。HTTPS 的 ALPN 协商见 §7.4 的人工记录（nghttp2.org / cloudflare.com / example.com 均实测 200）。"
+}

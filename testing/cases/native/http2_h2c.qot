@@ -1,0 +1,32 @@
+// ============================================================================
+// HTTP/2 客户端钉（h2c prior knowledge，不需要 TLS/ALPN）
+// 规格：README「std/http2_client：HTTP/2 + HPACK」
+// ----------------------------------------------------------------------------
+// 夹具 testing/tools/h2c_srv.py 只做最小 h2 服务端：回 SETTINGS/ACK、
+// HEADERS（HPACK indexed :status 200）+ DATA。
+// 同时钉 HPACK 静态表、C++ Huffman 内建、帧层与 WINDOW_UPDATE 处理。
+// ============================================================================
+
+require "../../../std/http2_client.qot";
+
+var r = null;
+var tries = 0;
+var ready = false;
+loop (ready == false) {
+    r = http2_client##http2_get("http://127.0.0.1:47306/x");
+    if (r != null) {
+        ready = true;
+    } else {
+        tries = tries + 1;
+        if (tries >= 25) {
+            ready = true;
+        } else {
+            time_sleep_ms(200);
+        }
+    }
+}
+output(r != null);                          // true
+output(dict_get(r, "status"));              // 200
+output(dict_get(r, "body"));                // Hello HTTP/2!
+output(dict_get(r, "h2"));                  // true（明确走 h2，没有降级）
+output(dict_has(dict_get(r, "headers"), ":status"));  // true（HPACK 解出 :status）
