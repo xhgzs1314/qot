@@ -23,7 +23,7 @@
 
         <div class="doc-body">
             <h2>1. 先问：真的需要改编译器吗</h2>
-            <p>语言内核是<strong>冻结面</strong>——它的语法、字节码、原生后端都是稳定契约。扩展之前先在下面三层里找答案：</p>
+            <p>扩展之前先在下面三层里找答案，绝大多数需求无需改动语言内核：</p>
             <table>
                 <thead>
                     <tr>
@@ -69,8 +69,8 @@ macro 如果(条件, 那么体, 否则体) {
     output("不及格");
 }</code></pre>
             <blockquote class="note">
-                <strong>为什么用宏而不是改词法器？</strong>宏在编译期展开，产物就是普通 <code>if</code> 语句——
-                执行性能与手写完全一致；而改词法器会动到语言内核的稳定面，还要同步字节码、原生后端与测试。
+                <strong>为什么用宏而不是改词法器？</strong>宏在编译期展开，产物就是普通 <code>if</code> 语句，
+                不需要改动语言内核。
             </blockquote>
 
             <h2>3. 用协议做自定义运算</h2>
@@ -95,59 +95,10 @@ macro 字段(目标, 名称, 表达式) {
               "args": [目标, 名称, 表达式] &gt;&amp;;
 }</code></pre>
             <p>配合标准库（校验、统计、文件）与协议（元类型运算），一个小型 DSL 通常只需要几百行 .qot。</p>
-            <h2>5. 扩展语言内核（进阶 · 冻结面）</h2>
-            <p>只有当需求确实无法在库层表达时，才需要改编译器。下面是内核各层的位置与约束——这份地图能帮你判断
-                「改哪里、要连带改什么」。</p>
-            <table>
-                <thead>
-                    <tr>
-                        <th>层</th>
-                        <th>仓库位置</th>
-                        <th>要连带做的事</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>
-                        <td>词法</td>
-                        <td><code>token_char.py</code>（关键字表）、<code>grammar.py</code> 的 tokens</td>
-                        <td>新关键字要在词法层登记；<code>__</code> 前缀是编译器保留</td>
-                    </tr>
-                    <tr>
-                        <td>语法</td>
-                        <td><code>grammar.py</code>（PLY 产生式 + 优先级表）</td>
-                        <td>改产生式必须同步语义分析（<code>visit_*</code>）与节点字段登记表</td>
-                    </tr>
-                    <tr>
-                        <td>语义分析</td>
-                        <td><code>grammar.py</code> 的 <code>visit_*</code> 系列</td>
-                        <td>新节点要有类型推断规则；无法静态判定的事务要明确回落口径</td>
-                    </tr>
-                    <tr>
-                        <td>字节码</td>
-                        <td><code>bytecode.py</code></td>
-                        <td>新节点要有编译分支；解释器与原生后端两侧都要能跑</td>
-                    </tr>
-                    <tr>
-                        <td>中间表示与原生后端</td>
-                        <td><code>lir_lower.py</code> / <code>lir_opt.py</code> / <code>lir_cgen.py</code> / <code>ot-asset/c/aot/qot_aot_runtime.h</code></td>
-                        <td>新增指令要同步 LIR 降级、栈模型、优化 pass 与运行时</td>
-                    </tr>
-                    <tr>
-                        <td>内置函数</td>
-                        <td><code>builtins.toml</code>（唯一真相源）</td>
-                        <td>登记后跑三侧对账脚本，确保解释器 / 原生后端 / 清单一致</td>
-                    </tr>
-                </tbody>
-            </table>
-
-            <h3>5.1 改内核的纪律</h3>
-            <ol>
-                <li><strong>先写失败用例</strong>：新语法先有一张「应当编译失败」或「应当得到某结果」的钉。</li>
-                <li><strong>两侧同改</strong>：解释器与原生后端必须同时支持；只改一侧会让差分测试立刻报警。</li>
-                <li><strong>清单与文档同步</strong>：内置函数改 <code>builtins.toml</code>，
-                    语言能力改 README 与本站手册——文档与实现必须一致。</li>
-                <li><strong>三侧对账</strong>：内置函数改动后跑一次对账脚本，确认清单与两侧注册面没有漂移。</li>
-            </ol>
+            <h2>5. 扩展语言内核</h2>
+            <p>只有当需求确实无法在库层表达时，才需要改动语言本体。现行语言实现集中在 <code>qotc/</code>（C++ 前端、直译器与运行时），
+                内建函数清单见 <code>builtins.toml</code>。改动内核需保证 <code>qotc run</code> 与 <code>qotc build</code> 行为一致，
+                并同步更新 <a href="doc.html">语言总述</a> 与本站相关手册。历史源码开发路径不属于发行版。</p>
 
             <h2>6. 常见坑</h2>
             <table>
@@ -171,18 +122,18 @@ macro 字段(目标, 名称, 表达式) {
                     </tr>
                     <tr>
                         <td>用了 <code>__</code> 前缀命名</td>
-                        <td>函数体内读到 <code>null</code></td>
-                        <td>双下划线是编译器保留名，用户代码改用单下划线前缀</td>
+                        <td>与内部保留名冲突</td>
+                        <td>用户代码改用单下划线前缀</td>
                     </tr>
                     <tr>
-                        <td>在原生程序里用了仅解释器函数</td>
-                        <td>编译期报「该内置在原生后端缺席」</td>
-                        <td>查 <a href="function_inside.html">内置函数参考</a> 的两列可用性</td>
+                        <td>用了仅历史后端可用的函数</td>
+                        <td>编译期报未支持函数/内建</td>
+                        <td>查 <a href="function_inside.html">内置函数参考</a> 的 <code>qotc</code> 可用性标注</td>
                     </tr>
                     <tr>
-                        <td>模块私有名与主程序撞名</td>
-                        <td>编译期重定义失败</td>
-                        <td>模块内私有名加模块前缀（如 <code>_my_</code>）</td>
+                        <td>模块私有名与主程序同名</td>
+                        <td>引用产生歧义</td>
+                        <td>用 <code>模块名##函数名</code> 显式限定，私有名加模块前缀</td>
                     </tr>
                 </tbody>
             </table>
@@ -190,7 +141,7 @@ macro 字段(目标, 名称, 表达式) {
             <h2>7. 延伸阅读</h2>
             <ul>
                 <li><a href="stdlib.html">标准库</a>——库层能力的现状</li>
-                <li><a href="protocols.html">协议元语</a>——11 个协议方法与绑定规则</li>
+                <li><a href="protocols.html">协议元语</a>——16 个协议方法与绑定规则</li>
                 <li><a href="macros.html">编译期宏</a>——节点契约、错误面、上限</li>
                 <li><a href="objects.html">类与对象</a>——对象模型细则</li>
                 <li><a href="funcdoc.html">原生插件开发</a>——把能力放进 C 侧</li>

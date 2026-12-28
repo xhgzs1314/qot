@@ -163,17 +163,22 @@ def generate():
                '}\n')
     out.append('}  // namespace\n\n')
     out.append('extern "C" {\n')
+    out.append('int qotmir_builtin_id(const char* name) {\n'
+               '    return name ? mir_builtin_lower(name) : -1;\n'
+               '}\n')
     out.append('int qotmir_builtin_exists(const char* name) {\n'
                '    return name && mir_builtin_lower(name) >= 0 ? 1 : 0;\n'
                '}\n')
-    out.append('int qotmir_builtin_raw(const char* name, void* out, const void* args, int argc) {\n'
-               '    if (!name) return 0;\n'
-               '    int idx = mir_builtin_lower(name);\n'
-               '    if (idx < 0) return 0;\n'
+    out.append('int qotmir_builtin_raw_by_id(int idx, void* out, const void* args, int argc) {\n'
+               '    if (idx < 0 || static_cast<size_t>(idx) >= kMirBuiltinCount) return 0;\n'
                '    V16* a = const_cast<V16*>(reinterpret_cast<const V16*>(args));\n'
                '    if (out) *reinterpret_cast<V16*>(out) = kMirBuiltins[idx].fn(a, argc);\n'
                '    else (void)kMirBuiltins[idx].fn(a, argc);\n'
                '    return 1;\n'
+               '}\n')
+    out.append('int qotmir_builtin_raw(const char* name, void* out, const void* args, int argc) {\n'
+               '    if (!name) return 0;\n'
+               '    return qotmir_builtin_raw_by_id(mir_builtin_lower(name), out, args, argc);\n'
                '}\n')
     out.append('}  // extern "C"\n')
     return ''.join(out), len(rows)

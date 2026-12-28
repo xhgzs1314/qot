@@ -1,15 +1,15 @@
 # QOT 语言
 
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![platform](https://img.shields.io/badge/platform-Windows-blue.svg)]()
+[![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue.svg)]()
 [![version](https://img.shields.io/badge/version-qotc%200.1.0-orange.svg)]()
 
-QOT 是一门动态类型语言。发行版由 `qotc/qotc.exe` 与 `qotc/runtime/` 组成，提供两种执行方式：
+QOT 是一门动态类型语言。发行版由 `qotc/qotc.exe`（Linux 为 `qotc/qotc`）与 `qotc/runtime/` 组成，提供两种执行方式：
 
-- `qotc run`：C++ 直译器，无需 Python 与 C++ 工具链，适合开发和脚本化使用；
-- `qotc build`：AOT 编译，生成独立 Windows 可执行文件，适合交付。
+- `qotc run`：源码直译，无需 C++ 工具链，适合开发与脚本任务；
+- `qotc build`：生成独立可执行文件，适合交付。
 
-两种方式共用同一套运行时、内存模型、内建函数和语义规则，程序行为一致。
+两种方式共用同一套前端、运行时、内建函数与语义规则，同一程序在两种方式下输出一致。支持 Windows x64 与 Linux x64。
 
 # 目录
 
@@ -31,10 +31,9 @@ QOT 是一门动态类型语言。发行版由 `qotc/qotc.exe` 与 `qotc/runtime
 - [异常](#异常)
 - [FFI 与原生插件](#ffi-与原生插件)
 - [图形界面](#图形界面)
-- [包模式](#包模式)
 - [错误处理](#错误处理)
 - [执行模型](#执行模型)
-- [历史产物](#历史产物)
+- [兼容与历史产物](#兼容与历史产物)
 - [项目结构](#项目结构)
 - [许可证](#许可证)
 
@@ -47,22 +46,14 @@ QOT 是一门动态类型语言。发行版由 `qotc/qotc.exe` 与 `qotc/runtime
 ```
 qotc/
 ├── qotc.exe              # 命令行入口：run / build / --emit=...
-└── runtime/              # 运行时资源
-    ├── qot_aot_runtime.h
-    ├── qot_tls.h          # TLS 客户端后端（SChannel / OpenSSL）
-    ├── qotrt.lib
-    └── gui_*.o
+└── runtime/              # 运行时资源与运行库
 ```
 
-`qotc.exe` 已包含编译器、直译器和图形界面支持。`qotc run` 不依赖 Python，也不调用 g++；`qotc build` 需要本机的 C++ 工具链。
+`qotc run` 不依赖外部工具链。`qotc build` 需要本机 C++ 工具链（Windows 为 MinGW-w64 的 `g++`，Linux 为 `build-essential`；Linux 还需 `libssl-dev`）。可用环境变量 `QOT_CXX` 指定编译器。
+
+在 Linux 源码目录下执行 `make -j` 可构建 `qotc/qotc` 及相应运行库。
 
 ## 运行程序
-
-```
-qotc run hello.qot
-```
-
-例如：
 
 ```
 // hello.qot
@@ -81,59 +72,52 @@ qotc build hello.qot -o hello.exe
 hello.exe
 ```
 
-默认使用 C 后端，需要本机 g++。使用 `--native` 时走内置 x64 后端：
-
-```
-qotc build hello.qot -o hello.exe --native
-```
+`-o` 缺省为当前目录下的同名 `.exe`。
 
 # 命令行
 
 ## qotc run
 
 ```
-qotc run <源.qot> [--stage=lower] [--inline] [--opt] [--no-color]
+qotc run <源.qot> [--no-ownership] [--no-color]
 ```
 
-直接执行源码。常用场景是开发、调试和不需要独立可执行文件的脚本任务。`run` 始终在编译期展开 `require`，无需额外设置。
+直接执行源码。`--stage`、`--opt`、`--inline` 作为历史兼容选项保留，会被忽略。
 
 ## qotc build
 
 ```
-qotc build <源.qot> [-o 输出.exe] [--native] [--dev] [--safe] [--no-cache] [-v]
+qotc build <源.qot> [-o 输出.exe] [--no-ownership] [--mir-stats] [--emit-asm=路径] [-v] [--no-color]
 ```
 
 - `-o`：指定输出路径，缺省为当前目录下的同名 `.exe`；
-- `--native`：使用 x64 后端，不生成中间 C++ 源码；
-- `--dev`：开发档优化，编译更快；
-- `--safe`：安全档（完整运行时检查），用于排查裸档下的类型假设问题；
-- `--no-cache`：跳过内容寻址缓存；
-- `-v`：打印缓存命中与耗时。
+- `--no-ownership`：关闭默认启用的显式所有权处理，用于对照排查；
+- `--mir-stats`：输出编译统计；
+- `--emit-asm=路径`：保留生成的汇编文本；
+- `-v`：打印构建结果。
+
+显式指定 `--native`、`--split`、`--dll`、`--safe`、`--emit-c` 时走历史后端，仅用于维护旧项目，见「兼容与历史产物」。
 
 ## 中间产物
 
 ```
-qotc --in=<源.qot> --emit=tokens|ast|astopt|qtc|lir|cpp|asm|exe|cppsplit|merged [--out=<路径>]
+qotc --in=<源.qot> --emit=mir|qbe|qasm|tokens|ast|astopt|qtc|lir|cpp|asm|exe|cppsplit|merged [--out=<路径>]
 ```
 
 常用产物：
 
 | 产物 | 说明 |
 | --- | --- |
-| `cpp` | 自包含 C++ 源码 |
-| `asm` | x64 GAS 汇编 |
-| `lir` | 中间表示，可按 `--stage` 选择阶段 |
-| `qtc` | 历史字节码格式 |
+| `mir` | 编译期中间表示 |
+| `qbe` | 机器层中间文本 |
+| `qasm` | 生成的 x64 汇编 |
+| `tokens` / `ast` / `astopt` | 词法与语法分析产物 |
 | `exe` | 直接生成可执行文件 |
-| `merged` | `require` 内联后的单文件源码 |
+| `qtc` / `lir` / `cpp` / `cppsplit` / `merged` | 历史工具链产物 |
 
-`--sema` 输出语义检查信息，`--opt` 启用编译优化，`--inline` 展开脚本模块，`--no-color` 关闭彩色诊断。
+`--sema` 输出语义检查信息，`--no-color` 关闭彩色诊断。
 
-## 源码开发路径
-
-仓库内的 `index.py` 与 `qguoat` 属于源码开发路径，不是发行版必需组件。它们保留用于历史工具链维护和开发测试。正式使用请以 `qotc` 为准。
-
-`qguoat hdps` 启动本地帮助站点；也可以直接用浏览器打开 `plugin/` 目录下的离线文档。
+构建结果会缓存在用户缓存目录；设置 `QOT_CACHE_DIR` 可指定其位置。离线文档可直接用浏览器打开 [plugin/index.html](plugin/index.html)。
 
 # 语言基础
 
@@ -155,7 +139,7 @@ QOT 使用 `//` 单行注释，没有块注释。
 var x = 1;   // 行尾注释
 ```
 
-以 `@-@-@` 开头的行是注解。注解必须独占一行，不产生运行时行为，用于向编译器传递指令。
+以 `@-@-@` 开头的行是注解，必须独占一行，不产生运行时行为，用于向编译器传递指令。
 
 ```
 @-@-@ rule::nowarning
@@ -163,16 +147,16 @@ var x = 1;   // 行尾注释
 
 ## 关键字
 
-- 控制结构：`if`、`else`、`eif`、`loop`、`for`、`in`、`continue`
+- 控制结构：`if`、`else`、`eif`、`loop`、`for`、`in`、`continue`、`stop`
 - 变量声明：`var`、`const`
 - 函数：`func`、`return`
 - 类型说明符：`number_t`、`string_t`、`boolean_t`、`array_t`、`any_t`
 - 类与宏：`class`、`macro`
-- 其他：`null`、`stop`、`true`、`false`、`require`
+- 其他：`null`、`true`、`false`、`require`、`try`、`catch`、`throw`、`switch`、`case`、`default`、`finally`
 
 QOT 没有 `while`、`break`、`else if` 关键字。条件循环使用 `loop`，跳出循环使用 `stop`，多层条件使用 `eif`。
 
-`output`、`strings` 等是内置函数，不是关键字。
+`output`、`strings` 等是内建函数，不是关键字。
 
 # 数据类型
 
@@ -205,14 +189,7 @@ output(7 / 2);    // 3.500000
 
 ## 字符串
 
-字符串使用单引号或双引号包裹，内容是 UTF-8 文本。
-
-```
-"Hello, QOT";
-'中文字符串';
-```
-
-字符串不可变。`s[1]` 可读取指定位置的字符，写入字符不会生效。
+字符串使用单引号或双引号包裹，内容是 UTF-8 文本。字符串不可变。`s[1]` 可读取指定位置的字符，写入字符不会生效。
 
 ```
 var s = "hello";
@@ -249,8 +226,6 @@ a[1] = 9;
 ```
 
 下标从 0 开始。越界读取返回 `null`，越界写入被忽略。
-
-数组下标与长度示例：
 
 ```
 output(glen(a));    // 3
@@ -350,9 +325,9 @@ number_t func add(a, b) {
 | `^` | 幂运算，右结合 |
 | `-`（一元） | 取负 |
 
-QOT 没有 `++`、`--` 自增自减运算符，也没有 `**` 运算符。`^` 不是按位异或。
+QOT 没有 `++`、`--` 自增自减运算符，也没有 `**` 运算符。`^` 不是按位异或；异或写作 `^^`。
 
-位运算运算符（推荐写法，与 `bit_*` 内建同义）：
+位运算符与等价内建：
 
 | 运算符 | 含义 | 等价内建 |
 | --- | --- | --- |
@@ -362,11 +337,6 @@ QOT 没有 `++`、`--` 自增自减运算符，也没有 `**` 运算符。`^` �
 | `~` | 按位取反（一元） | `bit_not` |
 | `<<` | 左移 | `bit_shl` |
 | `>>` | 算术右移 | `bit_shr` |
-
-`^` 仍是幂运算，**不是**异或；异或必须写 `^^`。
-控制流只有 `loop (...)`（while 形式）与 `loop (init; cond; step)`，
-**没有** `break`、`while` 关键字、`else if`（要写嵌套 `else { if ... }`）；
-提前退出循环用标志变量。写标准库前先按本节与 `testing/cases/native/bitops_ops.qot` 核对语法。
 
 ## 比较与逻辑运算符
 
@@ -380,13 +350,9 @@ QOT 没有 `++`、`--` 自增自减运算符，也没有 `**` 运算符。`^` �
 if (isVip || (age > 60 && hasCard)) { ... }
 ```
 
-## 赋值运算符
+## 赋值与三元表达式
 
-支持 `=`、`+=`、`-=`、`*=`、`/=`、`%=`。复合赋值只能用于变量名，不能用于数组下标或字典键。
-
-赋值是语句，不是表达式。不能连等，也不能写在条件或参数里。
-
-## 三元表达式
+支持 `=`、`+=`、`-=`、`*=`、`/=`、`%=`。复合赋值只能用于变量名，不能用于数组下标或字典键。赋值是语句，不是表达式，不能连等，也不能写在条件或参数里。
 
 ```
 var sign = x > 0 ? "pos" : "neg";
@@ -424,37 +390,30 @@ if (x > 0) {
 ## for 循环
 
 ```
-for (i in 5) { ... }             // 0,1,2,3,4
-for (i in 0..5) { ... }          // 0,1,2,3,4
-for (i in 10..0 by -2) { ... }   // 10,8,6,4,2
+for (i in 5) { ... }                  // 0,1,2,3,4
+for (i in 0..5) { ... }               // 0,1,2,3,4
+for (i in 10..0 by -2) { ... }        // 10,8,6,4,2
+for (i in 0..1 by 0.25) { ... }       // 小数步长
 for (x in array) { ... }
 for (ch in "hello") { ... }
 for (k in dict) { ... }
 ```
 
-`A..B` 是半开区间，不包含 B。`by` 后的步长必须是编译期数字字面量。数字 `0`、负数与布尔值作为迭代对象时循环零次。
+`A..B` 是半开区间，不包含 B。`by` 指定步长，可为小数或负数；对数组、字符串、字典迭代时也可按步长取元素。数字 `0`、负数与布尔值作为迭代对象时循环零次。
 
-## loop 循环
+## loop 循环与循环控制
 
 ```
 var i = 0;
 loop (i < 10) {
+    if (i % 2 == 0) { continue; }
+    if (i == 7) { stop; }
     output(i);
     i = i + 1;
 }
 ```
 
-## 循环控制
-
 `stop;` 跳出最内层循环，`continue;` 跳过本轮剩余语句并进入下一轮。
-
-```
-for (i in 10) {
-    if (i % 2 == 0) { continue; }
-    if (i == 7) { stop; }
-    output(i);
-}
-```
 
 # 函数
 
@@ -468,9 +427,7 @@ number_t func add(a, b) {
 }
 ```
 
-返回类型只能是 `number_t`、`string_t`、`boolean_t`、`array_t`、`any_t`。参数列表只写参数名，不写类型。
-
-返回类型用于静态检查，不在运行期做类型约束。
+返回类型只能是 `number_t`、`string_t`、`boolean_t`、`array_t`、`any_t`。参数列表只写参数名，不写类型。返回类型用于静态检查，不在运行期做类型约束。
 
 ## 参数个数
 
@@ -486,7 +443,11 @@ f(1, 2, 3);   // a=2, b=3
 函数引用使用 `&(?)函数名(预置参数)`：
 
 ```
-vg_button_on_click(btn, &(?)on_click(1));
+number_t func add_offset(base, x) {
+    return base + x;
+}
+
+var result = arr_map([1, 2, 3], &(?)add_offset(10));
 ```
 
 lambda 是单表达式函数值：
@@ -512,10 +473,7 @@ number_t func counter() {
 
 # 可鉴符（静态原生域）
 
-> qotc-only；AOT 裸档默认启用，`--safe` 档保留旧动态回退。
-
-`var` 保持动态语义不变。**可鉴符**是开发者显式声明、类型封闭、一一映射到固定
-C++/ABI 表示的符号，用独立声明形态 opt-in：
+> 可鉴符为显式启用的静态类型声明，与 `var` 的动态语义并存。
 
 ```qot
 i32 a = 1;
@@ -527,16 +485,7 @@ f64 y = 2.5;
 bool ok = true;
 ```
 
-封闭类型集合：
-
-| 类型 | C++ 表示 | 类型 | C++ 表示 |
-| --- | --- | --- | --- |
-| `i32` | `int32_t` | `u32` | `uint32_t` |
-| `i64` | `long long` | `u64` | `unsigned long long` |
-| `f32` | `float` | `f64` | `double` |
-| `bool` | `bool` | `ptr` | `void*` |
-| `str` | `QStr*` | `arr` / `dict` | `QArr*` / `QObj*` |
-| `any` | `V16`（动态逃生口） | | |
+封闭类型集合：`i32`、`u32`、`i64`、`u64`、`f32`、`f64`、`bool`、`ptr`、`str`、`arr`、`dict`、`any`。其中 `any` 是动态逃生口。
 
 函数支持 typed 签名，与老函数并存（老函数参数不写类型、返回类型仅静态检查）：
 
@@ -550,24 +499,15 @@ number_t func old_add(a, b) {
 }
 ```
 
-typed 函数生成静态 C++ 签名，调用点直连静态核心；函数引用/闭包仍走兼容的
-动态适配入口。`str`/`arr`/`dict`/`bool`/`ptr`/`any` 这些词在旧语料里也是合法
-标识符或内建名，因此只在「类型声明位」识别为类型；表达式位的 `str(x)`、
-`var arr = [...]` 等写法保持不变。
+`str`/`arr`/`dict`/`bool`/`ptr`/`any` 这些词在旧语料里也是合法标识符或内建名，因此只在类型声明位识别为类型；表达式位的 `str(x)`、`var arr = [...]` 等写法保持不变。
 
 ## 静态原生域语义
 
-选择可鉴符即进入静态原生域，这不是给动态值加注解：
-
-- 整数不含 `null`；`+ - *` 使用 checked arithmetic，溢出触发确定性运行时错误，
-  **不**执行动态域的「溢出提升浮点」；
-- `/` 仍按 QOT 语义返回 `f64`；需要整数除法时用显式 `int_div(a, b)`（向零截断）；
-  `int_div`/`int_mod` 在 typed 整数上直接生成原生 `/`/`%`，除零触发确定性错误；
-- `bit_and`/`bit_or`/`bit_xor`/`bit_shl`/`bit_shr`/`bit_not`（含 `& | ^^ << >> ~`
-  语法糖）在 typed 整数上直接生成 C++ 位运算，不构造 `V16`；
-- 数组越界不会静默变成 `null`，除非显式走动态兼容 helper；
-- `f64` 使用 IEEE 双精度，与动态域一致；
-- `ptr` 初值只允许 `null`。
+- 整数不含 `null`；`+ - *` 使用溢出检查，溢出触发确定性运行时错误，**不**执行动态域的「溢出提升浮点」；
+- `/` 仍按 QOT 语义返回 `f64`；需要整数除法时用 `int_div(a, b)`（向零截断）；`int_div`/`int_mod` 除零触发确定性运行时错误；
+- `bit_and`/`bit_or`/`bit_xor`/`bit_shl`/`bit_shr`/`bit_not`（含 `& | ^^ << >> ~` 语法糖）直接做原生位运算；
+- 数组越界不会静默变成 `null`，除非显式走动态兼容路径；
+- `f64` 使用 IEEE 双精度，与动态域一致；`ptr` 初值只允许 `null`。
 
 ## 转换边界
 
@@ -577,43 +517,26 @@ typed 函数生成静态 C++ 签名，调用点直连静态核心；函数引用
 i64 n = to_i64(x);      // any -> i64，带运行时检查
 f64 f = to_f64(x);
 i32 w = to_i32(x);
-any v = to_any(n);      // i64 -> any，装箱一次
+any v = to_any(n);      // i64 -> any
 ```
 
-- `any -> typed` 必须显式转换；`typed -> any` 必须显式装箱或由 `any` 形参隐式装箱一次；
-- 安全扩宽可隐式，其余一律显式。**宽度与符号都按类型判，不只看「都是数值」**：
+- `any -> typed` 推荐显式 `to_*`；直接用于可鉴符初值、赋值、形参或返回时，编译器会生成带运行时检查的转换；`typed -> any` 需显式装箱或由 `any` 形参隐式装箱一次；
+- 安全扩宽可隐式，其余一律显式；宽度与符号都按类型判，不只看「都是数值」：
 
   | 源 → 目标 | 可隐式 | 说明 |
   | --- | --- | --- |
-  | 同类型 | ✅ | |
-  | `i32 → i64`、`u32 → u64`、`u32 → i64` | ✅ | 安全扩宽 |
-  | `f32 → f64` | ✅ | 安全扩宽 |
-  | `i32 → u32`、`i64 → u64`、`u64 → i64` | ❌ | 符号位语义会变 |
-  | `i64 → i32`、`u64 → u32`、`f64 → f32` | ❌ | 窄化 |
-  | 任意 `f* → i*`、任意 `i* → f*` | ❌ | 建议一律走显式 `to_*` |
+  | 同类型 | 是 | |
+  | `i32 → i64`、`u32 → u64`、`u32 → i64` | 是 | 安全扩宽 |
+  | `f32 → f64` | 是 | 安全扩宽 |
+  | `i32 → u32`、`i64 → u64`、`u64 → i64` | 否 | 符号位语义会变 |
+  | `i64 → i32`、`u64 → u32`、`f64 → f32` | 否 | 窄化 |
+  | 任意 `f* → i*`、任意 `i* → f*` | 否 | 建议一律走显式 `to_*` |
 
-  同一张表同时用在四条边界：typed 变量初值、typed 函数实参、typed 函数 `return`、typed 赋值；
-- 初值/返回类型不符时报编译错误，例如 `str s = 42;` 或 `i64 func f() { return "x"; }`；
-- **字面量按目标类型定型并做范围检查**：`i32 a = 5000000000;` 报
-  `常量 5000000000 超出 i32 范围`，`i32 b = 1.5;` 报常量不是整数 —— 不会静默落到
-  动态槽里「假装成功」。`i32 m = 2147483640; i32 r = m + 7;` 里的 `7` 按 `i32`
-  定型，整条表达式留在静态原生域（checked 算术）。
+  同一张表同时用于四条边界：typed 变量初值、typed 函数实参、typed 函数 `return`、typed 赋值；
+- 初值或返回类型不符时报编译错误，例如 `str s = 42;`；
+- 字面量按目标类型定型并做范围检查：`i32 a = 5000000000;` 报常量超出范围，`i32 b = 1.5;` 报常量不是整数。
 
-## 三档一致的口径
-
-`--safe` 档保留改造前的完整动态检查路径，用于排查裸档下类型静态证明边界之外的问题；
-可鉴符在 dynamic/safe/naked 三档下**结果值一致**，并且两类静态域错误在三档都是
-确定性中止（`[2000]` + 退出码 3），与动态域的哨兵/提升语义分开：
-
-| 情形 | 裸档（默认） | `--safe` | 直译器（`qotc run`） |
-| --- | --- | --- | --- |
-| typed 整数 `+ - *` 溢出 | `__builtin_*_overflow` 中止 | `qotrt_native_checked_arith` 中止 | 同左（同一函数） |
-| typed 整数 `int_div`/`int_mod` 除零 | 原生判定中止 | `qotrt_native_checked_divzero` 中止 | 同左 |
-| 动态域（`var`）溢出 | 提升浮点 | 提升浮点 | 提升浮点 |
-| 动态域 `int_div(x, 0)` | 返回 `-1` 哨兵 | 返回 `-1` 哨兵 | 返回 `-1` 哨兵 |
-
-只有裸档生成静态原生局部量与函数签名；safe 档与直译器按同一条判定（同一个运行时
-函数）保证「同一份代码不会一个崩、一个静默返回 -1」。
+静态原生域的溢出与除零错误在 `qotc run` 和 `qotc build` 下一致，与动态域的哨兵/提升语义分开。
 
 # 数组与字典
 
@@ -658,7 +581,7 @@ require "utils.qot";
 utils##add(1, 2);
 ```
 
-模块名取自文件名。脚本模块在编译期内联，模块中的函数和变量可以通过 `模块名##成员` 访问。直接写成员名也能找到同名定义，但建议始终使用模块名前缀。
+模块名取自文件名。模块中的函数和变量可以通过 `模块名##成员` 访问；直接写成员名也能找到同名定义，但建议始终使用模块名前缀。
 
 模块可以继续 `require` 其他模块。循环依赖会在编译期报错。
 
@@ -678,7 +601,7 @@ output(ffi_call(sq, [2.0]));
 
 # 标准库
 
-仓库自带十三个标准库模块：
+`std/` 目录提供以下模块，均为 `.qot` 源码，可直接阅读：
 
 | 模块 | 内容 |
 | --- | --- |
@@ -686,7 +609,9 @@ output(ffi_call(sq, [2.0]));
 | `std/fs` | 文件读写、目录遍历、路径匹配 |
 | `std/net` | URL 解析、HTTP/1.1 keep-alive、HTTPS（TLS 1.2+）、chunked/gzip |
 | `std/gzip` | gzip 解压（纯 QOT inflate，零外部依赖） |
-| `std/http2_client` | HTTP/2 客户端（ALPN + HPACK，独立模块按需 require） |
+| `std/http2_client` | HTTP/2 客户端（ALPN + HPACK，按需 require） |
+| `std/http2` | HTTP/2 帧层与 HPACK（纯 QOT，按需 require） |
+| `std/http2_static` | HPACK 静态表（由 `std/http2` 引入） |
 | `std/data` | 统计与分组 |
 | `std/cli` | 命令行参数解析与使用说明 |
 | `std/codec_base64` | Base64 编解码 |
@@ -705,28 +630,24 @@ var rows = text##csv_parse(csv_text);
 
 ### std.qrcode
 
-纯 QOT 实现的二维码生成器（ISO/IEC 18004：GF(256) Reed–Solomon、块交织
+纯 QOT 实现的二维码生成器（ISO/IEC 18004）：
 
 ```
 require "std/qrcode.qot";
 
 var v = qrcode##version("https://example.com", "M");   // 选出的版本，放不下 0
 var m = qrcode##matrix("https://example.com", "M");    // 二维 0/1 数组（不含静默区）
-output(qrcode##ascii("HELLO WORLD", "M"));             // 终端字符画（4 模块静默区）
-qrcode##svg("link.svg", "https://example.com", "M");   // 纯矢量文件，返回 boolean
+output(qrcode##ascii("HELLO WORLD", "M"));             // 终端字符画
+qrcode##svg("link.svg", "https://example.com", "M");   // 纯矢量文件
 qrcode##png("link.png", "https://example.com", "M");   // PNG 文件，每模块 8 px
 qrcode##png_scaled("link_big.png", "URL", "M", 16);    // 自定义像素/模块
 ```
 
-`png`、`png_scaled` 与 `svg` 都自带 6 模块静默区；扫描器建议每模块 ≥ 8 px。PNG 用 1-bit 灰度 + 存储型 deflate + 自算 CRC32/Adler32
+`png`、`png_scaled` 与 `svg` 自带 6 模块静默区；扫描器建议每模块 ≥ 8 px。纠错档位 `"L"` / `"M"` / `"Q"` / `"H"`，传 `""` 或 `null` 按 `"M"`。字节模式容量（版本 1–10）：L ≤ 271、M ≤ 213、Q ≤ 151、H ≤ 119 字节。
 
-纠错档位 `"L"` / `"M"` / `"Q"` / `"H"`，传 `""` 或 `null` 按 `"M"`。
-字节模式容量（版本 1–10）：L ≤ 271、M ≤ 213、Q ≤ 151、H ≤ 119 字节；UTF-8 文本按字节数计。
-失败哨兵：`version` 返回 `0`，`matrix` 返回 `null`，`ascii` 返回 `""`，`svg` 返回 `false`。
+### std.net 与 TLS
 
-### std.net
-
-`http_get` / `http_post` / `download` 按 URL scheme 自动选择传输：
+`http_get`、`http_post`、`download` 按 URL scheme 自动选择传输：
 
 ```
 require "std/net.qot";
@@ -738,49 +659,30 @@ if (r != null) {
 }
 ```
 
-- `url_parse`：`scheme` 归一为小写，只接受 `http` / `https`（其它返回 `null`）；
-  默认端口 `80` / `443`，端口越界返回 `null`；
-- `https` 由 `tls_connect_h1` 完成 TCP + TLS：默认校验证书链**与**主机名、使用系统信任库、
-  超时 10s；失败返回 `null`，**绝不**回退明文。ALPN 只声明 `http/1.1`（本模块不会讲 h2，
-  声明 h2 会被对端按 h2 处理，请求随即被拒）；
-- 请求 `HTTP/1.1` + `Connection: keep-alive`，带 `Accept-Encoding: gzip`；
-  响应有帧界（chunked / Content-Length）且服务端未要求关闭时连接归还池，
-  下次同 host:port 请求直接复用；复用失效自动新建重试一次，空闲 30s 回收；
-- 返回 `dict{status, body, headers}`：`headers` 是「小写名 → 值」的 dict；
-  `body` 已按 `Content-Encoding: gzip` 自动解压（校验 CRC32 + ISIZE）；
-- **状态行解析不出合法状态码就不算成功**：重试一次仍拿不到 `100..999` 就返回
-  `null`，绝不把 `status=0` / 空正文的字典当正常响应交出去（fail-closed）；
-- **正文分帧按 RFC 7230 §3.3.1 处理**：`Transfer-Encoding: chunked` 优先（支持
-  chunk-ext、大小写十六进制、trailer，块大小行/数据跨 TCP 包均可），其次
-  `Content-Length` 精确读取（读够即停，不等对端关序），最后才是读到 EOF；
-- `download(url, path)`：把**解码后的正文**按二进制覆写落盘，成功 `true`；
-  HTTP 失败或文件打不开 `false`（需要区分时用 `http_get`）；
-- `Host` 头在非默认端口时带 `:port`。
+- `url_parse`：`scheme` 归一为小写，只接受 `http` / `https`；默认端口 `80` / `443`；
+- `https` 默认校验证书链与主机名、使用系统信任库、超时 10s；失败返回 `null`，不回退明文；
+- 请求 `HTTP/1.1` + `Connection: keep-alive`，带 `Accept-Encoding: gzip`；响应有帧界时连接可复用，空闲 30s 回收；
+- 返回 `dict{status, body, headers}`：`headers` 为「小写名 → 值」的 dict，`body` 已按 gzip 自动解压；
+- 正文分帧按 RFC 7230 §3.3.1 处理：`Transfer-Encoding: chunked` 优先，其次 `Content-Length`，最后读到 EOF；
+- `download(url, path)` 把解码后的正文按二进制覆写落盘，成功返回 `true`。
 
-TLS 客户端内建（`Windows` = 系统 SChannel，`Linux` = 系统 OpenSSL，最低 TLS 1.2）：
+TLS 客户端内建（Windows = SChannel，Linux = OpenSSL，最低 TLS 1.2）：
 
 | 内建 | 说明 |
 | --- | --- |
-| `tls_connect(host, port, servername, verify, timeout_ms, ca_file)` | 建连+握手 → 与 `socket_*` 同一套句柄；ALPN 声明 `{h2, http/1.1}`；失败 `null` |
-| `tls_connect_h1(host, port, servername, verify, timeout_ms, ca_file)` | 同上，但 ALPN **只**声明 `http/1.1` |
-| `tls_upgrade(handle, servername, verify, timeout_ms, ca_file)` | 在已连接的明文句柄上升级；之后 `socket_*` 自动走 TLS |
-| `tls_pending(handle)` | 已解密、尚未读走的明文字节数（`socket_select` 只保证 fd 级可读，需配合它） |
-| `tls_peer_subject(handle)` / `tls_cipher(handle)` | 对端证书主体 / 协商的协议与套件描述 |
-| `tls_alpn(handle)` | ALPN 协商结果（`h2` / `http/1.1` / `""`） |
-| `tls_last_error()` | 最近一次 TLS 失败原因（`stage: detail`，如 `verify: hostname mismatch`） |
+| `tls_connect(host, port, servername, verify, timeout_ms, ca_file)` | 建连+握手，ALPN 声明 `{h2, http/1.1}`；失败 `null` |
+| `tls_connect_h1(...)` | 同上，ALPN 只声明 `http/1.1` |
+| `tls_upgrade(handle, servername, verify, timeout_ms, ca_file)` | 在已连接的明文句柄上升级 |
+| `tls_pending(handle)` | 已解密、尚未读走的明文字节数 |
+| `tls_peer_subject(handle)` / `tls_cipher(handle)` | 对端证书主体 / 协商的协议与套件 |
+| `tls_alpn(handle)` | ALPN 协商结果 |
+| `tls_last_error()` | 最近一次 TLS 失败原因 |
 
-**只会讲 HTTP/1.1 的客户端必须用 `tls_connect_h1`**（`std/net` 就是这么做的）。
-用 `tls_connect` 时 ALPN 列表里带 `h2`，支持 h2 的站点会选中 `h2`，随后收到
-`GET / HTTP/1.1` 直接拒绝 —— 症状是「连上了但 `status=0` / 0 字节」，看着像服务端故障。
-`std/http2_client` 才需要 `tls_connect`（要的就是 h2）。
-
-`servername` 为空时用 `host`；`host` 是 IP 时不发 SNI，按 IP SAN 校验。
-`ca_file` 非空时读取 PEM CA（私有网关/测试），为空用系统信任库。
-`verify=false` **只允许测试与本地 mock**，生产代码评审必须拒绝。
+只讲 HTTP/1.1 的客户端必须使用 `tls_connect_h1`；`std/http2_client` 才需要 `tls_connect`。`ca_file` 非空时读取 PEM CA，为空用系统信任库。`verify=false` 仅用于测试与本地 mock，生产代码不应使用。
 
 ### std.http2_client
 
-独立模块（按需 require，不内联进 `std/net`，避免拖慢 HTTP/1.1 用例的 AOT 编译）：
+独立模块，按需 `require`：
 
 ```
 require "std/http2_client.qot";
@@ -789,61 +691,14 @@ var r = http2_client##http2_get("https://example.com/");
 // r = dict{status, body, headers, h2:true}；失败 null
 ```
 
-- HTTPS 必须 ALPN 协商出 `h2`（失败即 `null`，**绝不静默降级**到 HTTP/1.1）；
-  明文 URL 走 h2c prior knowledge；
-- HPACK 静态表 + 动态表 + Huffman 解码；请求头用 indexed / literal-without-indexing 编码；
-- 帧层：SETTINGS/ACK、HEADERS、DATA、WINDOW_UPDATE、PING、GOAWAY/RST_STREAM；
-  当前面向 std/net 的同步模型：**单流（stream 1），不做多路复用与服务端推送**；
-- 响应 `Content-Encoding: gzip` 自动经 `std/gzip` 解压；
-- 实测 `nghttp2.org` / `www.cloudflare.com` / `example.com` 均返回 200。
+- HTTPS 必须 ALPN 协商出 `h2`（失败即 `null`，不降级到 HTTP/1.1）；明文 URL 走 h2c prior knowledge；
+- 支持 HPACK 静态表、动态表与 Huffman 解码；帧层覆盖 SETTINGS、HEADERS、DATA、WINDOW_UPDATE、PING、GOAWAY/RST_STREAM；
+- 面向同步请求模型：单流（stream 1），不做多路复用与服务端推送；
+- 响应 gzip 自动经 `std/gzip` 解压。
 
-`std/gzip` 也可单独使用：`gzip##gunzip(data)` → 字节串 / `null`（CRC32 + ISIZE 校验）。
+`std/gzip` 也可单独使用：`gzip##gunzip(data)` 返回字节串或 `null`（含 CRC32 与 ISIZE 校验）。
 
-### AOT 编译速度（大模块）
-
-HTTP/2 用例改造前首次 AOT 编译约 72s。`g++ -ftime-report` 实测：QOT 前端只占约 2s，
-GCC `-O2` 的 **IPA 函数体克隆/内联占 57s（83%）**（运行时头里大量 `static inline`
-互相内联），不是 require 链代码量问题。
-
-v3 起默认启用 **裸档（naked）**：编译器在槽类型可静态证明时直接生成字段读写，
-通用回退收敛为单行运行时调用；槽声明按实际引用裁剪；`--safe` 保留改造前的
-完整检查路径。发布仍用 `-O2`，不降优化级别。
-
-| 设置 | 首次编译（http2_h2c） | 生成 C++ 行数 | 用途 |
-| --- | --- | --- | --- |
-| 默认（裸档 + P0 extern 运行时） | **约 6.9s** | 约 1.57 万行 | 发布/生产/开发统一 |
-| 裸档 + `--split`（多 TU 并行） | **约 4.1s** | 同上 | 大模块/增量构建 |
-| `--safe` / `QOT_SAFE=1` | 约 70–73s | 约 2.5 万行 | 排查 UB、教学、与旧产物对拍 |
-| 裸档 + `QOT_AOT_FAST=1` | 约 9s | 同上 | 更快的开发迭代（运行性能有代价） |
-| 裸档 + `QOT_AOT_DEV=1` | 约 8s | 同上 | 只验证语义 |
-
-P0（运行时 extern 化）后，生成 TU 只包含 `qot_aot_runtime_decl.h`（纯 extern 声明 +
-宏），函数体只在预编译 `libqotrt_cpp.a` 里编一次。`-ftime-report` 实测 http2 的
-`callgraph ipa passes` 从旧版 57s（83%）降到 **0.75s（11%）**；单 TU 首次编译
-13.9s → 6.9s，`--split` 进一步降到 4.1s。
-
-`QOT_AOT_FAST=1` 用 `-O2 -fno-inline -finline-functions-called-once`，
-`QOT_AOT_DEV=1` 用 `-O0/-O1`，两者与裸档/安全档正交。TU 增量缓存命中后各档都是秒级。
-
-**裸档语义边界**：正确代码的行为与安全档一致；静态类型边界之外的错误写法不再
-保证运行时捕获（详见「裸档风险」）。需要定位这类问题时用 `--safe` 重新编译。
-
-**可鉴符（见「可鉴符（静态原生域）」）**是 opt-in 的静态原生域：裸档下 typed 局部量
-直接生成 C++ 原生局部量，typed 函数生成静态签名（`qot_t_*`）+ 动态适配器
-（`qot_u_*`），静态直连调用不构造 `V16 args[]`、不拆装箱；`--safe` 档忽略 typed
-元数据，完全走旧动态路径。
-
-已知限制（P1）：
-
-1. `std/net` 无 pipelining、无 HTTP/2（请用 `std/http2_client`）；无正文解压以外的
-   内容编码（gzip 已支持，deflate/br 未支持）；
-2. 无自动重定向、无代理、无 cookie 管理；
-3. 无客户端证书（mTLS）、无服务器端 TLS（`tls_accept` 留待后续）；
-4. 无 OCSP/CRL 在线吊销检查；
-5. `socket_select` 对 TLS 只保证底层 fd 可读，已解密数据用 `tls_pending` 判定；
-6. Linux 构建需要 OpenSSL 开发包（`apt-get install -y build-essential libssl-dev`），
-   生成的二进制依赖系统 `libssl` / `libcrypto`（Windows 只依赖系统 DLL，不新增可分发包）；
-7. `verify=false` 仅测试用途，生产禁用。
+已知限制：`std/net` 无 pipelining、无自动重定向、无代理与 cookie 管理、无 mTLS、无 OCSP/CRL 在线检查；Linux 构建需 OpenSSL 开发包，生成的二进制依赖系统 `libssl` / `libcrypto`。
 
 # 类与协议
 
@@ -872,11 +727,11 @@ output(p->dist2());
 
 ## 协议方法
 
-类可以定义以下协议方法，用于参与运算符、下标、迭代和输出：
+类可以定义以下协议方法，参与运算符、比较、下标、迭代、排序与输出：
 
-`__add__`、`__sub__`、`__mul__`、`__div__`、`__mod__`、`__eq__`、`__index_get`、`__index_set`、`__for_keys`、`__iter_len`、`__to_str`。
+`__add__`、`__sub__`、`__mul__`、`__div__`、`__mod__`、`__eq__`、`__ne__`、`__lt__`、`__le__`、`__gt__`、`__ge__`、`__index_get`、`__index_set`、`__for_keys`、`__iter_len`、`__to_str`。
 
-类型已知时，协议方法在编译期绑定；类型未知时保持运行期行为。协议方法未定义时沿用默认行为。
+类型已知时，协议方法在编译期绑定；类型未知时保持运行期行为。`__ne__` 未定义时回落到 `__eq__` 取反；`arr_sort` / `arr_sort_by` 对对象键或元素排序时优先走 `__lt__`，未定义时沿用原始类型排序口径；其余未定义方法沿用默认行为。
 
 # 编译期宏
 
@@ -904,9 +759,7 @@ try {
 
 `throw` 可以抛出任意值。`catch (e)` 绑定被抛出的值，也可以写成 `catch { ... }` 不绑定。
 
-未捕获的异常会向标准错误输出 `[错误] [2001]`，并以退出码 124 结束程序。
-
-错误对象相关函数：`err`、`is_err`、`err_val`。
+未捕获的异常会向标准错误输出 `[错误] [2001]`，并以退出码 4 结束程序。错误对象相关函数：`err`、`is_err`、`err_val`。
 
 # FFI 与原生插件
 
@@ -919,70 +772,11 @@ ffi_call_v(sym, ["i32", "i64", "f64"], [1, 2LL, 3.5]);
 
 类型码包括 `void`、`i32`、`i64`、`f64`、`str`、`ptr`。一次调用最多八个参数。
 
-原生插件使用 `qot_plugin_abi.h` 定义的结构注册函数，宿主通过 `plugin_*` 系列调用。
+原生插件使用 `qot_plugin_abi.h` 定义的结构注册函数，宿主通过 `plugin_*` 系列调用。Windows 使用 `.dll`，Linux 使用 `.so`。
 
 # 图形界面
 
-QOT 的官方图形界面是 `vg_*` 系列函数，基于 DirectComposition 与 Direct2D 实现，覆盖窗口、常用控件、画布绘制、动画、视觉模板、表格、颜色选择器和日期选择器。
-
-`vg_*` 在 `qotc run`、`qotc build` 生成的程序以及 Python 开发解释器中均可使用。
-
-## 最小示例
-
-```
-var w = vg_create_window("示例", 420, 260);
-var label = vg_create_label(w, "你好", 40, 40, 300, 32);
-var btn = vg_create_button(w, "关闭", 40, 100, 120, 40);
-
-vg_on_click(btn, func(id, value, x, y) -> vg_close_window(w));
-vg_show_window(w);
-vg_run();
-```
-
-## 事件
-
-推荐通过回调绑定事件：
-
-```
-vg_on_click(btn, handler);
-vg_on_change(slider, handler);
-vg_on_frame(func(dt) -> tick(dt));
-```
-
-回调统一接收 `id, value, x, y`；帧回调接收 `dt`。也可使用 `vg_wait_event(ms)` 或 `vg_poll_event()` 进行轮询。
-
-事件类型包括点击、改变、选中、动画完成、全关、鼠标、滚动、键盘、文本改变、关闭请求、尺寸、焦点、菜单命令和拖放文件。
-
-## 绘制
-
-`vg_canvas_on_draw` 注册画布绘制回调。回调中可使用 `vg_draw_*` 系列原语绘制矩形、圆角矩形、椭圆、线条、文字、渐变、图片，以及路径、画刷、文本样式、混合、阴影、蒙版和裁剪。
-
-完整的函数清单见 [plugin/vgui-extension.html](plugin/vgui-extension.html) 与 [plugin/function_inside.html](plugin/function_inside.html)。
-
-## 轻量窗口
-
-`window_*` 是基于 Tk 的历史轻量接口，仅 Python 开发解释器支持。新程序建议使用 `vg_*`。
-
-# 包模式
-
-包是包含 `qot.pkg` 清单的目录。清单描述入口文件与可选插件：
-
-```
-[package]
-name = "example"
-version = "0.1.0"
-entry = "main.qot"
-```
-
-源码开发路径可使用：
-
-```
-python index.py pkg init <目录>
-python index.py pkg build <目录>
-python index.py pkg run <目录>
-```
-
-包模式负责插件构建与入口程序编译，不提供依赖下载或中心仓库。
+`vg_*` 系列与 `window_*` 系列属于历史图形界面接口，仅在冻结的旧后端可用。默认的 `qotc run` 与 `qotc build` 不提供窗口与绘图接口，调用这些函数会报未支持函数/内建。历史 GUI 文档见 [plugin/gui_manual.html](plugin/gui_manual.html) 与 [plugin/vgui-extension.html](plugin/vgui-extension.html)。
 
 # 错误处理
 
@@ -1011,72 +805,48 @@ python index.py pkg run <目录>
 - 数组越界读取得到 `null`，越界写入被忽略；
 - 除零不产生异常；
 - 修改 `const` 会产生语义检查警告；
-- 语法错误一定会中止编译。
-
-## 裸档风险（默认档）
-
-裸档保留数组越界返回 `null`、整数溢出提升浮点、除零定价、递归深度与回边超时等
-**语言语义**，不会把它们静默改成 UB。风险只在类型静态证明边界：
-
-- 编译器只对常量、算术结果、白名单纯内建返回值等可证槽生成裸字段读写；
-- 若代码通过别名、闭包、FFI 或不可见写点让某个槽的实际类型偏离证明，
-  裸档会直接读 `V16.u` 的对应字段，结果未定义；
-- 类型错误、不可调用、跨类型运算这类动态错误在裸档下仍走通用运行时语义，
-  但不再生成每个调用点的完整分派代码。
-
-排查此类问题请用 `--safe` 重编：该档生成代码与 v3 之前逐字节一致（仅多一行
-`// MODE: SAFE` 注释），包含完整类型检查、边界检查与回边保护。
+- 语法错误一定会中止编译；
+- 递归深度上限默认为 5000，可用环境变量 `QOT_MAX_DEPTH` 调整；超限触发 `[2000]` 错误并以退出码 3 结束。
 
 ## 警告
 
 警告不中止编译或执行。常见警告包括未定义变量、常量修改和类型相关提示。
 
-`@-@-@ rule::nowarning` 可以关闭警告输出。
+`@-@-@ rule::nowarning` 只关闭警告输出，不影响错误。
 
 # 执行模型
 
-`qotc run` 与 `qotc build` 共享以下组成部分：
-
-- 同一份 C++ 前端：词法、语法、语义检查、宏展开、协议绑定；
-- 同一套运行时 `qotrt`：数值、容器、字符串、异常、ffi、GUI 包装；
-- 同一张内建函数表，由 `builtins.toml` 生成。
-
-直译器直接执行中间表示，AOT 将中间表示翻译为 C++ 或 x64 汇编后编译为可执行文件。两者不维护第二份语言语义，因而在同一输入下行为一致。
+`qotc run` 与 `qotc build` 共享同一份 C++ 前端、同一套运行时 `qotrt` 和同一张由 `builtins.toml` 生成的内建函数表。两者不维护第二份语言语义，因而在同一输入下行为一致。
 
 整数字面量与整数运算在两种方式下都保持 64 位精度；浮点数按六位小数输出。函数内写全局变量、闭包捕获、异常处理等语义在两种方式下一致。
 
-Python 开发解释器保留部分历史内建函数（如 `max`、`min`、`window_*`），不属于发行语义基准。
+# 兼容与历史产物
 
-# 历史产物
+以下形态与产物已冻结维护，仅用于兼容旧项目，不作为新项目的实现口径：
 
-以下产物属于历史工具链，已冻结维护，仅用于兼容旧项目：
+- `--native`（`native.cpp`）、`--split`、`--dll`、`--safe`、`--emit-c`：仅在 `qotc build` 显式指定时走旧 C++ 后端；
+- `--emit=qtc`、`--emit=lir`、`--emit=cpp`、`--emit=cppsplit`：旧工具链产物；
+- `.qbc`、`.qtc`、`qotrun.dll`：历史字节码与运行时格式；
+- `index.py`、`qguoat` 及 `lir_*.py`：历史源码开发路径，不属于发行版组件。
 
-- `.qbc`：编码后的 AST，由 `qguoat distrust` 生成；
-- `.qtc`：旧字节码格式，由 `qguoat bstrust compile` 生成；
-- `qotrun.dll`：旧字节码 VM 运行时。
-
-新项目请使用 `qotc run` 或 `qotc build`。
+新项目请使用 `qotc run` 与 `qotc build`。
 
 # 项目结构
 
 ```
 QOT/
-├── qotc/               # C++ 编译器、直译器与运行时资源（发行主体）
+├── qotc/               # 编译器、直译器与运行时资源（发行主体）
 ├── plugin/             # 离线文档中心
 ├── std/                # 标准库源码
 ├── examples/           # 示例程序
-├── qotweb/             # 纯后端引擎子项目（未来服务器接入层，见 qotweb/README.md）
+├── qotweb/             # 纯后端引擎子项目（见 qotweb/README.md）
 ├── ot-asset/           # 运行时、插件 ABI 与图形界面资源
 ├── builtins.toml       # 内建函数定义
-├── grammar.py          # 源码开发路径的语法定义
-├── index.py            # 源码开发入口
+├── Makefile            # Linux 构建入口
 └── LICENSE
 ```
 
-`qotweb/` 是纯后端引擎子项目：规范化 `Request` 进、`Response` dict 出，网络字节流
-只存在于 `qotweb/adapters/`。它不含模板与 SSR，定位为未来服务器接入层（当前提供
-开发用 HTTP 适配器）。用法与契约见 [qotweb/README.md](qotweb/README.md)、
-[qotweb/ARCHITECTURE.md](qotweb/ARCHITECTURE.md)。
+`qotweb/` 是纯后端引擎子项目：规范化 `Request` 进、`Response` dict 出，网络字节流只存在于适配器层。它不含模板与 SSR，定位为未来服务器接入层。用法与契约见 [qotweb/README.md](qotweb/README.md)、[qotweb/ARCHITECTURE.md](qotweb/ARCHITECTURE.md)。
 
 # 许可证
 

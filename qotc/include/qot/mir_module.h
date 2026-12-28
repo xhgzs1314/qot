@@ -17,6 +17,7 @@ struct FuncDecl {
     bool is_extern = false;  // C 符号（需在 QBE lowering 中映射 ABI）
     bool is_builtin = false; // QOT 内建（QotMirBuiltin id）
     int builtin_id = 0;
+    int builtin_name_id = -1;  // QMIR_BI_BY_NAME 的编译期内建 id（kMirBuiltins 下标）
     // 用户可见形参个数（sig.params 末尾追加 2 个隐藏 Any 形参：genv / cenv）。
     uint32_t user_params = 0;
     // 默认参数/可变参数糖（parser 影子字段；相对 user_params 下标，含方法 this）。

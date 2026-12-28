@@ -29,9 +29,10 @@
     /* ======================================================================
        1. 语法高亮
        ====================================================================== */
-    var KW = new Set(('var func return if else eif for in loop stop continue class macro require this ' +
-        'true false null while break import export async await').split(' '));
-    var TY = new Set('any_t number_t string_t bool_t array_t dict_t void_t'.split(' '));
+    var KW = new Set(('var const func return if else eif for in by loop stop continue class macro require this ' +
+        'try catch throw finally switch case default true false null').split(' '));
+    var TY = new Set(('number_t string_t boolean_t array_t any_t ' +
+        'i32 u32 i64 u64 f32 f64 bool ptr str arr dict any').split(' '));
     var TOKEN_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|L?"(?:[^"\\]|\\[\s\S])*"|\b\d+(?:\.\d+)?\b|[A-Za-z_]\w*/g;
 
     function esc(s) {

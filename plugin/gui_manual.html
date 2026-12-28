@@ -328,14 +328,10 @@
 
    
     <div class="note" style="border-left:4px solid #f87171;background:rgba(248,113,113,.10);">
-        <p><strong></strong><code>vg_*</code> 已<strong>复活为 QOT 的官方图形界面</strong>——实现迁移到
-            <code>ot-asset/c/wingui</code>（Direct2D），解释器经 <code>build/qotgui.dll</code> 驱动、原生程序编译期直接链接，
-            双引擎行为一致。<strong>事件模型已改为轮询</strong>（<code>vg_wait_event</code> / <code>vg_poll_event</code>，
-            见 <a href="doc.html">语言总述</a> 22.1），旧 <code>*_on_*</code> 回调注册已移除——本手册中涉及
-            <code>*_on_*</code> 的段落仅作历史参考，其余 API 形态（创建 / 属性 / 取值）仍然适用。</p>
-        <p>历史背景：这套界面早期只实现在已弃管的旧字节码 VM 里
-        （<code>ot-asset/c/vmcshit/gui_module.cpp</code>），解释器侧曾是占位存根，须走
-        <code>bstrust compile / run</code> 历史路径——以下运行命令均为历史形态，现行跑法见上文。
+        <p><strong>历史资料。</strong>本手册描述的 <code>vg_*</code> 与 <code>window_*</code> 属于冻结旧后端的图形界面接口。
+            默认的 <code>qotc run</code> 与 <code>qotc build</code> 不提供窗口与绘图接口；
+            新程序调用这些函数会报未支持函数/内建。本页保留供维护旧项目参考，现行语言能力见
+            <a href="doc.html">语言总述</a>。</p>
     </div>
 
     <div class="quick-start">
@@ -771,12 +767,10 @@ var end   = [<span class="number">0.15</span>, <span class="number">0.08</span>,
     <div class="tip">
         <ul style="margin-left:1.5rem;">
             <li>绑定存的是<strong>函数值本身</strong>，不是名字。所以同名的嵌套函数不会互相顶掉
-                （写法 ④ 的字符串除外，它是靠名字回查函数表的）。QOT 没有匿名函数，
-                回调必须是一个具名 <code>func</code>。</li>
+                （写法 ④ 的字符串除外，它是靠名字回查函数表的）。QOT 支持单表达式 lambda。</li>
             <li>同一个控件<strong>重复绑定会覆盖</strong>，只有最后一次生效，不会累积成多个监听器。</li>
-            <li>要跨回调保存状态，直接用<strong>顶层 <code>var</code> 全局变量</strong>就行——
-                VM 上函数内部对全局变量的赋值是<strong>生效</strong>的（这一点和 Python 解释器相反，
-                见 <a href="doc.html#runtime-diff">语言文档 §21</a>）。</li>
+            <li>要跨回调保存状态，直接用<strong>顶层 <code>var</code> 全局变量</strong>即可；
+                函数内部对全局变量的赋值在 <code>qotc run</code> 与 <code>qotc build</code> 下均生效。</li>
             <li>回调必须在 <code>vg_run()</code> <strong>之前</strong>绑定好；<code>vg_run()</code>
                 会一直阻塞到窗口关闭。</li>
         </ul>

@@ -28,7 +28,7 @@ namespace {
 
 constexpr uint32_t kQmodMagic = 0x4D444F51;  // "QMOD" little-endian
 constexpr uint32_t kFormatVer = 1;
-constexpr uint32_t kCompilerFingerprint = 0x514F544Du ^ 0x20261225u;
+constexpr uint32_t kCompilerFingerprint = 0x514F544Du ^ 0x20261228u;
 
 void putU8(std::vector<uint8_t>& b, uint8_t v) { b.push_back(v); }
 void putU16(std::vector<uint8_t>& b, uint16_t v) {

@@ -19,6 +19,7 @@ struct MirInterpResult {
     bool ok = true;
     std::string error;
     int exit_code = 0;
+    int err_code = 2000;  // 与错误契约一致：运行时错误 [2000]
 };
 
 // 运行模块入口函数（entry，无参数）。返回值由入口函数 local 0 决定（忽略）。

@@ -931,25 +931,20 @@
         <section class="notice">
             <div>
                 <p>
-                    本页覆盖 QOT 全部内置函数，共 <strong><span id="statTotal2">—</span> 个名字</strong>（含兼容别名）。
-                    QOT 现在有两个活跃运行时：<strong>解释器</strong>（<code>qguoat run x.qot</code>）与
-                    <strong>原生可执行文件</strong>（<code>qguoat aot x.qot -o x.exe</code>）。两者的内置函数面
-                    <strong>并不相同</strong>，卡片右下角逐条标注两端的可用性。
+                    本页列出 QOT 内置函数，共 <strong><span id="statTotal2">—</span> 个名字</strong>（含兼容别名）。
+                    默认执行方式 <code>qotc run</code> 与 <code>qotc build</code> 共用同一套内建函数面，卡片右下角标注每个名字在当前方式下是否可用。
                 </p>
                 <p>
-                    标「缺席」的函数<strong>不能</strong>出现在 AOT 产物里（编译期就会报「该内置在原生后端缺席」）；
-                    标「旧 VM」的条目属于已冻结的字节码 VM，不再是可用面。函数语义、参数与返回值的权威定义在仓库的
-                    <code>builtins.toml</code>，本表由 <code>_gen_builtin_docs.py</code> 从该清单生成；
+                    标「历史后端」的条目仅属于已冻结的旧后端，不应出现新程序里；调用未支持的内建会报编译错误。
+                    函数名称与描述取自仓库的 <code>builtins.toml</code>，可用性以现行发行版为准；
                     标准库（<code>std/</code>）函数不在本表，见
                     <a href="stdlib.html">标准库参考</a>。
                 </p>
             </div>
             <aside class="legend">
                 <h4>可用性图例</h4>
-                <div class="legend-row"><span class="pill ok"><i>●</i>解释器</span><b>解释器侧可用</b></div>
-                <div class="legend-row"><span class="pill ok"><i>●</i>原生</span><b>AOT 侧可用</b></div>
-                <div class="legend-row"><span class="pill no"><i>✕</i>缺席</span><b>该侧不可用</b></div>
-                <div class="legend-row"><span class="pill warn"><i>▲</i>旧 VM</span><b>仅冻结字节码 VM</b></div>
+                <div class="legend-row"><span class="pill ok"><i>●</i>qotc</span><b><code>qotc run</code> / <code>qotc build</code> 可用</b></div>
+                <div class="legend-row"><span class="pill warn"><i>▲</i>历史后端</span><b>仅冻结旧后端可用</b></div>
             </aside>
         </section>
 
@@ -963,8 +958,7 @@
                     spellcheck="false">
                 <button class="clear" id="searchClear" title="清除" aria-label="清除">×</button>
             </div>
-            <button class="toggle" id="toggleInterp" title="仅显示解释器可用的函数"><span class="dot"></span>仅解释器</button>
-            <button class="toggle" id="toggleNative" title="仅显示原生 (AOT) 可用的函数"><span class="dot"></span>仅原生</button>
+            <button class="toggle" id="toggleQotc" title="仅显示 qotc 可用的函数"><span class="dot"></span>仅 qotc</button>
             <div class="tb-meta" id="tbMeta">—</div>
         </div>
 
@@ -977,7 +971,7 @@
         <main id="content"></main>
 
         <footer class="page-foot">
-            <span>数据源：仓库 <code>builtins.toml</code>（内置函数唯一真相源）· 生成器：<code>_gen_builtin_docs.py</code></span>
+            <span>数据源：仓库 <code>builtins.toml</code>，可用性按现行发行版标注</span>
             <span><a href="stdlib.html">标准库参考</a> · <a href="doc.html">语言总述</a></span>
         </footer>
     </div>
@@ -1014,8 +1008,7 @@
         var state = {
             panel: 0,
             keyword: '',
-            onlyInterp: false,
-            onlyNative: false
+            onlyQotc: false
         };
 
         /* ---------- 工具 ---------- */
@@ -1042,8 +1035,7 @@
         }
 
         function passFilter(fn) {
-            if (state.onlyInterp && !fn.interp) return false;
-            if (state.onlyNative && !fn.native) return false;
+            if (state.onlyQotc && !fn.qotc) return false;
             return true;
         }
 
@@ -1056,15 +1048,9 @@
             return name.indexOf(k) >= 0 || desc.indexOf(k) >= 0 || cat.indexOf(k) >= 0;
         }
 
-        function interpPill(fn) {
-            if (fn.interp) return '<span class="pill ok" title="解释器可用"><i>●</i>解释器</span>';
-            if (fn.vm) return '<span class="pill warn" title="仅冻结的旧字节码 VM"><i>▲</i>旧 VM</span>';
-            return '<span class="pill no" title="解释器侧缺席"><i>✕</i>缺席</span>';
-        }
-
-        function nativePill(fn) {
-            if (fn.native) return '<span class="pill ok" title="原生 (AOT) 可用"><i>●</i>原生</span>';
-            return '<span class="pill no" title="原生 (AOT) 侧缺席"><i>✕</i>缺席</span>';
+        function availPill(fn) {
+            if (fn.qotc) return '<span class="pill ok" title="qotc run / qotc build 可用"><i>●</i>qotc</span>';
+            return '<span class="pill warn" title="仅冻结的旧后端可用"><i>▲</i>历史后端</span>';
         }
 
         /* ---------- 卡片 ---------- */
@@ -1088,7 +1074,7 @@
             }
 
             var foot = '<div class="fn-foot"><span class="fn-ret"><b>返回</b> ' + esc(fn.returns || '任意') + '</span>' +
-                interpPill(fn) + nativePill(fn) + '</div>';
+                availPill(fn) + '</div>';
 
             return '<article class="fn">' +
                 '<div class="fn-top">' + top + '</div>' +
@@ -1142,7 +1128,7 @@
             var content = document.getElementById('content');
             if (!shown) {
                 content.innerHTML = '<div class="empty"><div class="big">当前筛选下该栏没有函数</div>' +
-                    '<div class="small">试试关闭顶部的「仅解释器 / 仅原生」筛选，或切换到其它栏。</div></div>';
+                    '<div class="small">试试关闭顶部的「仅 qotc」筛选，或切换到其它栏。</div></div>';
             } else {
                 content.innerHTML = body;
             }
@@ -1244,17 +1230,10 @@
                 input.focus();
             });
 
-            var toggleInterp = document.getElementById('toggleInterp');
-            toggleInterp.addEventListener('click', function () {
-                state.onlyInterp = !state.onlyInterp;
-                toggleInterp.classList.toggle('on', state.onlyInterp);
-                render();
-            });
-
-            var toggleNative = document.getElementById('toggleNative');
-            toggleNative.addEventListener('click', function () {
-                state.onlyNative = !state.onlyNative;
-                toggleNative.classList.toggle('on', state.onlyNative);
+            var toggleQotc = document.getElementById('toggleQotc');
+            toggleQotc.addEventListener('click', function () {
+                state.onlyQotc = !state.onlyQotc;
+                toggleQotc.classList.toggle('on', state.onlyQotc);
                 render();
             });
 

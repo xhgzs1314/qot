@@ -1,0 +1,45 @@
+// R2（旧 defects.md slotRoles）：字段/方法/容器/异常槽类型角色互不串位。
+class Box {
+    var val = 0;
+    var tag = "";
+    func init(x, s) {
+        this->val = x;
+        this->tag = s;
+    }
+    func bump(d) {
+        this->val = this->val + d;
+        return this->tag + ":" + str(this->val);
+    }
+}
+
+var boxes = arr_new();
+var i = 0;
+loop (i < 5) {
+    arr_push(boxes, Box(i * 2, "bx" + str(i)));
+    i = i + 1;
+}
+output(arr_len(boxes));
+var s = "";
+for (bx in boxes) {
+    s = s + bx->bump(1) + "|";
+}
+output(s);
+
+var d = dict_new();
+dict_set(d, "k1", 11);
+dict_set(d, "k2", "v2");
+dict_set(d, "k3", true);
+output(dict_get(d, "k1"));
+output(dict_get(d, "k2"));
+output(dict_get(d, "k3"));
+output(dict_len(d));
+
+var arr = [3, 1, 2];
+arr_sort(arr);
+output(arr[0] + arr[1] + arr[2]);
+try {
+    throw [7, 8];
+} catch (e) {
+    output(e[0] + e[1]);
+}
+output("R2-OK");

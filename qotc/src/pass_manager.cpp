@@ -52,6 +52,7 @@ PassRunResult PassManager::run(PassContext& ctx, Body& body, const PassOptions& 
         p.run(ctx, body);
         VerifyOptions vopts;
         vopts.types = ctx.types;
+        vopts.module = ctx.module;
         res.verify = verify_body(body, p.name, body.phase, ctx.diag, vopts);
         if (!res.verify.ok()) {
             res.failed_pass = p.name;

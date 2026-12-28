@@ -1,0 +1,29 @@
+// R8（旧 defects.md --split 丢可鉴符符号）：顶层 typed 全局 + 闭包 + 函数调用在
+// 默认 QBE 构建下符号完整；新架构无 split 分片，等价回归为端到端构建/运行。
+i64 g_total = 0;
+i32 g_flags = 0;
+
+i64 func add(i64 x) {
+    g_total = g_total + x;
+    g_flags = g_flags + 1;
+    return g_total;
+}
+
+number_t func make_adder(start) {
+    i64 base = to_i64(start);
+    number_t func inner(x) {
+        base = base + to_i64(x);
+        return base;
+    }
+    return inner;
+}
+
+output(add(5));
+output(add(7));
+output(g_total);
+output(g_flags);
+var ad = make_adder(10);
+output(ad(1));
+output(ad(2));
+output(g_total);
+output("R8-OK");

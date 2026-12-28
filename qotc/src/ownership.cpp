@@ -12,6 +12,7 @@
 #include "qot/pass_inline.h"
 #include "qot/pass_opt.h"
 #include "qot/pass_specialize.h"
+#include "qot/nonheap.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -80,7 +81,7 @@ struct BlockPlan {
 
 }  // namespace
 
-void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
+void pass_ownership_elaborate(PassContext& ctx, Body& body) {
     if (body.phase != MirPhase::PreOwnership) {
         throw MirError("ownership_elaborate: 输入 phase 必须是 PreOwnership（不能重复运行）");
     }
@@ -108,8 +109,14 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
     }
 
     std::vector<OwnKind> kinds(nloc, OwnKind::None);
+    // 第 10 轮：静态「动态域非堆」分类（与 verify_body 同一份 must-analysis）。
+    // 被证明恒为标量 V16 tag（非堆）的 Any 局部不产生所有权义务（Retain/Release
+    // 在运行期对它恒为 no-op，因而跳过不改变可观测语义与资源守恒）。
+    const std::vector<uint8_t> nhClass = classify_dynamic_nonheap(body, ctx.module);
     for (uint32_t i = 0; i < nloc; ++i) {
         kinds[i] = kindOfPlace(body, Place::of(LocalId(i)));
+        if (kinds[i] == OwnKind::Dynamic && i < nhClass.size() && nhClass[i] >= 1)
+            kinds[i] = OwnKind::None;
     }
     auto isOwned = [&](uint32_t li) { return kinds[li] != OwnKind::None; };
 
@@ -236,7 +243,6 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
 
     std::vector<Bits> keep(nblk, Bits(nloc));
     {
-        const uint32_t maxP = body.arg_count < nloc ? body.arg_count : nloc - 1;
         for (const auto& ts : trySites) {
             Bits mask(nloc);
             const BlockData& tb = body.blocks[BlockId(ts.blk)];
@@ -253,8 +259,13 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
                 else if (tb.terminator.target.valid()) disp = tb.terminator.target;
             }
             if (disp.valid() && disp.index() < nblk) {
-                for (uint32_t li = 1; li <= maxP; ++li)
-                    if (isOwned(li) && liveIn[disp.index()].test(li)) mask.set(li);
+                // 形参（含隐藏 Env）在函数生命周期始终持有；其余局部量若在
+                // landing 入口（catch/finally/异常汇合后的可达路径）活跃，也必须
+                // 保留，否则异常展开释放后 catch 会读到已释放槽。
+                for (uint32_t li = 1; li < nloc; ++li) {
+                    if (!isOwned(li)) continue;
+                    if (li <= body.arg_count || liveIn[disp.index()].test(li)) mask.set(li);
+                }
             }
             for (uint32_t bi = 0; bi < nblk; ++bi) {
                 if (!dom[bi][ts.blk]) continue;
@@ -435,6 +446,21 @@ void pass_ownership_elaborate(PassContext& /*ctx*/, Body& body) {
                     if (cur[dli] == 1) {
                         pushPre(nst, releaseStmt(kinds[dli], Place::of(LocalId(dli))));
                         cur[dli] = 0;
+                    }
+                }
+                // 正常后继已死、且不受 try landing 保护的拥有者：在 Call 前先释放
+                // 调用方自有引用（callee 的所有权已由上方 Retain 另行持有）。
+                // 这样异常展开时无需逐 Call 进入 unwind cleanup 块也不会泄漏死临时量。
+                if (t.target.valid() && t.target.index() < nblk) {
+                    const Bits& liveDest = liveIn[t.target.index()];
+                    for (uint32_t li = 1; li < nloc; ++li) {
+                        if (li <= body.arg_count) continue;  // 形参生命周期由 Return/Throw 管理
+                        if (!isOwned(li) || cur[li] != 1) continue;
+                        if (dstOwned && li == dli) continue;
+                        if (keep[bi].test(li)) continue;
+                        if (liveDest.test(li)) continue;
+                        pushPre(nst, releaseStmt(kinds[li], Place::of(LocalId(li))));
+                        cur[li] = 0;
                     }
                 }
                 // unwind cleanup：此刻仍持有的所有拥有者（Call 前状态）

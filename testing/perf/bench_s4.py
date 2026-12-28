@@ -226,7 +226,7 @@ def main(argv=None):
     ap.add_argument('--no-fail', action='store_true', help='退化也返回 0（仅观测）')
     ap.add_argument('--regress-ratio', type=float, default=REGRESS_RATIO,
                     help='退化判定阈值（默认 %.2f）。共享开发机的 ambient 噪声可达 '
-                         '±30%%，判 FAIL 时请先复测；独占机器/CI 上保持默认。'
+                         '±30%%%%（argparse 转义），判 FAIL 时请先复测；独占机器/CI 上保持默认。'
                          % REGRESS_RATIO)
     ap.add_argument('--qotc', help='显式指定 qotc 二进制（缺省按 qot_cache 解析；'
                                    '用于「旧二进制 vs 新二进制」同机对照）')

@@ -27,8 +27,17 @@ void qotmir_heap_env(void* out, int32_t n, void* parent);
 void qotmir_heap_closure(void* out, int32_t fn, void* env);
 void qotmir_heap_err(void* out, const void* payload);
 
+// 常量串驻留（immortal + shared=1）：同内容字面量只分配一次，命中直接返回自有引用。
+void qotmir_heap_const_str(void* out, const char* s, long long len);
+
+// 直接在托管堆构造 str+str 拼接结果（1 次分配，免 qotrt_arith 临时 + adopt 复制）。
+// 语义与 qotrt_arith(1, STR, STR) 逐字节一致；*out 为自有 rc=1 引用。
+void qotmir_heap_strcat(void* out, const void* l_v16, const void* r_v16);
+
 // 容器写入：容器取得 key/value 的托管所有权（调用方传入的已是 callee 自有引用）。
 void qotmir_heap_arr_set(void* arr_v16, int32_t index, const void* val_v16);
+// 追加：val 必须是调用方自有引用，转入托管数组（未托管时先采纳）。
+void qotmir_heap_arr_push(void* arr_v16, const void* val_v16);
 void qotmir_heap_dict_set(void* dict_v16, const void* key_v16, const void* val_v16);
 
 // 采纳由旧 qotrt_* 内部构造的未托管对象：拷贝进托管堆并就地替换 *v16 为

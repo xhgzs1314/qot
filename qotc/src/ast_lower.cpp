@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <deque>
 #include <limits>
@@ -171,6 +172,16 @@ private:
     void setTerm(Terminator t);
     void emitGoto(BlockId target);
     Place emitConst(Ty ty, ConstValue cv, Ty resultTy, uint32_t line);
+    // 旧管线 unifyConstPool 口径：同 double 值的 Int/Float 常量在函数体常量池里
+    // 统一取“首次出现”的 kind（main 自身不重映射；函数常量池按 main→函数定义序合并）。
+    struct NumEntry {
+        bool isInt = true;
+        int64_t i = 0;
+        double f = 0.0;
+    };
+    std::unordered_map<uint64_t, NumEntry> numPool_;
+    ConstValue sourceNumConst(bool fromInt, int64_t iv, double fv, uint32_t line);
+    Place emitLoopNumAny(bool fromInt, int64_t iv, double fv, uint32_t line);
     Place emitNoneAny(uint32_t line);
     Place emitNullAny(uint32_t line);
     Place emitIntAny(int64_t v, uint32_t line);
@@ -254,6 +265,8 @@ private:
     std::unordered_map<uint32_t, Scope*> nodeScopes_;
     std::unordered_map<std::string, int> globalIndex_;
     std::vector<std::string> globalNames_;
+    // 顶层可鉴符变量（作为全局 Env 槽：任意函数/闭包可按引用读写，读写处显式装箱/拆箱）。
+    std::unordered_map<std::string, std::string> typedGlobals_;
     std::unordered_map<std::string, int> classTids_;
     std::unordered_map<std::string, int> globalClass_;
     std::vector<std::vector<FieldInfo>> classFields_;
@@ -356,6 +369,40 @@ Place Lowerer::emitConst(Ty ty, ConstValue cv, Ty resultTy, uint32_t line) {
     s.span.line = line;
     emit(std::move(s));
     return Place::of(dst);
+}
+
+ConstValue Lowerer::sourceNumConst(bool fromInt, int64_t iv, double fv, uint32_t line) {
+    (void)line;
+    const double d = fromInt ? static_cast<double>(iv) : fv;
+    uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    auto it = numPool_.find(bits);
+    if (curScope_ == mainScope_) {
+        // main VmCode 常量池不参与指令重映射：保留源 kind，只把首个 kind 记入统一池种子。
+        if (it == numPool_.end()) {
+            NumEntry e;
+            e.isInt = fromInt;
+            e.i = iv;
+            e.f = fv;
+            numPool_.emplace(bits, e);
+        }
+        return fromInt ? ConstValue::make_int(iv) : ConstValue::make_float(fv);
+    }
+    if (it != numPool_.end()) {
+        return it->second.isInt ? ConstValue::make_int(it->second.i)
+                                : ConstValue::make_float(it->second.f);
+    }
+    NumEntry e;
+    e.isInt = fromInt;
+    e.i = iv;
+    e.f = fv;
+    numPool_.emplace(bits, e);
+    return fromInt ? ConstValue::make_int(iv) : ConstValue::make_float(fv);
+}
+
+Place Lowerer::emitLoopNumAny(bool fromInt, int64_t iv, double fv, uint32_t line) {
+    ConstValue cv = sourceNumConst(fromInt, iv, fv, line);
+    return emitConst(tys_.any(), std::move(cv), tys_.any(), line);
 }
 
 Place Lowerer::emitNoneAny(uint32_t line) {
@@ -523,7 +570,9 @@ FuncId Lowerer::ensureGenericBuiltin(const std::string& name) {
     sig.ret = tys_.any();
     sig.variadic = true;
     sig.params.push_back(tys_.any());
-    return mod_.add_builtin(QMIR_BI_BY_NAME, key, sig);
+    fid = mod_.add_builtin(QMIR_BI_BY_NAME, key, sig);
+    mod_.func(fid).builtin_name_id = qotmir_builtin_id(name.c_str());
+    return fid;
 }
 
 int Lowerer::binOpCode(const std::string& op, uint32_t line) {
@@ -805,6 +854,12 @@ void Lowerer::collectGlobalsStmts(const std::vector<Slot>& stmts) {
             case NodeKind::DictDeclaration:
                 addGlobal(strOf(n.f[0], n.line));
                 break;
+            case NodeKind::TypedVarDeclaration: {
+                const std::string nm = strOf(n.f[1], n.line);
+                addGlobal(nm);
+                typedGlobals_[nm] = strOf(n.f[0], n.line);
+                break;
+            }
             case NodeKind::ForStatement:
                 addGlobal(strOf(n.f[0], n.line));
                 if (isList(n.f[2])) collectGlobalsStmts(listOf(n.f[2].idx));
@@ -889,6 +944,8 @@ Lowerer::Scope* Lowerer::makeFuncScopeFromNode(Scope* parent, uint32_t nodeId) {
             fail(line, "typed 函数形参类型与形参表不匹配");
         for (const std::string& tn : paramTypeNames)
             sig.params.push_back(tyFromName(tn, line));
+        for (size_t i = 0; i < paramNames.size() && i < paramTypeNames.size(); ++i)
+            sc->typedLocals[paramNames[i]] = paramTypeNames[i];
     } else {
         for (size_t i = 0; i < paramNames.size(); ++i) sig.params.push_back(tys_.any());
     }
@@ -1059,9 +1116,7 @@ void Lowerer::scanTopLevelStmt(uint32_t nodeId) {
             return;
         }
         case NodeKind::TypedVarDeclaration: {
-            const std::string name = strOf(n.f[1], n.line);
-            addOwnVar(mainScope_, name);
-            mainScope_->typedLocals[name] = strOf(n.f[0], n.line);
+            // 顶层可鉴符变量走全局 Env 槽（不加入 mainScope 局部槽）。
             if (isNode(n.f[2])) scanExpr(mainScope_, n.f[2].idx);
             return;
         }
@@ -1171,7 +1226,8 @@ Lowerer::VarPath Lowerer::resolveVar(const std::string& name) {
         if (es != s->envSlot.end()) {
             p.kind = VarPath::OwnEnv;
             p.envIdx = es->second;
-            p.ty = tys_.any();
+            auto ti = s->typedLocals.find(name);
+            p.ty = (ti != s->typedLocals.end()) ? tyFromName(ti->second, 0) : tys_.any();
             return p;
         }
         auto li = s->localIds.find(name);
@@ -1192,7 +1248,8 @@ Lowerer::VarPath Lowerer::resolveVar(const std::string& name) {
                 p.kind = VarPath::AncestorEnv;
                 p.envIdx = es->second;
                 p.envDepth = depth;
-                p.ty = tys_.any();
+                auto ti = a->typedLocals.find(name);
+                p.ty = (ti != a->typedLocals.end()) ? tyFromName(ti->second, 0) : tys_.any();
             }
             return p;
         }
@@ -1202,7 +1259,8 @@ Lowerer::VarPath Lowerer::resolveVar(const std::string& name) {
     if (gi != globalIndex_.end()) {
         p.kind = VarPath::Global;
         p.envIdx = gi->second;
-        p.ty = tys_.any();
+        auto tg = typedGlobals_.find(name);
+        p.ty = (tg != typedGlobals_.end()) ? tyFromName(tg->second, 0) : tys_.any();
         return p;
     }
     return p;
@@ -1227,6 +1285,7 @@ Place Lowerer::readVarPath(const VarPath& p, Ty expected, uint32_t line) {
             out = emitBuiltinCall("$env_get",
                                   {Place::of(c_->scope->fenvLocal), emitIntAny(p.envIdx, line)},
                                   true, line);
+            if (p.ty && !isAnyTy(p.ty)) out = coerce(out, tys_.any(), p.ty, line);
             break;
         case VarPath::AncestorEnv:
             out = emitBuiltinCall(
@@ -1234,11 +1293,13 @@ Place Lowerer::readVarPath(const VarPath& p, Ty expected, uint32_t line) {
                 {Place::of(c_->cenvLocal), emitIntAny(p.envDepth, line),
                  emitIntAny(p.envIdx, line)},
                 true, line);
+            if (p.ty && !isAnyTy(p.ty)) out = coerce(out, tys_.any(), p.ty, line);
             break;
         case VarPath::Global:
             out = emitBuiltinCall("$env_get",
                                   {Place::of(c_->genvLocal), emitIntAny(p.envIdx, line)}, true,
                                   line);
+            if (p.ty && !isAnyTy(p.ty)) out = coerce(out, tys_.any(), p.ty, line);
             break;
         default:
             fail(line, "AST→MIR: 未定义变量");
@@ -1260,6 +1321,10 @@ void Lowerer::assignPathValue(const VarPath& p, Place val, Ty valTy, uint32_t li
         }
         case VarPath::OwnEnv: {
             Place v = coerce(val, valTy, tys_.any(), line);
+            if (p.ty && !isAnyTy(p.ty)) {
+                Place t = coerce(val, valTy, p.ty, line);
+                v = coerce(t, p.ty, tys_.any(), line);
+            }
             emitBuiltinCall("$env_set",
                             {Place::of(c_->scope->fenvLocal), emitIntAny(p.envIdx, line), v},
                             false, line);
@@ -1267,6 +1332,10 @@ void Lowerer::assignPathValue(const VarPath& p, Place val, Ty valTy, uint32_t li
         }
         case VarPath::AncestorEnv: {
             Place v = coerce(val, valTy, tys_.any(), line);
+            if (p.ty && !isAnyTy(p.ty)) {
+                Place t = coerce(val, valTy, p.ty, line);
+                v = coerce(t, p.ty, tys_.any(), line);
+            }
             emitBuiltinCall("$env_up_set",
                             {Place::of(c_->cenvLocal), emitIntAny(p.envDepth, line),
                              emitIntAny(p.envIdx, line), v},
@@ -1275,6 +1344,10 @@ void Lowerer::assignPathValue(const VarPath& p, Place val, Ty valTy, uint32_t li
         }
         case VarPath::Global: {
             Place v = coerce(val, valTy, tys_.any(), line);
+            if (p.ty && !isAnyTy(p.ty)) {
+                Place t = coerce(val, valTy, p.ty, line);
+                v = coerce(t, p.ty, tys_.any(), line);
+            }
             emitBuiltinCall("$env_set",
                             {Place::of(c_->genvLocal), emitIntAny(p.envIdx, line), v}, false,
                             line);
@@ -1321,28 +1394,21 @@ void Lowerer::predeclareAndPreinit(Scope* sc) {
         sc->localIds[name] = id;
         sc->localTys[name] = ty;
     }
-    // 捕获的 typed 变量不支持（环境槽为动态 Any）
-    for (const std::string& name : sc->captured) {
-        bool typedParam = false;
-        for (size_t i = 0; i < sc->paramNames.size(); ++i) {
-            if (sc->paramNames[i] == name) {
-                const FuncDecl& fd = mod_.func(sc->func);
-                if (i < fd.user_params && !isAnyTy(fd.sig.params[i])) typedParam = true;
-            }
-        }
-        if (typedParam || sc->typedLocals.count(name))
-            fail(0, "AST→MIR: 可鉴符变量 '" + name + "' 暂不支持闭包按引用捕获");
-    }
-    // 2) 预初始化默认值（参数/this 除外；捕获槽由 env_new 初值 null，按旧口径设 none）
+    // 2) 预初始化默认值（参数/this 除外；捕获槽写入动态 null 或 typed 默认值装箱）
     for (const std::string& name : sc->ownVars) {
         if (std::find(sc->paramNames.begin(), sc->paramNames.end(), name) != sc->paramNames.end())
             continue;
         auto es = sc->envSlot.find(name);
         if (es != sc->envSlot.end()) {
-            // 捕获槽：保持与未捕获 Any 局部一致的初值 null（声明赋值随后覆盖）
+            Place initV = emitNullAny(0);
+            auto tit = sc->typedLocals.find(name);
+            if (tit != sc->typedLocals.end()) {
+                Ty t = tyFromName(tit->second, 0);
+                Place dv = emitConst(t, defaultConstFor(t), t, 0);
+                initV = coerce(dv, t, tys_.any(), 0);
+            }
             emitBuiltinCall("$env_set",
-                            {Place::of(sc->fenvLocal), emitIntAny(es->second, 0),
-                             emitNullAny(0)},
+                            {Place::of(sc->fenvLocal), emitIntAny(es->second, 0), initV},
                             false, 0);
             continue;
         }
@@ -1435,6 +1501,7 @@ int Lowerer::classOfExpr(uint32_t nodeId, int depth) {
             else if (op == "/") mid = "__div__";
             else if (op == "%") mid = "__mod__";
             if (!mid) return -1;
+            // 静态绑定后返回类型按协议惯例 = 接收者类（算术链继续绑定）。
             int lc = isNode(n.f[1]) ? classOfExpr(n.f[1].idx, depth + 1) : -1;
             if (lc >= 0 && classHasMethod(lc, mid)) return lc;
             int rc = isNode(n.f[2]) ? classOfExpr(n.f[2].idx, depth + 1) : -1;
@@ -1630,6 +1697,10 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             Ty ty = expected ? expected : tys_.any();
             if (!isAnyTy(ty)) {
                 if (v.tag == Slot::Tag::Int) {
+                    // main 常量池也参与函数体统一池的种子顺序
+                    if (curScope_ == mainScope_) {
+                        (void)sourceNumConst(true, v.ival, static_cast<double>(v.ival), n.line);
+                    }
                     if (ty->kind == TyKind::F32 || ty->kind == TyKind::F64)
                         return emitConst(ty, ConstValue::make_float((double)v.ival), ty, n.line);
                     checkIntRange(ty, v.ival, n.line);
@@ -1638,6 +1709,7 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
                 if (v.tag == Slot::Tag::BigInt) {
                     const std::string& txt = ast_.strAt(v.idx);
                     double dv = std::strtod(txt.c_str(), nullptr);
+                    if (curScope_ == mainScope_) (void)sourceNumConst(false, 0, dv, n.line);
                     if (ty->kind == TyKind::F32 || ty->kind == TyKind::F64)
                         return emitConst(ty, ConstValue::make_float(dv), ty, n.line);
                     fail(n.line, "AST→MIR: 大整数常量超出 i64 范围");
@@ -1648,6 +1720,7 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
                     return emitConst(ty, ConstValue::make_bool(v.ival != 0), ty, n.line);
                 }
                 if (v.tag == Slot::Tag::Float) {
+                    if (curScope_ == mainScope_) (void)sourceNumConst(false, 0, v.fval, n.line);
                     if (ty->kind != TyKind::F32 && ty->kind != TyKind::F64)
                         fail(n.line, "AST→MIR: 浮点字面量不能作为 " + ty_to_string(ty));
                     return emitConst(ty, ConstValue::make_float(v.fval), ty, n.line);
@@ -1658,11 +1731,16 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             }
             ConstValue cv;
             switch (v.tag) {
-                case Slot::Tag::Int: cv = ConstValue::make_int(v.ival); break;
-                case Slot::Tag::BigInt:
-                    cv = ConstValue::make_float(std::strtod(ast_.strAt(v.idx).c_str(), nullptr));
+                case Slot::Tag::Int:
+                    cv = sourceNumConst(true, v.ival, static_cast<double>(v.ival), n.line);
                     break;
-                case Slot::Tag::Float: cv = ConstValue::make_float(v.fval); break;
+                case Slot::Tag::BigInt:
+                    cv = sourceNumConst(false, 0,
+                                        std::strtod(ast_.strAt(v.idx).c_str(), nullptr), n.line);
+                    break;
+                case Slot::Tag::Float:
+                    cv = sourceNumConst(false, 0, v.fval, n.line);
+                    break;
                 case Slot::Tag::Bool: cv = ConstValue::make_bool(v.ival != 0); break;
                 case Slot::Tag::Str: cv = ConstValue::make_str(ast_.strAt(v.idx)); break;
                 case Slot::Tag::Null: cv = ConstValue::make_none(); break;
@@ -1704,6 +1782,36 @@ Place Lowerer::lowerExpr(uint32_t nodeId, Ty expected) {
             if (op == "&&" || op == "||")
                 return lowerLogicalShortCircuit(op, lhsNode, rhsNode, expected, n.line);
             const int opc = binOpCode(op, n.line);
+            // 静态类型跟踪驱动的协议绑定（类型已知且接收者类实现了对应 dunder）。
+            {
+                const char* dn = nullptr;
+                if (op == "+") dn = "__add__";
+                else if (op == "-") dn = "__sub__";
+                else if (op == "*") dn = "__mul__";
+                else if (op == "/") dn = "__div__";
+                else if (op == "%") dn = "__mod__";
+                else if (op == "==") dn = "__eq__";
+                else if (op == "!=") dn = "__ne__";
+                else if (op == "<") dn = "__lt__";
+                else if (op == "<=") dn = "__le__";
+                else if (op == ">") dn = "__gt__";
+                else if (op == ">=") dn = "__ge__";
+                const int lc = isNode(n.f[1]) ? classOfExpr(n.f[1].idx) : -1;
+                if (dn && lc >= 0 && classHasMethod(lc, dn)) {
+                    Place recv = lowerExpr(lhsNode, nullptr);
+                    recv = coerce(recv, placeTypeOf(recv), tys_.any(), n.line);
+                    Place arg = lowerExpr(rhsNode, nullptr);
+                    arg = coerce(arg, placeTypeOf(arg), tys_.any(), n.line);
+                    const int mid = mod_.intern_method(dn);
+                    Place r = emitBuiltinCall(
+                        "$method_call",
+                        {recv, emitIntAny(mid, n.line), emitStrAny(dn, n.line), arg}, true,
+                        n.line);
+                    if (expected && !isAnyTy(expected))
+                        return coerce(r, tys_.any(), expected, n.line);
+                    return r;
+                }
+            }
             const bool arith = (opc == MB_ADD || opc == MB_SUB || opc == MB_MUL ||
                                 opc == MB_DIV || opc == MB_MOD || opc == MB_POW ||
                                 opc == MB_BITAND || opc == MB_BITOR || opc == MB_BITXOR ||
@@ -2157,7 +2265,7 @@ void Lowerer::lowerStmt(uint32_t nodeId) {
             VarPath vp = resolveVar(name);
             if (vp.kind == VarPath::Unresolved)
                 fail(n.line, "AST→MIR: 可鉴符变量 '" + name + "' 仅支持函数/全局本地声明");
-            if (vp.kind == VarPath::OwnLocal && vp.ty != ty)
+            if (vp.ty && !isAnyTy(vp.ty) && vp.ty != ty)
                 fail(n.line, "变量 '" + name + "' 声明类型冲突");
             Place v;
             if (isNode(n.f[2])) {
@@ -2180,7 +2288,7 @@ void Lowerer::lowerStmt(uint32_t nodeId) {
                 return;
             }
             const int rhsClass = classOfExpr(nodeIdOf(n.f[1], n.line));
-            Ty targetTy = vp.kind == VarPath::OwnLocal && vp.ty ? vp.ty : tys_.any();
+            Ty targetTy = vp.ty ? vp.ty : tys_.any();
             Place v = lowerExpr(nodeIdOf(n.f[1], n.line),
                                 isAnyTy(targetTy) ? nullptr : targetTy);
             v = coerce(v, placeTypeOf(v), targetTy, n.line);
@@ -2433,13 +2541,6 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             emitCopyInto(counter, startP, any, line);
             LocalId limit = newLocal(any);
             emitCopyInto(limit, limitP, any, line);
-            Place one = emitConst(any, ConstValue::make_int(1), any, line);
-            Place stepP;
-            if (rn.kind == NodeKind::RangeExpr)
-                stepP = emitConst(any, ConstValue::make_float(stepD), any, line);
-            else
-                stepP = emitConst(any, ConstValue::make_int(static_cast<int64_t>(stepD)), any,
-                                  line);
             BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
             emitGoto(condB);
             c_->cur = condB;
@@ -2457,10 +2558,16 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             if (!c_->terminated) emitGoto(stepB);
             c_->cur = stepB;
             c_->terminated = false;
+            // 旧 bytecode 的步长常量在循环体之后才入常量池；kind 走统一池口径。
+            Place stepP;
+            if (rn.kind == NodeKind::RangeExpr)
+                stepP = emitLoopNumAny(false, 0, stepD, line);
+            else
+                stepP = emitLoopNumAny(true, static_cast<int64_t>(stepD),
+                                       static_cast<double>(stepD), line);
             Place next = emitBinTemp(MB_ADD, Place::of(counter), stepP, any, line);
             emitCopyInto(counter, next, any, line);
             emitGoto(condB);
-            (void)one;
         };
         auto emitSeqLoop = [&](Place seqP, uint32_t line) {
             LocalId seq = newLocal(any);
@@ -2470,19 +2577,17 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             emitCopyInto(len, lenP, any, line);
             LocalId idx = newLocal(any);
             if (stepD > 0) {
-                emitCopyInto(idx, emitConst(any, ConstValue::make_int(0), any, line), any, line);
+                emitCopyInto(idx, emitLoopNumAny(true, 0, 0.0, line), any, line);
             } else {
-                Place one = emitConst(any, ConstValue::make_int(1), any, line);
+                Place one = emitLoopNumAny(true, 1, 1.0, line);
                 Place lm1 = emitBinTemp(MB_SUB, Place::of(len), one, any, line);
                 emitCopyInto(idx, lm1, any, line);
             }
-            Place stepP = emitConst(any, ConstValue::make_int(static_cast<int64_t>(stepD)), any,
-                                    line);
             BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
             emitGoto(condB);
             c_->cur = condB;
             c_->terminated = false;
-            Place zero = emitConst(any, ConstValue::make_int(0), any, line);
+            Place zero = emitLoopNumAny(true, 0, 0.0, line);
             Place cmp = (stepD > 0)
                             ? emitBinTemp(MB_LT, Place::of(idx), Place::of(len), any, line)
                             : emitBinTemp(MB_GE, Place::of(idx), zero, any, line);
@@ -2499,6 +2604,8 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             if (!c_->terminated) emitGoto(stepB);
             c_->cur = stepB;
             c_->terminated = false;
+            Place stepP = emitLoopNumAny(true, static_cast<int64_t>(stepD),
+                                         static_cast<double>(stepD), line);
             Place next = emitBinTemp(MB_ADD, Place::of(idx), stepP, any, line);
             emitCopyInto(idx, next, any, line);
             emitGoto(condB);
@@ -2518,7 +2625,7 @@ void Lowerer::lowerFor(uint32_t nodeId) {
         // 0..E by S：baseAny 是数字；limit = iter_len(E)（负/0 长度由原语钳制）
         {
             Place limit = emitBuiltinCall("$iter_len", {Place::of(baseAny)}, true, n.line);
-            Place zero = emitConst(any, ConstValue::make_int(0), any, n.line);
+            Place zero = emitLoopNumAny(true, 0, 0.0, n.line);
             emitNumericLoop(zero, limit, n.line);
         }
         c_->cur = seqB;
@@ -2543,7 +2650,7 @@ void Lowerer::lowerFor(uint32_t nodeId) {
         emitCondBranch(isnumB, numB, seqB, n.line);
         auto emitLoop = [&](Place limitP, bool isNumeric, Place seqP) {
             LocalId idx = newLocal(any);
-            emitCopyInto(idx, emitConst(any, ConstValue::make_int(0), any, n.line), any, n.line);
+            emitCopyInto(idx, emitLoopNumAny(true, 0, 0.0, n.line), any, n.line);
             BlockId condB = newBlock(), bodyB = newBlock(), stepB = newBlock();
             emitGoto(condB);
             c_->cur = condB;
@@ -2566,7 +2673,7 @@ void Lowerer::lowerFor(uint32_t nodeId) {
             if (!c_->terminated) emitGoto(stepB);
             c_->cur = stepB;
             c_->terminated = false;
-            Place one = emitConst(any, ConstValue::make_int(1), any, n.line);
+            Place one = emitLoopNumAny(true, 1, 1.0, n.line);
             Place next = emitBinTemp(MB_ADD, Place::of(idx), one, any, n.line);
             emitCopyInto(idx, next, any, n.line);
             emitGoto(condB);
@@ -3048,6 +3155,17 @@ MirLowerResult Lowerer::run(uint32_t root) {
             c_ = &ctx;
             curScope_ = mainScope_;
             predeclareAndPreinit(mainScope_);
+            // 顶层可鉴符全局槽初值（按声明类型零值/默认值装箱；随后按源码顺序执行声明）
+            for (const auto& kv : typedGlobals_) {
+                auto gi = globalIndex_.find(kv.first);
+                if (gi == globalIndex_.end()) continue;
+                Ty t = tyFromName(kv.second, 0);
+                Place dv = emitConst(t, defaultConstFor(t), t, 0);
+                Place boxed = coerce(dv, t, tys_.any(), 0);
+                emitBuiltinCall("$env_set",
+                                {Place::of(ctx.genvLocal), emitIntAny(gi->second, 0), boxed},
+                                false, 0);
+            }
             lowerStmts(stmts);
             finishFunction(ctx);
             c_ = nullptr;

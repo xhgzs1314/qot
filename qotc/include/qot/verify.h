@@ -12,9 +12,14 @@
 
 namespace qotc {
 
+class MirModule;
+
 struct VerifyOptions {
     // 若提供，则校验 decl.ty 必须属于该 TyInterner（唯一类型系统）。
     const TyInterner* types = nullptr;
+    // 若提供，供静态「动态域非堆」分类解析内建 Call 返回级别（与 ownership 同一份
+    // must-analysis）；缺省时 Call 结果保守视为可能堆对象。
+    const MirModule* module = nullptr;
     // 非 0 时按该种子随机化块/局部检查顺序（检测验证器对遍历顺序的隐式依赖）；
     // 不改变语句顺序语义（MIR 语句有序，乱序即改变语义，见验证器说明）。
     uint32_t shuffle_seed = 0;

@@ -1,0 +1,39 @@
+// 第 8 轮 unwind 压力测试：深层 throw/catch/finally + 回调异常长循环，
+// 展开清理栈/RAII 必须保持所有权守恒且不误触发深度上限。
+number_t func thrower(x) {
+    throw "boom";
+}
+
+number_t func deep_throw(n) {
+    if (n <= 0) { throw "deep"; }
+    return deep_throw(n - 1) + 1;
+}
+
+var i = 0;
+var caught = 0;
+loop (i < 12000) {
+    try {
+        var arr = [i, i + 1, i + 2];
+        var cl = thrower;
+        arr_map(arr, cl);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    try {
+        deep_throw(12);
+    } catch (e) {
+        caught = caught + 1;
+    } finally {
+        caught = caught + 0;
+    }
+    try {
+        throw "plain";
+    } catch (e) {
+        caught = caught + 1;
+    }
+    i = i + 1;
+}
+var ok = arr_map([1, 2, 3], func(x) -> x + 1);
+output(caught);
+output(arr_get(ok, 0) + arr_get(ok, 1) + arr_get(ok, 2));
+output("UNWIND-OK");

@@ -1,0 +1,40 @@
+// 第 8 轮语义边界①：顶层可鉴符全局 + 闭包捕获可鉴符变量（Env 槽装箱/拆箱，保留 checked 语义）
+i32 g = 5;
+
+i32 func bump(i32 d) {
+    g = g + d;
+    return g;
+}
+
+output(bump(3));
+output(g);
+g = 20;
+output(bump(1));
+
+number_t func make_counter(start) {
+    i32 n = to_i32(start);
+    number_t func step() {
+        n = n + 1;
+        return n;
+    }
+    return step;
+}
+
+var c1 = make_counter(10);
+var c2 = make_counter(100);
+output(c1());
+output(c2());
+output(c1());
+output(c2());
+
+number_t func make_outer() {
+    i64 acc = 1;
+    number_t func add_outer(d) {
+        acc = acc + to_i64(d);
+        return acc;
+    }
+    return add_outer;
+}
+var ao = make_outer();
+output(ao(2));
+output(ao(4));

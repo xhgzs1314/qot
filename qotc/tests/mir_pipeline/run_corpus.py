@@ -57,14 +57,9 @@ def is_expected_ok(path):
     return True
 
 
-# 已知语义差异（旧管线宽松警告 vs 新管线显式编译错误 / 常量池 tag 细节），
-# 逐条登记而非静默忽略。
-KNOWN_DIFF = {
-    "testing/cases/sema/bound_func_redefine.qot": "旧管线后定义覆盖先定义；新管线显式拒绝函数重复定义",
-    "testing/cases/sema/bound_undefined_var.qot": "旧管线未定义变量返回 null；新管线显式拒绝未定义变量",
-    "testing/cases/native/unbox_call_numeric.qot": "旧管线负数字面量常量池 tag 使 pick(0-7) 返回 VT_NUM；新管线返回 VT_INT",
-    "testing/cases/native/feat_finally.qot": "旧管线常量池 tag 随前文状态使 for(0..4) 步进保 VT_INT；新管线统一 RangeExpr VT_NUM 口径（与独立用例一致）",
-}
+# 第 8 轮：KNOWN-DIFF 已收敛（函数体常量池 kind 统一口径 + 默认入口切换）；
+# 保留空表以便新差异必须显式登记，不允许静默吞掉。
+KNOWN_DIFF = {}
 
 
 def main():
@@ -81,9 +76,10 @@ def main():
     passed, skipped, failed, known = [], [], [], []
     for i, f in enumerate(files):
         rel = os.path.relpath(f, ROOT).replace("\\", "/")
+        # 第 8 轮起 qotc run 默认即 MIR 直译器（默认入口）；与 mirrun/QBE 对拍。
         old = run([QOTC, "run", f])
         if old[0] != 0:
-            continue  # 旧管线本身失败的用例不计入（不属于新管线对拍范围）
+            continue  # 默认入口本身失败的用例不计入（不属于对拍范围）
         mir = run([QOTC, "mirrun", f])
         if mir[0] != 0 and any(m in mir[2] for m in SKIP_MARKERS):
             skipped.append(rel)

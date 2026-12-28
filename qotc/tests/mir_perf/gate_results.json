@@ -1,0 +1,48 @@
+{
+  "compile_http2_h2c": {
+    "cold_ms": 565.4,
+    "warm_ms": 342.0,
+    "cold_stats": {
+      "funcs": 39,
+      "cache_hit": 0,
+      "compiled": 39,
+      "released_ir": 39,
+      "workers": 12,
+      "parallel_ms": 189.1
+    },
+    "warm_stats": {
+      "funcs": 39,
+      "cache_hit": 39,
+      "compiled": 0,
+      "released_ir": 39,
+      "workers": 12,
+      "parallel_ms": 0.9
+    },
+    "gate_cold_le_2000ms": true
+  },
+  "runtime_gzip_x10": {
+    "new_ms": 844.56,
+    "old_ms": 357.05,
+    "ratio": 2.3653,
+    "outputs_equal": true,
+    "gate_le_5pct": false
+  },
+  "runtime_http2_h2c": {
+    "new_ms": 4813.56,
+    "old_ms": 4811.99,
+    "ratio": 1.0003,
+    "outputs_equal": true,
+    "gate_le_5pct": true
+  },
+  "soak_10k": {
+    "output": "soak_acc=50005000",
+    "rss_start_kb": 1804,
+    "rss_peak_kb": 10616,
+    "rss_growth_mb": 8.61,
+    "samples": 2
+  },
+  "PASS": false,
+  "FAILS": [
+    "gzip_x10 运行性能退化 136.5% > 5%（已知边界，见进度文档）"
+  ]
+}

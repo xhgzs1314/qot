@@ -7,6 +7,7 @@ MirModule::MirModule(TyInterner* types) : types_(types) {
     method_names = {
         "__add__", "__sub__", "__mul__", "__div__", "__mod__",
         "__eq__", "__index_get", "__index_set", "__for_keys", "__iter_len", "__to_str",
+        "__lt__", "__le__", "__gt__", "__ge__", "__ne__",
     };
 }
 

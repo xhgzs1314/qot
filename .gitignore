@@ -7,7 +7,6 @@ example.qtc
 testing/.artifacts/
 *.pyd
 *.bak_*
-qotc/qotc.exe
 qotc/runtime/
 build/*
 !build/libqotgui.a
@@ -16,3 +15,4 @@ build/*
 !build/qot_aot_runtime.h
 docs/*
 *.exe
+*.s

@@ -1,0 +1,384 @@
+# Win64 / SysV ABI full-matrix probe (target-neutral QBE IL).
+# Covers varargs, aggregate (struct) return, and shadow space / call-chain
+# boundaries.  Compiled identically for amd64_win and amd64_sysv; the C driver
+# abi_matrix_probe.c verifies every cell against a pure-C mirror and prints an
+# ABI-independent result matrix for byte-for-byte cross-target comparison.
+
+type :S4  = { w 1 }
+type :S8  = { b 8 }
+type :S12 = { w 3 }
+type :S16 = { w 4 }
+type :S24 = { w 6 }
+type :S64 = { b 64 }
+
+# ---------- V01: varargs, 6 integer (long long) arguments ----------
+export
+function l $va_int6(l %n, ...) {
+@start
+	%vp =l alloc8 64
+	vastart %vp
+	%a0 =l vaarg %vp
+	%a1 =l vaarg %vp
+	%a2 =l vaarg %vp
+	%a3 =l vaarg %vp
+	%a4 =l vaarg %vp
+	%a5 =l vaarg %vp
+	%w0 =l mul %a0, 3
+	%w1 =l mul %a1, 5
+	%w2 =l mul %a2, 7
+	%w3 =l mul %a3, 11
+	%w4 =l mul %a4, 13
+	%w5 =l mul %a5, 17
+	%s0 =l add %w0, %w1
+	%s1 =l add %w2, %w3
+	%s2 =l add %w4, %w5
+	%s3 =l add %s0, %s1
+	%s4 =l add %s2, %s3
+	%r  =l add %s4, %n
+	ret %r
+}
+
+# ---------- V02: varargs, 6 double arguments ----------
+export
+function d $va_dbl6(l %n, ...) {
+@start
+	%vp =l alloc8 64
+	vastart %vp
+	%a0 =d vaarg %vp
+	%a1 =d vaarg %vp
+	%a2 =d vaarg %vp
+	%a3 =d vaarg %vp
+	%a4 =d vaarg %vp
+	%a5 =d vaarg %vp
+	%s0 =d add %a0, %a1
+	%s1 =d add %a2, %a3
+	%s2 =d add %a4, %a5
+	%s3 =d add %s0, %s1
+	%r  =d add %s3, %s2
+	ret %r
+}
+
+# ---------- V03: varargs, mixed fixed (l,d) + mixed variadic (l,d,l,d,l) ----------
+export
+function d $va_mixed(l %a, d %b, ...) {
+@start
+	%vp =l alloc8 64
+	vastart %vp
+	%v0 =l vaarg %vp
+	%v1 =d vaarg %vp
+	%v2 =l vaarg %vp
+	%v3 =d vaarg %vp
+	%v4 =l vaarg %vp
+	%is0 =l add %a, %v0
+	%is1 =l add %is0, %v2
+	%is2 =l add %is1, %v4
+	%df =d ultof %is2
+	%ds0 =d add %b, %v1
+	%ds1 =d add %ds0, %v3
+	%r  =d add %df, %ds1
+	ret %r
+}
+
+# ---------- V04: QBE as a varargs caller into C ----------
+export
+function l $va_caller() {
+@start
+	%r0 =l call $c_vasum(l 4, ..., l 100, d d_2.5, l 200, d d_3.75)
+	%r1 =l call $c_vasum(l 6, ..., l 7, d d_1.25, l 8, d d_2.5, l 9, d d_4.75, l 10)
+	%s  =l add %r0, %r1
+	ret %s
+}
+
+# ---------- V05: varargs, 12 integer arguments (stack-heavy) ----------
+export
+function l $va_int12(l %n, ...) {
+@start
+	%vp =l alloc8 160
+	vastart %vp
+	%a0 =l vaarg %vp
+	%a1 =l vaarg %vp
+	%a2 =l vaarg %vp
+	%a3 =l vaarg %vp
+	%a4 =l vaarg %vp
+	%a5 =l vaarg %vp
+	%a6 =l vaarg %vp
+	%a7 =l vaarg %vp
+	%a8 =l vaarg %vp
+	%a9 =l vaarg %vp
+	%a10 =l vaarg %vp
+	%a11 =l vaarg %vp
+	%w0 =l mul %a0, 3
+	%w1 =l mul %a1, 5
+	%w2 =l mul %a2, 7
+	%w3 =l mul %a3, 11
+	%w4 =l mul %a4, 13
+	%w5 =l mul %a5, 17
+	%w6 =l mul %a6, 19
+	%w7 =l mul %a7, 23
+	%w8 =l mul %a8, 29
+	%w9 =l mul %a9, 31
+	%w10 =l mul %a10, 37
+	%w11 =l mul %a11, 41
+	%s0 =l add %w0, %w1
+	%s1 =l add %w2, %w3
+	%s2 =l add %w4, %w5
+	%s3 =l add %w6, %w7
+	%s4 =l add %w8, %w9
+	%s5 =l add %w10, %w11
+	%t0 =l add %s0, %s1
+	%t1 =l add %s2, %s3
+	%t2 =l add %s4, %s5
+	%t3 =l add %t0, %t1
+	%t4 =l add %t2, %t3
+	%r  =l add %t4, %n
+	ret %r
+}
+
+# ---------- V06: varargs, 10 double arguments ----------
+export
+function d $va_dbl10(l %n, ...) {
+@start
+	%vp =l alloc8 160
+	vastart %vp
+	%a0 =d vaarg %vp
+	%a1 =d vaarg %vp
+	%a2 =d vaarg %vp
+	%a3 =d vaarg %vp
+	%a4 =d vaarg %vp
+	%a5 =d vaarg %vp
+	%a6 =d vaarg %vp
+	%a7 =d vaarg %vp
+	%a8 =d vaarg %vp
+	%a9 =d vaarg %vp
+	%s0 =d add %a0, %a1
+	%s1 =d add %a2, %a3
+	%s2 =d add %a4, %a5
+	%s3 =d add %a6, %a7
+	%s4 =d add %a8, %a9
+	%t0 =d add %s0, %s1
+	%t1 =d add %s2, %s3
+	%t2 =d add %t0, %t1
+	%t3 =d add %t2, %s4
+	%nd =d ultof %n
+	%r  =d add %t3, %nd
+	ret %r
+}
+
+# ---------- S01: 4-byte struct return (register on both ABIs) ----------
+export
+function :S4 $ret_s4(w %seed) {
+@start
+	%p =l alloc8 4
+	%v =w add %seed, 17
+	storew %v, %p
+	ret %p
+}
+
+# ---------- S02: 8-byte struct return (register on both ABIs) ----------
+export
+function :S8 $ret_s8(w %seed) {
+@start
+	%p =l alloc8 8
+	%v0 =w add %seed, 11
+	storew %v0, %p
+	%p4 =l add 4, %p
+	%v1 =w add %seed, 29
+	storew %v1, %p4
+	ret %p
+}
+
+# ---------- S03: 12-byte struct return (sret on Win64, 2 regs on SysV) ----------
+export
+function :S12 $ret_s12(w %seed) {
+@start
+	%p =l alloc8 12
+	%v0 =w add %seed, 3
+	storew %v0, %p
+	%p4 =l add 4, %p
+	%v1 =w add %seed, 7
+	storew %v1, %p4
+	%p8 =l add 8, %p
+	%v2 =w add %seed, 13
+	storew %v2, %p8
+	ret %p
+}
+
+# ---------- S04: 16-byte struct return (sret on Win64, 2 regs on SysV) ----------
+export
+function :S16 $ret_s16(w %seed) {
+@start
+	%p =l alloc8 16
+	%v0 =w add %seed, 5
+	storew %v0, %p
+	%p4 =l add 4, %p
+	%v1 =w add %seed, 9
+	storew %v1, %p4
+	%p8 =l add 8, %p
+	%v2 =w add %seed, 19
+	storew %v2, %p8
+	%p12 =l add 12, %p
+	%v3 =w add %seed, 37
+	storew %v3, %p12
+	ret %p
+}
+
+# ---------- S05: 24-byte struct return (sret on both ABIs) ----------
+export
+function :S24 $ret_s24(w %seed) {
+@start
+	%p =l alloc8 24
+	%v0 =w add %seed, 2
+	storew %v0, %p
+	%p4 =l add 4, %p
+	%v1 =w add %seed, 4
+	storew %v1, %p4
+	%p8 =l add 8, %p
+	%v2 =w add %seed, 8
+	storew %v2, %p8
+	%p12 =l add 12, %p
+	%v3 =w add %seed, 16
+	storew %v3, %p12
+	%p16 =l add 16, %p
+	%v4 =w add %seed, 32
+	storew %v4, %p16
+	%p20 =l add 20, %p
+	%v5 =w add %seed, 64
+	storew %v5, %p20
+	ret %p
+}
+
+# ---------- S06: 64-byte struct return (large sret + loop fill) ----------
+export
+function :S64 $ret_s64(w %seed) {
+@start
+	%p =l alloc8 64
+	%i0 =w copy 0
+@loop
+	%i =w phi @start %i0, @loop %i1
+	%il =l extuw %i
+	%q =l add %p, %il
+	%v =w add %seed, %i
+	storeb %v, %q
+	%i1 =w add %i, 1
+	%c =w csltw %i1, 64
+	jnz %c, @loop, @done
+@done
+	ret %p
+}
+
+# ---------- S07: sret plus 6 int arguments (sret shifts arg regs/stack) ----------
+export
+function :S24 $ret_sret_args(w %a, w %b, w %c, w %d, w %e, w %f) {
+@start
+	%p =l alloc8 24
+	%k0 =w mul %b, 3
+	%k1 =w mul %c, 5
+	%k2 =w mul %d, 7
+	%k3 =w mul %e, 11
+	%k4 =w mul %f, 13
+	%s0 =w add %a, %k0
+	%s1 =w add %s0, %k1
+	%s2 =w add %s1, %k2
+	%s3 =w add %s2, %k3
+	%base =w add %s3, %k4
+	%v0 =w add %base, 17
+	storew %v0, %p
+	%p4 =l add 4, %p
+	%v1 =w add %base, 34
+	storew %v1, %p4
+	%p8 =l add 8, %p
+	%v2 =w add %base, 51
+	storew %v2, %p8
+	%p12 =l add 12, %p
+	%v3 =w add %base, 68
+	storew %v3, %p12
+	%p16 =l add 16, %p
+	%v4 =w add %base, 85
+	storew %v4, %p16
+	%p20 =l add 20, %p
+	%v5 =w add %base, 102
+	storew %v5, %p20
+	ret %p
+}
+
+# ---------- S08: QBE consumes structs returned from C ----------
+export
+function l $consume_c_struct() {
+@start
+	%r24 =:S24 call $c_make_s24()
+	%w0 =w loadw %r24
+	%p4 =l add 4, %r24
+	%w1 =w loadw %p4
+	%p8 =l add 8, %r24
+	%w2 =w loadw %p8
+	%p12 =l add 12, %r24
+	%w3 =w loadw %p12
+	%p16 =l add 16, %r24
+	%w4 =w loadw %p16
+	%p20 =l add 20, %r24
+	%w5 =w loadw %p20
+	%l0 =l extuw %w0
+	%l1 =l extuw %w1
+	%l2 =l extuw %w2
+	%l3 =l extuw %w3
+	%l4 =l extuw %w4
+	%l5 =l extuw %w5
+	%m1 =l mul %l1, 5
+	%m2 =l mul %l2, 7
+	%m3 =l mul %l3, 9
+	%m4 =l mul %l4, 11
+	%m5 =l mul %l5, 13
+	%s0 =l add %l0, %m1
+	%s1 =l add %m2, %m3
+	%s2 =l add %m4, %m5
+	%sum =l add %s0, %s1
+	%tot =l add %sum, %s2
+	%r4 =:S4 call $c_make_s4()
+	%w4c =w loadw %r4
+	%lc =l extuw %w4c
+	%r =l add %tot, %lc
+	ret %r
+}
+
+# ---------- H01: 8 integer args QBE -> C (shadow + stack args) ----------
+export
+function l $qbe_call_c_args(l %a, l %b, l %c, l %d, l %e, l %f, l %g, l %h) {
+@start
+	%r =l call $c_sum8(l %a, l %b, l %c, l %d, l %e, l %f, l %g, l %h)
+	ret %r
+}
+
+# ---------- H02: 10 mixed int/double args QBE -> C ----------
+export
+function l $qbe_mix10(l %a, d %b, l %c, d %d, l %e, d %f, l %g, d %h, l %i, l %j) {
+@start
+	%r =l call $c_mix10(l %a, d %b, l %c, d %d, l %e, d %f, l %g, d %h, l %i, l %j)
+	ret %r
+}
+
+# ---------- H03: C assembly caller -> QBE (shadow space / home / canary) ----------
+export
+function l $qbe_add5(l %a, l %b, l %c, l %d, l %e) {
+@start
+	%s0 =l add %a, %b
+	%s1 =l add %c, %d
+	%s2 =l add %s0, %s1
+	%r  =l add %s2, %e
+	ret %r
+}
+
+# ---------- H04: nested QBE -> C -> QBE -> C call chain ----------
+export
+function l $qbe_nested_leaf(l %y) {
+@start
+	%r =l call $c_sum8(l %y, l 11, l 22, l 33, l 44, l 55, l 66, l 77)
+	%t =l add %r, %y
+	ret %t
+}
+
+export
+function l $qbe_nested(l %x) {
+@start
+	%r =l call $c_nested_mid(l %x)
+	ret %r
+}

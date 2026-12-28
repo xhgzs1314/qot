@@ -228,20 +228,28 @@ private:
             const std::string addr = slotAddr(dst.local);
             switch (cv.kind) {
                 case ConstKind::Int: {
-                    const std::string v = tmp();
-                    out_ += "\t" + v + " =l copy " + std::to_string((long long)cv.i) + "\n";
-                    callVoid("qotmir_const_int", "l " + addr + ", l " + v);
+                    // 直接写 16B V16 槽（tag=11 VT_INT, u.i），免调用运行时
+                    const std::string p8 = tmp();
+                    out_ += "\tstorew 11, " + addr + "\n";
+                    out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+                    out_ += "\tstorel " + std::to_string((long long)cv.i) + ", " + p8 + "\n";
                     break;
                 }
                 case ConstKind::Float: {
-                    const std::string v = tmp();
-                    out_ += "\t" + v + " =d copy d_" + fmtDouble(cv.f) + "\n";
-                    callVoid("qotmir_const_num", "l " + addr + ", d " + v);
+                    const std::string p8 = tmp();
+                    out_ += "\tstorew 3, " + addr + "\n";
+                    out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+                    out_ += "\tstored d_" + fmtDouble(cv.f) + ", " + p8 + "\n";
                     break;
                 }
-                case ConstKind::Bool:
-                    callVoid("qotmir_const_bool", "l " + addr + ", w " + std::string(cv.b ? "1" : "0"));
+                case ConstKind::Bool: {
+                    const std::string p8 = tmp();
+                    out_ += "\tstorew 2, " + addr + "\n";
+                    out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+                    out_ += "\tstored d_" + std::string(cv.b ? "1.0" : "0.0") +
+                            ", " + p8 + "\n";
                     break;
+                }
                 case ConstKind::Str: {
                     const std::string sym = stringSym(cv.s);
                     const std::string len = tmp();
@@ -348,8 +356,11 @@ private:
             case LowerHook::LH_call_try_enter: {
                 const Place dst = requireBasePlace(s.place, "TryEnter 命中槽");
                 const std::string r = tmp();
+                callVoid("qotmir_landing_prepare", "l %land" + std::to_string(s.disc));
                 out_ += "\t" + r + " =w call $qotmir_try_enter(l %land" +
                         std::to_string(s.disc) + ")\n";
+                callVoid("qotmir_landing_after_enter",
+                         "l %land" + std::to_string(s.disc) + ", w " + r);
                 storeScalar(dst, r);
                 return;
             }
@@ -393,6 +404,7 @@ private:
     const FuncDecl* curFd_ = nullptr;
     std::string wrappers_;
     std::unordered_map<uint32_t, bool> wrapped_;
+    bool recurseGuard_ = false;
     std::string body_;
     std::string out_;
     std::string pendingChain_;
@@ -883,7 +895,12 @@ void QbeLowerer::emitCast(const Statement& s) {
                     out_ += "\t" + ex + " =l extsw " + v + "\n";
                 lv = ex;
             }
-            callVoid("qotmir_const_int", "l " + slotAddr(dst.local) + ", l " + lv);
+            {
+                const std::string addr = slotAddr(dst.local), p8 = tmp();
+                out_ += "\tstorew 11, " + addr + "\n";
+                out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+                out_ += "\tstorel " + lv + ", " + p8 + "\n";
+            }
             return;
         }
         case MC_F64_TO_ANY:
@@ -896,13 +913,24 @@ void QbeLowerer::emitCast(const Statement& s) {
                 out_ += "\t" + ex + " =d exts " + v + "\n";
                 dv = ex;
             }
-            callVoid("qotmir_const_num", "l " + slotAddr(dst.local) + ", d " + dv);
+            {
+                const std::string addr = slotAddr(dst.local), p8 = tmp();
+                out_ += "\tstorew 3, " + addr + "\n";
+                out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+                out_ += "\tstored " + dv + ", " + p8 + "\n";
+            }
             return;
         }
         case MC_BOOL_TO_ANY: {
             if (isAnyTy(at)) fail("QBE lowering: bool->any Cast 源不能是 Any");
             const std::string v = loadScalar(a);
-            callVoid("qotmir_const_bool", "l " + slotAddr(dst.local) + ", w " + v);
+            const std::string lv = tmp(), dv = tmp();
+            out_ += "\t" + lv + " =l extsw " + v + "\n";
+            out_ += "\t" + dv + " =d swtof " + lv + "\n";
+            const std::string addr = slotAddr(dst.local), p8 = tmp();
+            out_ += "\tstorew 2, " + addr + "\n";
+            out_ += "\t" + p8 + " =l add " + addr + ", 8\n";
+            out_ += "\tstored " + dv + ", " + p8 + "\n";
             return;
         }
         case MC_NONE:
@@ -971,6 +999,7 @@ void QbeLowerer::emitTerminator(const Terminator& t) {
             return;
         }
         case LowerHook::LH_ret: {
+            if (recurseGuard_) callVoid("qotmir_depth_leave", "");
             const Ty rt = fd().sig.ret ? fd().sig.ret : tys_->none();
             if (rt && rt->kind == TyKind::None) {
                 out_ += "\tret\n";
@@ -1033,7 +1062,15 @@ void QbeLowerer::emitTerminator(const Terminator& t) {
                 if (usesScratch_) {
                     // scratch 已在 prologue 分配
                 }
-                if (callee.builtin_id == QMIR_BI_BY_NAME) {
+                if (callee.builtin_id == QMIR_BI_BY_NAME && callee.builtin_name_id >= 0) {
+                    const std::string idv = tmp();
+                    out_ += "\t" + idv + " =w copy " +
+                            std::to_string(callee.builtin_name_id) + "\n";
+                    callVoid("qotmir_builtin_by_id",
+                             "w " + idv + ", l " + outAddr + ", l " +
+                                 std::string(argc > 0 ? "%argbuf" : "0") + ", w " +
+                                 std::to_string(argc));
+                } else if (callee.builtin_id == QMIR_BI_BY_NAME) {
                     const std::string nm = callee.name.rfind("builtin:", 0) == 0
                                                ? callee.name.substr(8) : callee.name;
                     const std::string sym = stringSym(nm);
@@ -1122,6 +1159,7 @@ void QbeLowerer::emitTerminator(const Terminator& t) {
             return;
         }
         case LowerHook::LH_throw: {
+            if (recurseGuard_) callVoid("qotmir_depth_leave", "");
             if (t.place.valid()) {
                 callVoid("qotmir_throw", "l " + slotAddr(requireBasePlace(t.place, "Throw 值").local));
             } else {
@@ -1171,6 +1209,7 @@ void QbeLowerer::emitFunction(const FuncDecl& fd) {
     lblN_ = 0;
     maxBuiltinArgs_ = 0;
     usesScratch_ = false;
+    recurseGuard_ = false;
 
     // 预扫描：内建调用的最大实参数（决定 argbuf 大小）/是否需 scratch 输出槽
     for (uint32_t bi = 0; bi < b.blocks.len(); ++bi) {
@@ -1179,6 +1218,7 @@ void QbeLowerer::emitFunction(const FuncDecl& fd) {
         if (!blk.terminator.callee.valid() || blk.terminator.callee.index() >= mod_.count())
             continue;
         const FuncDecl& c = mod_.func(blk.terminator.callee);
+        if (blk.terminator.callee.value == fd.body.func.value) recurseGuard_ = true;
         if (c.is_builtin) {
             maxBuiltinArgs_ = std::max(maxBuiltinArgs_, blk.terminator.operands.n);
             if (!blk.terminator.place.valid()) usesScratch_ = true;
@@ -1226,7 +1266,7 @@ void QbeLowerer::emitFunction(const FuncDecl& fd) {
         }
     }
     for (uint32_t k = 0; k < nland; ++k)
-        entry += "\t%land" + std::to_string(k) + " =l alloc8 80\n";
+        entry += "\t%land" + std::to_string(k) + " =l alloc8 280\n";
     // 参数拷入局部槽
     for (size_t i = 0; i < fd.sig.params.size(); ++i) {
         const Ty pt = fd.sig.params[i];
@@ -1238,6 +1278,7 @@ void QbeLowerer::emitFunction(const FuncDecl& fd) {
             entry += std::string("\tstore") + c + " %p" + std::to_string(i) + ", " + slot + "\n";
         }
     }
+    if (recurseGuard_) entry += "\tcall $qotmir_depth_enter()\n";
 
     // 按 RPO 序遍历块
     std::vector<BlockId> rpo = compute_rpo(b);
@@ -1300,6 +1341,7 @@ void QbeLowerer::emitWrapper(uint32_t fid, const FuncDecl& fd) {
     g += "\tcall $qotmir_root_env_retain(l %ws" + std::to_string(nUser) + ")\n";
     g += "\tcall $qotmir_env_from_raw_retain(l %ws" + std::to_string(nUser + 1) +
          ", l %wenv)\n";
+    g += "\tcall $qotmir_depth_enter()\n";
     g += "\tcall $qot_f" + std::to_string(fid) + "(";
     bool first = true;
     if (retAny) {
@@ -1313,6 +1355,7 @@ void QbeLowerer::emitWrapper(uint32_t fid, const FuncDecl& fd) {
     }
     g += ")\n";
     if (!retAny) g += "\tcall $qotmir_const_null(l %wret)\n";
+    g += "\tcall $qotmir_depth_leave()\n";
     g += "\tret\n}\n\n";
     wrappers_ += g;
     wrapped_[fid] = true;

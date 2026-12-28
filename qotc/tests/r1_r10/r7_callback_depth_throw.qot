@@ -1,0 +1,27 @@
+// R7（旧 defects.md 回调异常不回落 cb_depth）：回调抛错经 MIR unwind 清理栈回收，
+// 反复抛错后不得积累深度计数、不得误触发深度上限。
+number_t func boom(x) {
+    throw "cb";
+}
+var i = 0;
+var caught = 0;
+loop (i < 5000) {
+    try {
+        arr_map([1, 2], boom);
+    } catch (e) {
+        caught = caught + 1;
+    }
+    i = i + 1;
+}
+output(caught);
+
+number_t func rec(n) {
+    if (n <= 0) { return 0; }
+    return 1 + rec(n - 1);
+}
+output(rec(300));
+var res = arr_map([1, 2, 3], func(x) -> x * 3);
+var s = "";
+for (v in res) { s = s + str(v) + ","; }
+output(s);
+output("R7-OK");

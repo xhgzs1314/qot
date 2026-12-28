@@ -46,7 +46,7 @@
 
 <h1>QOT 语言参考文档</h1>
 
-<p>QOT 是一门动态类型语言。发行版由 <code>qotc/qotc.exe</code> 与 <code>qotc/runtime/</code> 组成，提供源码直译与原生编译两种执行方式。两种方式共享同一套运行时、内存模型、内建函数和语义规则。</p>
+<p>QOT 是一门动态类型语言。发行版由 <code>qotc/qotc.exe</code>（Linux 为 <code>qotc/qotc</code>）与 <code>qotc/runtime/</code> 组成，提供两种执行方式：<code>qotc run</code> 源码直译，适合开发与脚本任务；<code>qotc build</code> 生成独立可执行文件，适合交付。两种方式共用同一套前端、运行时、内建函数与语义规则，同一程序输出一致。支持 Windows x64 与 Linux x64。</p>
 
 <div class="toc">
     <strong>目录</strong>
@@ -59,6 +59,7 @@
         <li><a href="#ops">运算符</a></li>
         <li><a href="#control">控制结构</a></li>
         <li><a href="#func">函数</a></li>
+        <li><a href="#typed">可鉴符（静态原生域）</a></li>
         <li><a href="#container">数组与字典</a></li>
         <li><a href="#string">字符串</a></li>
         <li><a href="#module">模块</a></li>
@@ -68,88 +69,63 @@
         <li><a href="#exception">异常</a></li>
         <li><a href="#ffi">FFI 与原生插件</a></li>
         <li><a href="#gui">图形界面</a></li>
-        <li><a href="#package">包模式</a></li>
         <li><a href="#error">错误处理</a></li>
         <li><a href="#model">执行模型</a></li>
-        <li><a href="#legacy">历史产物</a></li>
+        <li><a href="#legacy">兼容与历史产物</a></li>
     </ul>
 </div>
 
 <h2 id="start">快速开始</h2>
 
-<h3>发行版结构</h3>
-
-<pre><code>qotc/
-├── qotc.exe              # 命令行入口：run / build / --emit=...
-└── runtime/              # 运行时资源
-    ├── qot_aot_runtime.h
-    ├── qotrt.lib
-    └── gui_*.o
-</code></pre>
-
-<p><code>qotc.exe</code> 已包含编译器、直译器和图形界面支持。<code>qotc run</code> 不依赖 Python，也不调用 g++；<code>qotc build</code> 需要本机 C++ 工具链。</p>
-
-<h3>运行程序</h3>
+<p>将 <code>qotc/</code> 目录整体复制出来即可使用。<code>qotc run</code> 不依赖外部工具链；<code>qotc build</code> 需要本机 C++ 工具链（Windows 为 MinGW-w64 的 <code>g++</code>，Linux 为 <code>build-essential</code>，另需 <code>libssl-dev</code>）。可用环境变量 <code>QOT_CXX</code> 指定编译器。在 Linux 源码目录下执行 <code>make -j</code> 可构建 <code>qotc/qotc</code> 及相应运行库。</p>
 
 <pre><code>// hello.qot
-output("Hello, QOT");
-</code></pre>
+output("Hello, QOT");</code></pre>
 
 <pre><code>qotc run hello.qot
-Hello, QOT
-</code></pre>
-
-<h3>编译为可执行文件</h3>
+Hello, QOT</code></pre>
 
 <pre><code>qotc build hello.qot -o hello.exe
-hello.exe
-</code></pre>
+hello.exe</code></pre>
 
-<p>默认使用 C 后端。使用 <code>--native</code> 时走内置 x64 后端：</p>
-
-<pre><code>qotc build hello.qot -o hello.exe --native
-</code></pre>
+<p><code>-o</code> 缺省为当前目录下的同名 <code>.exe</code>。</p>
 
 <h2 id="cli">命令行</h2>
 
 <h3>qotc run</h3>
 
-<pre><code>qotc run &lt;源.qot&gt; [--stage=lower] [--inline] [--opt] [--no-color]
-</code></pre>
+<pre><code>qotc run &lt;源.qot&gt; [--no-ownership] [--no-color]</code></pre>
 
-<p>直接执行源码，适合开发、调试和脚本化任务。<code>run</code> 始终在编译期展开 <code>require</code>。</p>
+<p>直接执行源码。<code>--stage</code>、<code>--opt</code>、<code>--inline</code> 作为历史兼容选项保留，会被忽略。</p>
 
 <h3>qotc build</h3>
 
-<pre><code>qotc build &lt;源.qot&gt; [-o 输出.exe] [--native] [--dev] [--no-cache] [-v]
-</code></pre>
+<pre><code>qotc build &lt;源.qot&gt; [-o 输出.exe] [--no-ownership] [--mir-stats] [--emit-asm=路径] [-v] [--no-color]</code></pre>
 
 <table>
     <tr><th>参数</th><th>说明</th></tr>
     <tr><td><code>-o</code></td><td>指定输出路径，缺省为同名 exe</td></tr>
-    <tr><td><code>--native</code></td><td>使用 x64 后端</td></tr>
-    <tr><td><code>--dev</code></td><td>开发档优化，编译更快</td></tr>
-    <tr><td><code>--no-cache</code></td><td>跳过内容寻址缓存</td></tr>
-    <tr><td><code>-v</code></td><td>打印缓存命中与耗时</td></tr>
+    <tr><td><code>--no-ownership</code></td><td>关闭默认启用的显式所有权处理，用于对照排查</td></tr>
+    <tr><td><code>--mir-stats</code></td><td>输出编译统计</td></tr>
+    <tr><td><code>--emit-asm=路径</code></td><td>保留生成的汇编文本</td></tr>
+    <tr><td><code>-v</code></td><td>打印构建结果</td></tr>
 </table>
+
+<p>显式指定 <code>--native</code>、<code>--split</code>、<code>--dll</code>、<code>--safe</code>、<code>--emit-c</code> 时走历史后端，仅用于维护旧项目。</p>
 
 <h3>中间产物</h3>
 
-<pre><code>qotc --in=&lt;源.qot&gt; --emit=tokens|ast|astopt|qtc|lir|cpp|asm|exe|cppsplit|merged [--out=&lt;路径&gt;]
-</code></pre>
+<pre><code>qotc --in=&lt;源.qot&gt; --emit=mir|qbe|qasm|tokens|ast|astopt|qtc|lir|cpp|asm|exe|cppsplit|merged [--out=&lt;路径&gt;]</code></pre>
 
 <table>
     <tr><th>产物</th><th>说明</th></tr>
-    <tr><td><code>cpp</code></td><td>自包含 C++ 源码</td></tr>
-    <tr><td><code>asm</code></td><td>x64 GAS 汇编</td></tr>
-    <tr><td><code>lir</code></td><td>中间表示，可按 <code>--stage</code> 选择阶段</td></tr>
+    <tr><td><code>mir</code> / <code>qbe</code> / <code>qasm</code></td><td>编译期中间表示、机器层中间文本与 x64 汇编</td></tr>
+    <tr><td><code>tokens</code> / <code>ast</code> / <code>astopt</code></td><td>词法与语法分析产物</td></tr>
     <tr><td><code>exe</code></td><td>直接生成可执行文件</td></tr>
-    <tr><td><code>merged</code></td><td><code>require</code> 内联后的单文件源码</td></tr>
+    <tr><td><code>qtc</code> / <code>lir</code> / <code>cpp</code> / <code>cppsplit</code> / <code>merged</code></td><td>历史工具链产物</td></tr>
 </table>
 
-<p><code>--sema</code> 输出语义检查信息，<code>--opt</code> 启用优化，<code>--inline</code> 展开脚本模块，<code>--no-color</code> 关闭彩色诊断。</p>
-
-<div class="note">仓库内的 <code>index.py</code> 与 <code>qguoat</code> 属于源码开发路径，不是发行版必需组件。正式使用请以 <code>qotc</code> 为准。</div>
+<p><code>--sema</code> 输出语义检查信息，<code>--no-color</code> 关闭彩色诊断。构建结果会缓存在用户缓存目录，设置 <code>QOT_CACHE_DIR</code> 可指定其位置。</p>
 
 <h2 id="basic">语言基础</h2>
 
@@ -158,69 +134,59 @@ hello.exe
 <p>QOT 程序由语句组成，语句通常以分号结尾。源文件扩展名为 <code>.qot</code>。</p>
 
 <pre><code>var x = 1;
-output(x);
-</code></pre>
+output(x);</code></pre>
 
 <h3>注释</h3>
 
 <p>QOT 使用 <code>//</code> 单行注释，没有块注释。</p>
 
 <pre><code>// 注释
-var x = 1;   // 行尾注释
-</code></pre>
+var x = 1;   // 行尾注释</code></pre>
 
-<p>以 <code>@-@-@</code> 开头的行是注解，必须独占一行，用于向编译器传递指令。</p>
+<p>以 <code>@-@-@</code> 开头的行是注解，必须独占一行，不产生运行时行为，用于向编译器传递指令。</p>
 
-<pre><code>@-@-@ rule::nowarning
-</code></pre>
+<pre><code>@-@-@ rule::nowarning</code></pre>
 
 <h3>关键字</h3>
 
 <ul>
-    <li>控制结构：<code>if</code>、<code>else</code>、<code>eif</code>、<code>loop</code>、<code>for</code>、<code>in</code>、<code>continue</code></li>
+    <li>控制结构：<code>if</code>、<code>else</code>、<code>eif</code>、<code>loop</code>、<code>for</code>、<code>in</code>、<code>continue</code>、<code>stop</code></li>
     <li>变量声明：<code>var</code>、<code>const</code></li>
     <li>函数：<code>func</code>、<code>return</code></li>
     <li>类型说明符：<code>number_t</code>、<code>string_t</code>、<code>boolean_t</code>、<code>array_t</code>、<code>any_t</code></li>
     <li>类与宏：<code>class</code>、<code>macro</code></li>
-    <li>其他：<code>null</code>、<code>stop</code>、<code>true</code>、<code>false</code>、<code>require</code></li>
+    <li>其他：<code>null</code>、<code>true</code>、<code>false</code>、<code>require</code>、<code>try</code>、<code>catch</code>、<code>throw</code>、<code>switch</code>、<code>case</code>、<code>default</code>、<code>finally</code></li>
 </ul>
 
 <p>QOT 没有 <code>while</code>、<code>break</code>、<code>else if</code> 关键字。条件循环使用 <code>loop</code>，跳出循环使用 <code>stop</code>，多层条件使用 <code>eif</code>。</p>
+
+<p><code>output</code>、<code>strings</code> 等是内建函数，不是关键字。</p>
 
 <h2 id="types">数据类型</h2>
 
 <h3>数值</h3>
 
-<p>QOT 的数值包含整数与浮点数。整数字面量使用 64 位有符号整数表示，整数之间的加法、减法和乘法保持精确；结果超出 64 位范围时提升为浮点数。除法、幂运算以及含浮点数的运算使用双精度浮点数。</p>
+<p>QOT 的数值包含整数与浮点数。整数字面量使用 64 位有符号整数表示，整数之间的加法、减法和乘法保持精确；结果超出 64 位范围时提升为浮点数。除法、幂运算以及含浮点数的运算使用双精度浮点数。整数按十进制输出；浮点数按六位小数输出。</p>
 
 <pre><code>output(42);       // 42
 output(7 / 2);    // 3.500000
 output(0xFF);     // 255
 output(0b1010);   // 10
-output(0o755);    // 493
-</code></pre>
-
-<p>整数按十进制输出；浮点数按六位小数输出。</p>
+output(0o755);    // 493</code></pre>
 
 <h3>字符串</h3>
 
-<p>字符串使用单引号或双引号包裹，内容是 UTF-8 文本。字符串不可变。</p>
+<p>字符串使用单引号或双引号包裹，内容是 UTF-8 文本。字符串不可变，<code>s[1]</code> 可读取指定位置的字符，写入字符不会生效。</p>
 
 <pre><code>var s = "hello";
 output(s[1]);   // e
-s[1] = "x";     // 不生效
-</code></pre>
+s[1] = "x";     // 不生效</code></pre>
 
-<p>字符串与数字使用 <code>+</code> 时恒为拼接：</p>
+<p>字符串与数字使用 <code>+</code> 时恒为拼接；需要算术时请显式转换：</p>
 
-<pre><code>output("a" + 3);    // a3
-output("123" + 5);  // 1235
-</code></pre>
-
-<p>需要算术时请显式转换：</p>
-
-<pre><code>output(str_to_num("123") + 5);
-</code></pre>
+<pre><code>output("a" + 3);                   // a3
+output(3 + "a");                   // 3a
+output(str_to_num("123") + 5);     // 128</code></pre>
 
 <h3>布尔、数组、字典与空值</h3>
 
@@ -228,54 +194,46 @@ output("123" + 5);  // 1235
 
 <pre><code>var a = [1, 2, 3];
 output(a[0]);
-output(glen(a));
-</code></pre>
+output(glen(a));</code></pre>
 
-<p>字典使用 <code>&lt;&amp;</code> 与 <code>&amp;&gt;</code> 定义：</p>
+<p>字典使用 <code>&lt;&amp;</code> 与 <code>&amp;&gt;</code> 定义，字符串字面量作为键时须加引号，变量作为键时直接写变量名：</p>
 
 <pre><code>var person = &amp;&lt; "name": "Alice", "age": 30 &gt;&amp;;
 output(person["name"]);
-person["city"] = "Beijing";
-</code></pre>
+person["city"] = "Beijing";</code></pre>
 
-<p>字典键顺序不保证稳定。读取不存在的键返回 <code>null</code>。</p>
+<p>字典键顺序不保证稳定。读取不存在的键返回 <code>null</code>。<code>null</code> 也用于未赋值的变量、没有 <code>return</code> 的函数与调用失败的 ffi 函数。</p>
 
 <h2 id="scope">变量与作用域</h2>
 
 <pre><code>var x = 1;
-const PI = 3.14159;
-</code></pre>
+const PI = 3.14159;</code></pre>
 
-<p><code>const</code> 必须同时赋初值。QOT 使用词法作用域，分为全局作用域和函数作用域。<code>if</code>、<code>loop</code>、<code>for</code> 的大括号不产生新作用域。</p>
+<p><code>const</code> 必须同时赋初值。QOT 使用词法作用域，分为全局作用域和函数作用域；<code>if</code>、<code>loop</code>、<code>for</code> 的大括号不产生新作用域。</p>
 
 <pre><code>if (true) {
     var inner = 1;
 }
-output(inner);   // 1
-</code></pre>
+output(inner);   // 1</code></pre>
 
-<p>名字解析顺序为：当前函数的参数、当前函数内 <code>var</code> 声明的变量、全局变量。写全局变量时不需要额外声明。</p>
+<p>名字解析顺序为：当前函数的参数、当前函数内 <code>var</code> 声明的变量、全局变量。写全局变量时不需要额外声明：</p>
 
 <pre><code>var g = 1;
 any_t func set_g() { g = 15; }
 set_g();
-output(g);   // 15
-</code></pre>
+output(g);   // 15</code></pre>
 
 <p><code>qotc run</code> 与 <code>qotc build</code> 对全局变量写入的行为一致。</p>
 
 <h3>顶层函数</h3>
 
-<p>顶层函数在整个编译单元内可见，可以先调用后定义，也可以相互递归：</p>
+<p>顶层函数在整个编译单元内可见，可以先调用后定义，也可以相互递归。变量仍按书写顺序初始化，读取尚未初始化的全局变量得到 <code>null</code>。</p>
 
 <pre><code>output(add(1, 2));
 
 number_t func add(a, b) {
     return a + b;
-}
-</code></pre>
-
-<p>变量仍然按书写顺序初始化。读取尚未初始化的全局变量得到 <code>null</code>。</p>
+}</code></pre>
 
 <h2 id="ops">运算符</h2>
 
@@ -289,19 +247,26 @@ number_t func add(a, b) {
     <tr><td><code>^</code></td><td>幂运算，右结合</td></tr>
 </table>
 
-<p>QOT 没有 <code>++</code>、<code>--</code> 和 <code>**</code> 运算符。<code>^</code> 不是按位异或。位运算通过 <code>bit_and</code>、<code>bit_or</code>、<code>bit_xor</code>、<code>bit_not</code>、<code>bit_shl</code>、<code>bit_shr</code> 提供。</p>
+<p>QOT 没有 <code>++</code>、<code>--</code> 和 <code>**</code> 运算符。<code>^</code> 是幂运算，不是按位异或；异或写作 <code>^^</code>。</p>
 
-<p>比较运算符：<code>==</code>、<code>!=</code>、<code>&lt;</code>、<code>&gt;</code>、<code>&lt;=</code>、<code>&gt;=</code>。逻辑运算符：<code>&amp;&amp;</code>、<code>||</code>、<code>!</code>。</p>
+<table>
+    <tr><th>位运算符</th><th>含义</th><th>等价内建</th></tr>
+    <tr><td><code>&amp;</code></td><td>按位与</td><td><code>bit_and</code></td></tr>
+    <tr><td><code>|</code></td><td>按位或</td><td><code>bit_or</code></td></tr>
+    <tr><td><code>^^</code></td><td>按位异或</td><td><code>bit_xor</code></td></tr>
+    <tr><td><code>~</code></td><td>按位取反（一元）</td><td><code>bit_not</code></td></tr>
+    <tr><td><code>&lt;&lt;</code></td><td>左移</td><td><code>bit_shl</code></td></tr>
+    <tr><td><code>&gt;&gt;</code></td><td>算术右移</td><td><code>bit_shr</code></td></tr>
+</table>
 
-<p>比较运算符优先级相同，从左到右结合。<code>&amp;&amp;</code> 与 <code>||</code> 优先级相同，从左到右结合；混用时应加括号：</p>
+<p>比较运算符：<code>==</code>、<code>!=</code>、<code>&lt;</code>、<code>&gt;</code>、<code>&lt;=</code>、<code>&gt;=</code>。逻辑运算符：<code>&amp;&amp;</code>、<code>||</code>、<code>!</code>。比较运算符优先级相同，从左到右结合；<code>&amp;&amp;</code> 与 <code>||</code> 优先级相同，混用时应加括号：</p>
 
-<pre><code>if (isVip || (age &gt; 60 &amp;&amp; hasCard)) { ... }
-</code></pre>
+<pre><code>if (isVip || (age &gt; 60 &amp;&amp; hasCard)) { ... }</code></pre>
 
-<p>赋值运算符包括 <code>=</code>、<code>+=</code>、<code>-=</code>、<code>*=</code>、<code>/=</code>、<code>%=</code>。复合赋值只能用于变量名。赋值是语句，不能用于连等或表达式中间。</p>
+<p>赋值运算符包括 <code>=</code>、<code>+=</code>、<code>-=</code>、<code>*=</code>、<code>/=</code>、<code>%=</code>。复合赋值只能用于变量名。赋值是语句，不能用于连等或表达式中间。三元表达式右结合，只求值命中的分支：</p>
 
 <pre><code>var sign = x &gt; 0 ? "pos" : "neg";
-</code></pre>
+var grade = s &gt;= 90 ? "A" : s &gt;= 80 ? "B" : "C";</code></pre>
 
 <h3>优先级</h3>
 
@@ -325,20 +290,19 @@ number_t func add(a, b) {
     output("negative");
 } else {
     output("zero");
-}
-</code></pre>
+}</code></pre>
 
 <h3>for 循环</h3>
 
-<pre><code>for (i in 5) { ... }
-for (i in 0..5) { ... }
-for (i in 10..0 by -2) { ... }
+<pre><code>for (i in 5) { ... }                // 0,1,2,3,4
+for (i in 0..5) { ... }             // 0,1,2,3,4
+for (i in 10..0 by -2) { ... }      // 10,8,6,4,2
+for (i in 0..1 by 0.25) { ... }     // 小数步长
 for (x in array) { ... }
 for (ch in "hello") { ... }
-for (k in dict) { ... }
-</code></pre>
+for (k in dict) { ... }</code></pre>
 
-<p><code>A..B</code> 是半开区间，不包含 B。<code>by</code> 后的步长必须是编译期数字字面量。</p>
+<p><code>A..B</code> 是半开区间，不包含 B。<code>by</code> 指定步长，可为小数或负数；对数组、字符串、字典迭代时也可按步长取元素。数字 <code>0</code>、负数与布尔值作为迭代对象时循环零次。</p>
 
 <h3>loop 与循环控制</h3>
 
@@ -348,8 +312,7 @@ loop (i &lt; 10) {
     if (i == 7) { stop; }
     output(i);
     i = i + 1;
-}
-</code></pre>
+}</code></pre>
 
 <p><code>stop;</code> 跳出最内层循环，<code>continue;</code> 跳过本轮剩余语句。</p>
 
@@ -357,20 +320,19 @@ loop (i &lt; 10) {
 
 <pre><code>number_t func add(a, b) {
     return a + b;
-}
-</code></pre>
+}</code></pre>
 
-<p>函数定义必须写返回类型。返回类型只能是 <code>number_t</code>、<code>string_t</code>、<code>boolean_t</code>、<code>array_t</code>、<code>any_t</code>。参数列表只写参数名。返回类型用于静态检查，不在运行期做类型约束。</p>
+<p>函数定义必须写返回类型，只能是 <code>number_t</code>、<code>string_t</code>、<code>boolean_t</code>、<code>array_t</code>、<code>any_t</code>。参数列表只写参数名。返回类型用于静态检查，不在运行期做类型约束。实参数量不匹配时不会报错：缺少的参数值为 <code>null</code>；多传的参数从前面丢弃，最后 N 个实参绑定到 N 个形参。</p>
 
-<p>实参数量不匹配时不会报错。缺少的参数值为 <code>null</code>；多传的参数从前面丢弃，最后 N 个实参绑定到 N 个形参。</p>
-
-<pre><code>var add = func(a, b) -&gt; a + b;
-</code></pre>
+<pre><code>var add = func(a, b) -&gt; a + b;</code></pre>
 
 <p>函数引用使用 <code>&amp;(?)函数名(预置参数)</code>：</p>
 
-<pre><code>vg_button_on_click(btn, &amp;(?)on_click(1));
-</code></pre>
+<pre><code>number_t func add_offset(base, x) {
+    return base + x;
+}
+
+var result = arr_map([1, 2, 3], &amp;(?)add_offset(10));</code></pre>
 
 <p>嵌套函数按引用捕获外层变量：</p>
 
@@ -381,8 +343,49 @@ loop (i &lt; 10) {
         return n;
     }
     return step;
-}
-</code></pre>
+}</code></pre>
+
+<h2 id="typed">可鉴符（静态原生域）</h2>
+
+<p>可鉴符为显式启用的静态类型声明，与 <code>var</code> 的动态语义并存。封闭类型集合：<code>i32</code>、<code>u32</code>、<code>i64</code>、<code>u64</code>、<code>f32</code>、<code>f64</code>、<code>bool</code>、<code>ptr</code>、<code>str</code>、<code>arr</code>、<code>dict</code>、<code>any</code>（动态逃生口）。</p>
+
+<pre><code>i32 a = 1;
+u32 b = 2;
+i64 n = 0;
+u64 m = 3;
+f32 x = 1.0;
+f64 y = 2.5;
+bool ok = true;
+
+i64 func fast_add(i64 a, i64 b) {
+    return a + b;
+}</code></pre>
+
+<p><code>str</code>/<code>arr</code>/<code>dict</code>/<code>bool</code>/<code>ptr</code>/<code>any</code> 只在类型声明位识别为类型；表达式位的 <code>str(x)</code>、<code>var arr = [...]</code> 等写法保持不变。</p>
+
+<p>静态原生域中：整数不含 <code>null</code>；<code>+ - *</code> 溢出触发确定性运行时错误，不提升浮点；整数除法用 <code>int_div</code>，除零触发确定性错误；位运算直接执行；数组越界不会静默变成 <code>null</code>。</p>
+
+<p>动态值与静态原生域之间需显式转换：</p>
+
+<pre><code>i64 n = to_i64(x);
+f64 f = to_f64(x);
+i32 w = to_i32(x);
+any v = to_any(n);</code></pre>
+
+<p>安全扩宽可隐式，其余一律显式；宽度与符号均按类型判断：</p>
+
+<table>
+    <tr><th>源 → 目标</th><th>可隐式</th><th>说明</th></tr>
+    <tr><td>同类型</td><td>是</td><td></td></tr>
+    <tr><td><code>i32 → i64</code>、<code>u32 → u64</code>、<code>u32 → i64</code>、<code>f32 → f64</code></td><td>是</td><td>安全扩宽</td></tr>
+    <tr><td><code>i32 → u32</code>、<code>i64 → u64</code>、<code>u64 → i64</code></td><td>否</td><td>符号位语义会变</td></tr>
+    <tr><td><code>i64 → i32</code>、<code>u64 → u32</code>、<code>f64 → f32</code></td><td>否</td><td>窄化</td></tr>
+    <tr><td>任意 <code>f* → i*</code>、任意 <code>i* → f*</code></td><td>否</td><td>建议走显式 <code>to_*</code></td></tr>
+</table>
+
+<p>同一张表用于变量初值、函数实参、函数返回与赋值四条边界。字面量按目标类型定型并做范围检查：<code>i32 a = 5000000000;</code> 报常量超出范围，<code>i32 b = 1.5;</code> 报常量不是整数。静态原生域的错误在 <code>qotc run</code> 与 <code>qotc build</code> 下一致。</p>
+
+<div class="note"><p>可鉴符的完整示例及类型边界说明见 <a href="typed.html">可鉴符专题</a>。</p></div>
 
 <h2 id="container">数组与字典</h2>
 
@@ -390,54 +393,61 @@ loop (i &lt; 10) {
 a-&gt;push(4);
 a-&gt;remove(2);   // 按值删除
 a-&gt;pop(0);      // 按下标删除
-output(a-&gt;glen());
-</code></pre>
+output(a-&gt;glen());</code></pre>
 
 <pre><code>var person = &amp;&lt; "name": "Alice", "age": 30 &gt;&amp;;
 var keys = dict_keys(person);
 var v = dict_get(person, "name");
-dict_set(person, "age", 31);
-</code></pre>
+dict_set(person, "age", 31);</code></pre>
 
 <h2 id="string">字符串</h2>
 
-<p><code>glen</code> 返回字符串长度或数组长度。字符串与数字相互转换请使用 <code>strings()</code>、<code>str_to_num()</code> 与 <code>str_to_int()</code>。</p>
+<p><code>glen</code> 返回字符串长度或数组长度。字符串与数字相互转换请使用 <code>strings()</code>、<code>str_to_num()</code> 与 <code>str_to_int()</code>。<code>U"..."</code> 与 <code>L"..."</code> 属于历史前缀，不建议在新程序中使用。</p>
 
-<p><code>U"..."</code> 与 <code>L"..."</code> 属于历史前缀，不建议在新程序中使用。普通字符串本身就是 UTF-8 文本。</p>
+<pre><code>output(glen("hello"));   // 5</code></pre>
 
 <h2 id="module">模块</h2>
 
 <pre><code>require "utils.qot";
-utils##add(1, 2);
-</code></pre>
+utils##add(1, 2);</code></pre>
 
-<p>模块名取自文件名。脚本模块在编译期内联，模块中的函数和变量可以通过 <code>模块名##成员</code> 访问。模块可以继续 <code>require</code> 其他模块，循环依赖会在编译期报错。</p>
+<p>模块名取自文件名。模块中的函数和变量可以通过 <code>模块名##成员</code> 访问；直接写成员名也能找到同名定义，但建议始终使用模块名前缀。模块可以继续 <code>require</code> 其他模块，循环依赖会在编译期报错。</p>
 
-<h3>动态库与插件</h3>
+<p>QOT 通过 ffi 调用动态库中的 C 符号，并通过 <code>plugin_*</code> 使用原生插件：</p>
 
 <pre><code>var lib = ffi_load("msvcrt.dll");
 var sq = ffi_sym(lib, "sqrt");
-output(ffi_call(sq, [2.0]));
-</code></pre>
+output(ffi_call(sq, [2.0]));</code></pre>
 
-<p>关联辅助函数包括 <code>ffi_call_v</code>、<code>ffi_str</code>、<code>ffi_ptr</code>、<code>ffi_free</code>、<code>ffi_last_error</code>。原生插件通过 <code>plugin_load</code>、<code>plugin_names</code>、<code>plugin_call</code>、<code>plugin_free</code> 使用。</p>
+<p>ffi 辅助函数包括 <code>ffi_call_v</code>、<code>ffi_str</code>、<code>ffi_ptr</code>、<code>ffi_free</code>、<code>ffi_last_error</code>。插件 ABI 头文件位于 <code>ot-asset/c/plugin/qot_plugin_abi.h</code>。</p>
 
 <h2 id="std">标准库</h2>
+
+<p><code>std/</code> 目录提供以下模块，均为 <code>.qot</code> 源码，可直接阅读。完整函数清单见 <a href="stdlib.html">标准库参考</a>。</p>
 
 <table>
     <tr><th>模块</th><th>内容</th></tr>
     <tr><td><code>std/text</code></td><td>CSV 解析与写出、文本规整</td></tr>
     <tr><td><code>std/fs</code></td><td>文件读写、目录遍历、路径匹配</td></tr>
-    <tr><td><code>std/net</code></td><td>URL 解析、HTTP 请求</td></tr>
+    <tr><td><code>std/net</code></td><td>URL 解析、HTTP/1.1 keep-alive、HTTPS（TLS 1.2+）、chunked/gzip</td></tr>
+    <tr><td><code>std/gzip</code></td><td>gzip 解压（纯 QOT inflate）</td></tr>
+    <tr><td><code>std/http2_client</code></td><td>HTTP/2 客户端（ALPN + HPACK，按需 require）</td></tr>
+    <tr><td><code>std/http2</code></td><td>HTTP/2 帧层与 HPACK（纯 QOT，按需 require）</td></tr>
+    <tr><td><code>std/http2_static</code></td><td>HPACK 静态表（由 <code>std/http2</code> 引入）</td></tr>
     <tr><td><code>std/data</code></td><td>统计与分组</td></tr>
     <tr><td><code>std/cli</code></td><td>命令行参数解析与使用说明</td></tr>
     <tr><td><code>std/codec_base64</code></td><td>Base64 编解码</td></tr>
     <tr><td><code>std/crypto_aes</code></td><td>AES 加解密</td></tr>
+    <tr><td><code>std/qrcode</code></td><td>QR 二维码生成（字节模式，版本 1–10，四档纠错）</td></tr>
+    <tr><td><code>std/crypto_hash</code></td><td>SHA-256、CRC32、Adler32</td></tr>
+    <tr><td><code>std/algo</code></td><td>稳定排序、二分查找、去重、分组</td></tr>
+    <tr><td><code>std/codec_zip</code></td><td>ZIP 打包/解包（STORED + 存储型 deflate）</td></tr>
 </table>
 
 <pre><code>require "std/text.qot";
-var rows = text##csv_parse(csv_text);
-</code></pre>
+var rows = text##csv_parse(csv_text);</code></pre>
+
+<p><code>std/net</code> 的 <code>http_get</code>、<code>http_post</code>、<code>download</code> 按 URL scheme 自动选择传输；HTTPS 默认校验证书链与主机名，失败返回 <code>null</code>，不回退明文。只讲 HTTP/1.1 的客户端应使用 <code>tls_connect_h1</code>；<code>std/http2_client</code> 使用 <code>tls_connect</code> 并要求 ALPN 协商出 <code>h2</code>。<code>verify=false</code> 仅用于测试与本地 mock。</p>
 
 <h2 id="class">类与协议</h2>
 
@@ -456,16 +466,15 @@ var rows = text##csv_parse(csv_text);
 }
 
 var p = Point(3, 4);
-output(p-&gt;dist2());
-</code></pre>
+output(p-&gt;dist2());</code></pre>
 
 <p>字段按声明顺序固定布局，未声明字段读取返回 <code>null</code>，写入被忽略。<code>init</code> 是构造器，构造表达式总是返回实例。对象相等比较使用引用同一性。</p>
 
-<p>类可以定义协议方法参与运算符、下标、迭代和输出：</p>
+<p>类可以定义以下协议方法参与运算符、比较、下标、迭代、排序与输出：</p>
 
-<p><code>__add__</code>、<code>__sub__</code>、<code>__mul__</code>、<code>__div__</code>、<code>__mod__</code>、<code>__eq__</code>、<code>__index_get</code>、<code>__index_set</code>、<code>__for_keys</code>、<code>__iter_len</code>、<code>__to_str</code>。</p>
+<p><code>__add__</code>、<code>__sub__</code>、<code>__mul__</code>、<code>__div__</code>、<code>__mod__</code>、<code>__eq__</code>、<code>__ne__</code>、<code>__lt__</code>、<code>__le__</code>、<code>__gt__</code>、<code>__ge__</code>、<code>__index_get</code>、<code>__index_set</code>、<code>__for_keys</code>、<code>__iter_len</code>、<code>__to_str</code>。</p>
 
-<p>类型已知时协议方法在编译期绑定；类型未知时保持运行期行为。协议方法未定义时沿用默认行为。</p>
+<p>类型已知时协议方法在编译期绑定；类型未知时保持运行期行为。<code>__ne__</code> 未定义时回落到 <code>__eq__</code> 取反；<code>arr_sort</code> / <code>arr_sort_by</code> 对对象键或元素排序时优先走 <code>__lt__</code>，未定义时沿用原始类型排序口径。详见 <a href="objects.html">类与对象</a> 与 <a href="protocols.html">协议元语</a>。</p>
 
 <h2 id="macro">编译期宏</h2>
 
@@ -477,74 +486,26 @@ output(p-&gt;dist2());
     throw "error";
 } catch (e) {
     output(e);
-}
-</code></pre>
+}</code></pre>
 
-<p><code>throw</code> 可以抛出任意值。<code>catch (e)</code> 绑定被抛出的值，也可以写成 <code>catch { ... }</code> 不绑定。未捕获的异常会向标准错误输出 <code>[错误] [2001]</code>，并以退出码 124 结束程序。</p>
-
-<p>错误对象相关函数：<code>err</code>、<code>is_err</code>、<code>err_val</code>。</p>
+<p><code>throw</code> 可以抛出任意值。<code>catch (e)</code> 绑定被抛出的值，也可以写成 <code>catch { ... }</code> 不绑定。未捕获的异常会向标准错误输出 <code>[错误] [2001]</code>，并以退出码 4 结束程序。错误对象相关函数：<code>err</code>、<code>is_err</code>、<code>err_val</code>。</p>
 
 <h2 id="ffi">FFI 与原生插件</h2>
 
 <pre><code>ffi_call(sym, [2.0]);
-ffi_call_v(sym, ["i32", "i64", "f64"], [1, 2LL, 3.5]);
-</code></pre>
+ffi_call_v(sym, ["i32", "i64", "f64"], [1, 2LL, 3.5]);</code></pre>
 
-<p>类型码包括 <code>void</code>、<code>i32</code>、<code>i64</code>、<code>f64</code>、<code>str</code>、<code>ptr</code>。一次调用最多八个参数。原生插件使用 <code>qot_plugin_abi.h</code> 定义的结构注册函数，宿主通过 <code>plugin_*</code> 系列调用。</p>
+<p>类型码包括 <code>void</code>、<code>i32</code>、<code>i64</code>、<code>f64</code>、<code>str</code>、<code>ptr</code>。一次调用最多八个参数。原生插件使用 <code>qot_plugin_abi.h</code> 定义的结构注册函数，Windows 使用 <code>.dll</code>，Linux 使用 <code>.so</code>。详见 <a href="funcdoc.html">原生插件开发</a>。</p>
 
 <h2 id="gui">图形界面</h2>
 
-<p>QOT 的官方图形界面是 <code>vg_*</code> 系列函数，基于 DirectComposition 与 Direct2D 实现，覆盖窗口、常用控件、画布绘制、动画、视觉模板、表格、颜色选择器和日期选择器。</p>
-
-<p><code>vg_*</code> 在 <code>qotc run</code>、<code>qotc build</code> 生成的程序以及 Python 开发解释器中均可使用。</p>
-
-<pre><code>var w = vg_create_window("示例", 420, 260);
-var label = vg_create_label(w, "你好", 40, 40, 300, 32);
-var btn = vg_create_button(w, "关闭", 40, 100, 120, 40);
-
-vg_on_click(btn, func(id, value, x, y) -&gt; vg_close_window(w));
-vg_show_window(w);
-vg_run();
-</code></pre>
-
-<p>推荐通过回调绑定事件：</p>
-
-<pre><code>vg_on_click(btn, handler);
-vg_on_change(slider, handler);
-vg_on_frame(func(dt) -&gt; tick(dt));
-</code></pre>
-
-<p>回调统一接收 <code>id, value, x, y</code>；帧回调接收 <code>dt</code>。也可使用 <code>vg_wait_event(ms)</code> 或 <code>vg_poll_event()</code> 进行轮询。</p>
-
-<p><code>vg_canvas_on_draw</code> 注册画布绘制回调。回调中可使用 <code>vg_draw_*</code> 系列原语绘制矩形、圆角矩形、椭圆、线条、文字、渐变、图片，以及路径、画刷、文本样式、混合、阴影、蒙版和裁剪。</p>
-
-<p>完整函数清单见 <a href="vgui-extension.html">vgui 手册</a> 与 <a href="function_inside.html">内置函数参考</a>。</p>
-
-<p><code>window_*</code> 是基于 Tk 的历史轻量接口，仅 Python 开发解释器支持。新程序建议使用 <code>vg_*</code>。</p>
-
-<h2 id="package">包模式</h2>
-
-<p>包是包含 <code>qot.pkg</code> 清单的目录。清单描述入口文件与可选插件：</p>
-
-<pre><code>[package]
-name = "example"
-version = "0.1.0"
-entry = "main.qot"
-</code></pre>
-
-<pre><code>python index.py pkg init &lt;目录&gt;
-python index.py pkg build &lt;目录&gt;
-python index.py pkg run &lt;目录&gt;
-</code></pre>
-
-<p>包模式负责插件构建与入口程序编译，不提供依赖下载或中心仓库。</p>
+<div class="note"><p><code>vg_*</code> 与 <code>window_*</code> 属于历史图形界面接口，仅在冻结的旧后端可用。默认的 <code>qotc run</code> 与 <code>qotc build</code> 不提供窗口与绘图接口，调用这些函数会报未支持函数/内建。历史资料见 <a href="gui_manual.html">GUI 开发手册</a> 与 <a href="vgui-extension.html">Vgui 扩展开发</a>。</p></div>
 
 <h2 id="error">错误处理</h2>
 
 <pre><code>[错误] [错误码]
 错误描述
-  --&gt; 源文件名:行号
-</code></pre>
+  --&gt; 源文件名:行号</code></pre>
 
 <table>
     <tr><th>范围</th><th>类别</th></tr>
@@ -556,35 +517,26 @@ python index.py pkg run &lt;目录&gt;
     <tr><td>9000–9099</td><td>系统错误</td></tr>
 </table>
 
-<p>未定义变量产生编译期警告；运行时读取得到 <code>null</code>。数组越界读取得到 <code>null</code>，越界写入被忽略。除零不产生异常。修改 <code>const</code> 会产生语义检查警告。语法错误一定会中止编译。</p>
+<p>未定义变量产生编译期警告，运行时读取得到 <code>null</code>；数组越界读取得到 <code>null</code>，越界写入被忽略；除零不产生异常；修改 <code>const</code> 会产生语义检查警告；语法错误一定会中止编译。递归深度上限默认为 5000，可用环境变量 <code>QOT_MAX_DEPTH</code> 调整；超限触发 <code>[2000]</code> 错误并以退出码 3 结束。</p>
 
-<p>警告不中止编译或执行。<code>@-@-@ rule::nowarning</code> 可以关闭警告输出。</p>
+<p>警告不中止编译或执行。<code>@-@-@ rule::nowarning</code> 只关闭警告输出，不影响错误。</p>
 
 <h2 id="model">执行模型</h2>
 
-<p><code>qotc run</code> 与 <code>qotc build</code> 共享以下组成部分：</p>
+<p><code>qotc run</code> 与 <code>qotc build</code> 共享同一份 C++ 前端、同一套运行时 <code>qotrt</code> 和同一张由 <code>builtins.toml</code> 生成的内建函数表。两者不维护第二份语言语义，因而在同一输入下行为一致：整数字面量与整数运算保持 64 位精度，浮点数按六位小数输出，全局变量写入、闭包捕获与异常处理语义一致。</p>
+
+<h2 id="legacy">兼容与历史产物</h2>
+
+<p>以下形态与产物已冻结维护，仅用于兼容旧项目，不作为新项目的实现口径：</p>
 
 <ul>
-    <li>同一份 C++ 前端：词法、语法、语义检查、宏展开、协议绑定；</li>
-    <li>同一套运行时 <code>qotrt</code>：数值、容器、字符串、异常、ffi、GUI 包装；</li>
-    <li>同一张内建函数表，由 <code>builtins.toml</code> 生成。</li>
+    <li><code>--native</code>、<code>--split</code>、<code>--dll</code>、<code>--safe</code>、<code>--emit-c</code>：仅在 <code>qotc build</code> 显式指定时走旧 C++ 后端；</li>
+    <li><code>--emit=qtc</code>、<code>--emit=lir</code>、<code>--emit=cpp</code>、<code>--emit=cppsplit</code>：旧工具链产物；</li>
+    <li><code>.qbc</code>、<code>.qtc</code>、<code>qotrun.dll</code>：历史字节码与运行时格式；</li>
+    <li><code>index.py</code>、<code>qguoat</code> 及 <code>lir_*.py</code>：历史源码开发路径，不属于发行版组件。</li>
 </ul>
 
-<p>直译器直接执行中间表示，AOT 将中间表示翻译为 C++ 或 x64 汇编后编译为可执行文件。两者不维护第二份语言语义，因而在同一输入下行为一致。</p>
-
-<p>Python 开发解释器保留部分历史内建函数（如 <code>max</code>、<code>min</code>、<code>window_*</code>），不属于发行语义基准。</p>
-
-<h2 id="legacy">历史产物</h2>
-
-<p>以下产物属于历史工具链，已冻结维护，仅用于兼容旧项目：</p>
-
-<ul>
-    <li><code>.qbc</code>：编码后的 AST，由 <code>qguoat distrust</code> 生成；</li>
-    <li><code>.qtc</code>：旧字节码格式，由 <code>qguoat bstrust compile</code> 生成；</li>
-    <li><code>qotrun.dll</code>：旧字节码 VM 运行时。</li>
-</ul>
-
-<p>新项目请使用 <code>qotc run</code> 或 <code>qotc build</code>。</p>
+<p>新项目请使用 <code>qotc run</code> 与 <code>qotc build</code>。</p>
 
 </body>
 </html>

@@ -132,12 +132,13 @@ def main():
             new_exe = os.path.join(art, name + "_new.exe")
             old_exe = os.path.join(art, name + "_old.exe")
             r1, _, e1, _ = run([QOTC, "mirbuild", src, "-o", new_exe], env=env)
-            r2, _, e2, _ = run([QOTC, "build", src, "-o", old_exe], env=env)
+            # 旧对照 = 冻结 C++ -O2 AOT（--emit=exe 保留旧后端，不受默认入口切换影响）
+            r2, _, e2, _ = run([QOTC, "--in=" + src, "--emit=exe", "--out=" + old_exe], env=env)
             if r1 != 0:
                 fails.append("%s mirbuild 失败: %s" % (name, decode(e1)[:200]))
                 continue
             if r2 != 0:
-                fails.append("%s 旧管线 build 失败: %s" % (name, decode(e2)[:200]))
+                fails.append("%s 旧 C++ AOT (--emit=exe) 失败: %s" % (name, decode(e2)[:200]))
                 continue
             try:
                 new_ms, new_out = bench_exe(new_exe, ROOT)

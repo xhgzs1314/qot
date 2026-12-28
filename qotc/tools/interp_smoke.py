@@ -74,9 +74,10 @@ def main():
             rc2, out2 = run([PY, 'index.py', 'run', rel])
         else:
             exe = os.path.join(ART, 'case_%03d.exe' % idx)
-            cmd = [PY, 'index.py', 'aot', rel, exe]
-            if a.dev:
-                cmd.append('--dev')
+            if os.path.exists(exe):
+                os.remove(exe)
+            # §11 语义同源：默认入口双后端（MIR 直译器 qotc run vs QBE AOT qotc build）。
+            cmd = [QOTC, 'build', rel, '-o', exe]
             rc, _ = run(cmd, timeout=300)
             if rc != 0 or not os.path.exists(exe):
                 skip += 1

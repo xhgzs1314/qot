@@ -2106,10 +2106,13 @@ int runBuild(int argc, char** argv) {
     bool dll = false;
     bool keepC = false;
     bool safeMode = false;
+    bool mirNoOwnership = false;
+    bool mirStats = false;
     int jobs = 0;
     int guiMode = 0;
     std::string emitC;
     std::string moduleMap;
+    std::string keepAsm;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "-o" && i + 1 < argc) {
@@ -2160,9 +2163,21 @@ int runBuild(int argc, char** argv) {
             rtDir = a.substr(9);
         } else if (a.rfind("--srcname=", 0) == 0) {
             srcName = a.substr(10);
+        } else if (a == "--no-ownership") {
+            mirNoOwnership = true;
+        } else if (a == "--ownership") {
+            mirNoOwnership = false;
+        } else if (a == "--mir-stats") {
+            mirStats = true;
+        } else if (a.rfind("--emit-asm=", 0) == 0) {
+            keepAsm = a.substr(11);
         } else if (a == "-h" || a == "--help") {
             std::printf(
                 "用法: qotc build <源.qot> [-o 输出.exe] [选项]\n"
+                "  默认走 QOT-MIR → QBE（--no-ownership 关闭显式所有权指令）\n"
+                "  --mir-stats     打印函数级编译/缓存/并发统计\n"
+                "  --emit-asm=PATH 保留 QBE 生成的汇编\n"
+                "  以下为旧 C++ 后端兼容选项（显式指定 --split/--dll/--native/--safe/--emit-c 时走冻结旧路径）：\n"
                 "  --native        x64 后端（asm + qotrt.lib），缺省 C 后端\n"
                 "  --dev           开发档（-O0，动态链接；QOT_AOT_DEV 同义）\n"
                 "  --opt           AST 优化（等价 astcomopt）\n"
@@ -2197,6 +2212,17 @@ int runBuild(int argc, char** argv) {
         out = p.stem().string() + ".exe";
     }
     if (srcName.empty()) srcName = src;
+    // 默认入口：QOT-MIR → QBE（与 qotc run 同一份 MIR 语义）。
+    // 只有显式请求旧 C++ 后端形态（split/dll/native/safe/--emit-c）才走冻结旧路径。
+    const bool legacyBackend = split || dll || nativeBackend || safeMode || !emitC.empty();
+    if (!legacyBackend) {
+        const int rc = qotc::mirBuildFile(src, out, !mirNoOwnership, color, keepAsm,
+                                          mirStats || verbose);
+        if (verbose) {
+            std::fprintf(stderr, "[qotc] build %s -> %s\n", rc == 0 ? "OK" : "FAIL", out.c_str());
+        }
+        return rc;
+    }
     if (dev) {
 #ifdef _WIN32
         _putenv_s("QOT_AOT_DEV", "1");

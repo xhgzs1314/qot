@@ -945,8 +945,12 @@
             <header class="hero">
                 <span class="eyebrow"><span class="dot"></span>QOT Examples</span>
                 <h1>更多示例</h1>
-                <p class="hero-lead">十个可直接运行的 QOT 片段：FFI 调外部 DLL、HTTP 请求、标准库流水线与 GUI 事件循环。
+                <p class="hero-lead">十个 QOT 片段：FFI 调外部动态库、HTTP 请求、标准库流水线与图形界面。
                     每段代码都可一键复制，长片段默认折叠。</p>
+                <p class="hero-lead" style="padding:10px 16px;border-left:4px solid #e11d48;background:rgba(225,29,72,.08);">
+                    其中图形界面片段使用冻结旧后端的 <code>vg_*</code> 接口；现行运行方式为 <code>qotc run</code> 与 <code>qotc build</code>，
+                    不提供窗口与绘图接口。其余片段请按 <a href="doc.html">语言总述</a> 与 <a href="function_inside.html">内置函数参考</a> 调整后使用。
+                </p>
                 <div class="hero-meta">
                     <span><b>10</b> 个示例</span>
                     <span>FFI · 网络 · 标准库 · GUI</span>
@@ -1490,8 +1494,8 @@ if (lines == null) {
                     </button>
                 </div>
                 <div class="demo-body">
-                    <p class="lede">完整源码见 <code>testing/gui/hello_gui.qot</code>（可用 <code>python index.py
-                            run</code> 运行，也可 <code>python index.py aot</code> 编译成单文件 exe——两引擎行为逐位一致）。核心骨架：</p>
+                    <p class="lede">完整源码见 <code>testing/gui/hello_gui.qot</code>。这是冻结旧后端的历史 GUI 示例，
+                        使用 <code>vg_*</code> 接口，不适用于默认的 <code>qotc run</code> / <code>qotc build</code>。核心骨架：</p>
                     <pre><code class="code-highlight">var w = vg_create_window("你好 · GUI", 520, 340);
 var name_box = vg_create_textbox(w, "在这里输入名字...", 40, 104, 300, 34);
 var btn_hello = vg_create_button(w, "打招呼", 40, 152, 140, 42);

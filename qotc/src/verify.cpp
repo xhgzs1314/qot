@@ -7,6 +7,9 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <string>
+
+#include "qot/nonheap.h"
 
 namespace qotc {
 namespace {
@@ -233,9 +236,21 @@ void check_resources(VerifyCtx& ctx) {
     };
     auto lname = [](LocalId l) { return "l" + std::to_string(l.value); };
 
+    // 第 10 轮：与 ownership_elaborate 共用同一份静态「动态域非堆」分类。
+    // 被证明恒为非堆标量的动态局部不承担所有权义务；若该局部仍出现 Retain/
+    // Release/Drop/Trace，直接报错（拒绝 pass 与验证器分类不一致/漏改）。
+    const std::vector<uint8_t> nhClass = classify_dynamic_nonheap(body, ctx.opts.module);
+    auto isNoHeapLocal = [&](LocalId l) -> bool {
+        return l.valid() && l.index() < nloc && l.index() < nhClass.size() &&
+               nhClass[l.index()] >= 1 && ty_is_dynamic_rc(ty_of(l));
+    };
+    auto needsOwn = [&](LocalId l) -> bool {
+        return !isNoHeapLocal(l) && ty_needs_ownership(ty_of(l));
+    };
+
     std::vector<uint8_t> init(nloc, 0);  // 0=Uninit, 1=Owned, 2=Conflict
     for (uint32_t i = 1; i <= body.arg_count && i < nloc; ++i) {
-        if (ty_needs_ownership(ty_of(LocalId(i)))) init[i] = 1;
+        if (needsOwn(LocalId(i))) init[i] = 1;
     }
     in_state.assign(n, std::vector<uint8_t>(nloc, 0));
     in_state[Body::entry().index()] = init;
@@ -301,7 +316,10 @@ void check_resources(VerifyCtx& ctx) {
             if (s.op == Op::Retain || s.op == Op::Trace) {
                 Place p = s.place;
                 Ty ty = ty_of(p.local);
-                if (!ty_is_dynamic_rc(ty)) {
+                if (isNoHeapLocal(p.local)) {
+                    report(bi, std::string(s.op == Op::Retain ? "Retain" : "Trace") +
+                                   " 作用于静态非堆局部 " + lname(p.local) + "（所有权义务为空）");
+                } else if (!ty_is_dynamic_rc(ty)) {
                     report(bi, std::string(s.op == Op::Retain ? "Retain" : "Trace") +
                                     " 只能作用于动态域(Any/Top)，" + place_label(p) + " 类型为 " +
                                     ty_to_string(ty));
@@ -315,7 +333,9 @@ void check_resources(VerifyCtx& ctx) {
             } else if (s.op == Op::Release) {
                 Place p = s.place;
                 Ty ty = ty_of(p.local);
-                if (!ty_is_dynamic_rc(ty)) {
+                if (isNoHeapLocal(p.local)) {
+                    report(bi, "Release 作用于静态非堆局部 " + lname(p.local) + "（所有权义务为空）");
+                } else if (!ty_is_dynamic_rc(ty)) {
                     report(bi, "Release 只能作用于动态域(Any/Top)，" + place_label(p) +
                                     " 类型为 " + ty_to_string(ty) + "（应使用 Drop）");
                 } else if (p.local.index() < nloc) {
@@ -329,7 +349,9 @@ void check_resources(VerifyCtx& ctx) {
             } else if (s.op == Op::Drop) {
                 Place p = s.place;
                 Ty ty = ty_of(p.local);
-                if (!ty_is_typed_heap_object(ty)) {
+                if (isNoHeapLocal(p.local)) {
+                    report(bi, "Drop 作用于静态非堆局部 " + lname(p.local) + "（所有权义务为空）");
+                } else if (!ty_is_typed_heap_object(ty)) {
                     report(bi, "Drop 只能作用于可鉴符静态域对象，但 " + place_label(p) +
                                     " 类型为 " + ty_to_string(ty) + "（动态域应使用 Release）");
                 } else if (p.local.index() < nloc) {
@@ -349,18 +371,17 @@ void check_resources(VerifyCtx& ctx) {
                 // 读取操作数：拥有资源的类型必须处于 Owned 状态
                 ops_for_each_use(s, body, [&](Place p) {
                     if (!p.local.valid() || p.local.index() >= nloc) return;
-                    if (ty_needs_ownership(ty_of(p.local)) && st[p.local.index()] == 0) {
+                    if (needsOwn(p.local) && st[p.local.index()] == 0) {
                         report(bi, "读取未持有资源的 " + lname(p.local));
                     }
                 });
                 if (rv.op == Op::Move && rv.a.local.valid() && rv.a.local.index() < nloc) {
-                    if (ty_needs_ownership(ty_of(rv.a.local)) && st[rv.a.local.index()] == 1) {
+                    if (needsOwn(rv.a.local) && st[rv.a.local.index()] == 1) {
                         st[rv.a.local.index()] = 0;
                     }
                 }
                 if (s.place.local.valid() && s.place.local.index() < nloc) {
-                    Ty dt = ty_of(s.place.local);
-                    if (ty_needs_ownership(dt)) {
+                    if (needsOwn(s.place.local)) {
                         uint8_t& dref = st[s.place.local.index()];
                         if (dref == 1) {
                             report(bi, "赋值覆盖仍持有资源的 " + lname(s.place.local) +
@@ -383,7 +404,7 @@ void check_resources(VerifyCtx& ctx) {
                 break;
             case Op::SwitchInt: {
                 if (t.place.local.valid() && t.place.local.index() < nloc) {
-                    if (ty_needs_ownership(ty_of(t.place.local)) && st[t.place.local.index()] == 0) {
+                    if (needsOwn(t.place.local) && st[t.place.local.index()] == 0) {
                         report(bi, "SwitchInt 读取未持有资源的 " + lname(t.place.local));
                     }
                 }
@@ -391,14 +412,14 @@ void check_resources(VerifyCtx& ctx) {
             }
             case Op::Return: {
                 LocalId ret = t.place.local;
-                if (ret.valid() && ret.index() < nloc && ty_needs_ownership(ty_of(ret))) {
+                if (ret.valid() && ret.index() < nloc && needsOwn(ret)) {
                     if (st[ret.index()] == 0) {
                         report(bi, "Return 返回未持有资源的 " + lname(ret));
                     }
                 }
                 for (uint32_t li = 0; li < nloc; ++li) {
                     if (st[li] != 1) continue;
-                    if (!ty_needs_ownership(ty_of(LocalId(li)))) continue;
+                    if (!needsOwn(LocalId(li))) continue;
                     if (ret.valid() && ret.index() == li) continue;
                     report(bi, "Return 时 l" + std::to_string(li) + " 仍持有资源未释放");
                 }
@@ -406,7 +427,7 @@ void check_resources(VerifyCtx& ctx) {
             }
             case Op::Throw: {
                 LocalId exc = t.place.local;
-                if (exc.valid() && exc.index() < nloc && ty_needs_ownership(ty_of(exc))) {
+                if (exc.valid() && exc.index() < nloc && needsOwn(exc)) {
                     if (st[exc.index()] == 0) {
                         report(bi, "Throw 抛出未持有资源的 " + lname(exc));
                     }
@@ -423,7 +444,7 @@ void check_resources(VerifyCtx& ctx) {
                 if (!t.unwind.valid() && !hasTry) {
                     for (uint32_t li = 0; li < nloc; ++li) {
                         if (st[li] != 1) continue;
-                        if (!ty_needs_ownership(ty_of(LocalId(li)))) continue;
+                        if (!needsOwn(LocalId(li))) continue;
                         if (exc.valid() && exc.index() == li) continue;  // 异常值转移给 handler
                         report(bi, "Throw 时 l" + std::to_string(li) + " 仍持有资源未释放");
                     }
@@ -432,7 +453,7 @@ void check_resources(VerifyCtx& ctx) {
             }
             case Op::Call: {
                 LocalId dst = t.place.local;
-                if (dst.valid() && dst.index() < nloc && ty_needs_ownership(ty_of(dst))) {
+                if (dst.valid() && dst.index() < nloc && needsOwn(dst)) {
                     if (st[dst.index()] == 1) {
                         report(bi, "Call 目标 " + lname(dst) + " 覆盖仍持有资源的局部变量");
                     } else if (st[dst.index()] == 0) {

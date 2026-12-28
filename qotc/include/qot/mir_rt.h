@@ -95,7 +95,12 @@ enum QotMirProtoMid {
     QMIR_PMID_FOR_KEYS = 8,
     QMIR_PMID_ITER_LEN = 9,
     QMIR_PMID_TO_STR = 10,
-    QMIR_PMID_COUNT = 11,
+    QMIR_PMID_LT = 11,
+    QMIR_PMID_LE = 12,
+    QMIR_PMID_GT = 13,
+    QMIR_PMID_GE = 14,
+    QMIR_PMID_NE = 15,
+    QMIR_PMID_COUNT = 16,
 };
 
 // ---- 动态值构造（写 *out）----
@@ -115,8 +120,19 @@ int qotmir_truthy(const void* v);
 void qotmir_builtin(int bi, void* out, const void* args, int argc);
 // 按内建名分派（builtins.toml 全量，编译期查名 + 运行期统一所有权/采纳语义）
 int qotmir_builtin_exists(const char* name);
+int qotmir_builtin_id(const char* name);  // -1 = 未命中；否则 kMirBuiltins 下标
 int qotmir_builtin_raw(const char* name, void* out, const void* args, int argc);
+int qotmir_builtin_raw_by_id(int id, void* out, const void* args, int argc);
 void qotmir_builtin_by_name(const char* name, void* out, const void* args, int argc);
+// 内建直连整数 id 分派（编译期查名固化为 id，运行期零字符串查找）
+void qotmir_builtin_by_id(int id, void* out, const void* args, int argc);
+
+// 执行深度守卫（QBE AOT 用户函数入口/返回；longjmp 展开后由 landing_after_enter 恢复）
+void qotmir_depth_enter(void);
+void qotmir_depth_leave(void);
+// qotmir_try_enter 前/后调用：保存与恢复回调/调用深度
+void qotmir_landing_prepare(void* landing);
+void qotmir_landing_after_enter(void* landing, int hit);
 
 // ---- 类型守卫（specialize / 循环版本化）：无副作用，返回 V16 运行时 tag 是否等于期望 ----
 int qotmir_guard_tag(const void* v, int tag);
@@ -171,9 +187,13 @@ void qotmir_arena_push(void);
 void qotmir_arena_reset(void);
 
 // ---- 异常着陆（设计 §5.1/§8.1：沿用 qot_sjmp/qot_ljmp + qotrt_thrown 通道）----
-// 与 qot_aot_runtime.h 的 QotrtLanding 逐位一致（8 个保存寄存器 + prev，共 72B）。
+// words[0..8]：rip/rsp/rbp/rbx/r12-r15/prev（qot_ljmp 按 QrtJmpBuf 恢复）；
+// words[9..11]：回调深度/调用深度/unwind 标记；
+// words[12..33]：Win64 额外 callee-saved RDI/RSI/XMM6-15（第 9 轮修复 longjmp
+// 返回后 Win64 callee-saved 被抛出方覆盖导致的崩溃）；words[34]：Win64 调用方
+// 返回地址（恢复桩还原寄存器后跳回）。共 35 words = 280B。
 typedef struct QotMirLanding {
-    void* words[9];
+    void* words[35];
 } QotMirLanding;
 // 汇编实现：保存 RIP/RSP/callee-saved 到 landing，正常返回 0，qot_ljmp 恢复后返回 1；
 // 不标 returns_twice（保留全部 callee-saved，调用方无需特殊重加载；退栈由 TryLeave 完成）。

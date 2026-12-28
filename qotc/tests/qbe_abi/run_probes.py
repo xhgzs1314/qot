@@ -16,6 +16,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import run_abi_matrix
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 QBE = os.path.join(ROOT, "qotc", "third_party", "qbe")
 BUILD = os.path.join(HERE, "build")
@@ -118,6 +122,14 @@ def main():
         print(p.stdout.strip())
         if p.returncode != 0:
             failures += 1
+
+        # ---- 2b. Win64 ABI full matrix: varargs / struct return / shadow space ----
+        margs = ["--target", "amd64_win", "--qbe-cli", cli]
+        cross = os.path.join(BUILD, "matrix_sysv.txt")
+        if os.path.exists(cross):
+            margs += ["--compare", cross]
+        if run_abi_matrix.main(margs) != 0:
+            failures += 1
     else:
         # System V: DWARF .eh_frame lets C++ exceptions and unwinders cross QBE frames.
         sysv_s = os.path.join(BUILD, "sysv_case.s")
@@ -130,6 +142,14 @@ def main():
         p = run([sysv_exe, sysv_s])
         print(p.stdout.strip())
         if p.returncode != 0:
+            failures += 1
+
+        # ---- 2b. SysV ABI full matrix: cross-target byte comparison base ----
+        margs = ["--target", "amd64_sysv", "--qbe-cli", cli]
+        cross = os.path.join(BUILD, "matrix_win.txt")
+        if os.path.exists(cross):
+            margs += ["--compare", cross]
+        if run_abi_matrix.main(margs) != 0:
             failures += 1
 
     # ---- 3. Library API error behavior (no exit, recoverable) ----

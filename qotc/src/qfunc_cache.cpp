@@ -16,7 +16,7 @@
 namespace qotc {
 namespace {
 
-constexpr uint64_t kFuncCacheFingerprint = 0x51464E4336323237ULL;  // "QFNC6227"（含 Win64 局部标签前缀修正）
+constexpr uint64_t kFuncCacheFingerprint = 0x51464E4336323333ULL;  // "QFNC6233"（第10轮静态非堆分类 + 运行时热路径）
 
 void hashStr(uint64_t& h, const std::string& s) {
     h = qmodHashBytes(s.data(), s.size()) * 1099511628211ULL ^ h;

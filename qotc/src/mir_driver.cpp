@@ -494,6 +494,9 @@ int emitAsmAndBuild(const Pipeline& pl, const std::string& asmText,
         std::filesystem::create_directories(outAbs.parent_path(), ec2);
     std::vector<std::string> cmd = {gxx, "-O0", objPath, rtBridge, rtLib, "-o", outAbs.string()};
 #ifdef _WIN32
+    // Win64 默认 1MB 主线程栈；5000 层 MIR 递归（depth 上限口径）会先于
+    // qotmir_depth_enter 报错触发栈溢出。显式扩到 8MB（与 Linux 默认一致）。
+    cmd.push_back("-Wl,--stack,8388608");
     cmd.push_back("-lws2_32");
     cmd.push_back("-lsecur32");
     cmd.push_back("-lcrypt32");
@@ -550,7 +553,7 @@ int mirRunFile(const std::string& in, bool ownership, bool color) {
     registerModuleClasses(*pl.module);
     MirInterpResult r = mirInterpRun(*pl.module, pl.module->entry_id());
     if (!r.ok) {
-        std::fprintf(stderr, "[错误] [%d] %s\n", r.exit_code, r.error.c_str());
+        std::fprintf(stderr, "[错误] [%d] %s\n", r.err_code, r.error.c_str());
         return r.exit_code ? r.exit_code : 3;
     }
     return 0;
