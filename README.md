@@ -2,7 +2,9 @@
 
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue.svg)]()
-[![version](https://img.shields.io/badge/version-qotc%200.1.0-orange.svg)]()
+[![version](https://img.shields.io/badge/version-V1.3-orange.svg)]()
+
+当前发行版为 **V1.3**（对应 `master` 分支标签 `V1.3`）。
 
 QOT 是一门动态类型语言。发行版由 `qotc/qotc.exe`（Linux 为 `qotc/qotc`）与 `qotc/runtime/` 组成，提供两种执行方式：
 
