@@ -7,7 +7,6 @@ example.qtc
 testing/.artifacts/
 *.pyd
 *.bak_*
-qotc/runtime/
 build/*
 !build/libqotgui.a
 !build/qotgui.dll
